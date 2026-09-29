@@ -1,0 +1,42 @@
+// Central API layer — all calls go through here
+// In development: http://localhost:8000
+// In production (Vercel): uses VITE_API_URL env variable pointing to Render deployment
+
+const BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+
+const req = async (method, path, body = null) => {
+  const opts = {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+  };
+  if (body) opts.body = JSON.stringify(body);
+  const res = await fetch(`${BASE}${path}`, opts);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    throw new Error(err.detail || 'Request failed');
+  }
+  return res.json();
+};
+
+export const api = {
+  health:        ()      => req('GET',  '/'),
+  getEntropy:    ()      => req('GET',  '/api/v1/entropy'),
+  getVaultStats: ()      => req('GET',  '/api/v1/vault-stats'),
+  ingest:        (pin)   => req('POST', '/api/v1/ingest',              { pin }),
+  fetchPaper:    (data)  => req('POST', '/api/v1/fetch-paper',         data),
+  edgePrint:     (data)  => req('POST', '/api/v1/simulate-edge-print', data),
+  uploadPaper:   async (file, pin = '1234') => {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('pin', pin);
+    const res = await fetch(`${BASE}/api/v1/upload-paper`, {
+      method: 'POST',
+      body: formData,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'File upload failed');
+    }
+    return res.json();
+  },
+};
