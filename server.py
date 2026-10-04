@@ -56,6 +56,7 @@ class PaperFetchRequest(BaseModel):
     subject: str = "Computer Science"
     total_marks: int = 20
     difficulty: Optional[str] = None
+    co: Optional[str] = None
     current_time: Optional[str] = None
 
 
@@ -70,6 +71,7 @@ class PaperPayloadResponse(BaseModel):
     paper_id: str
     subject: str
     difficulty: Optional[str] = "All"
+    co: Optional[str] = "All"
     total_marks: int
     valid_from: str
     valid_until: str
@@ -122,31 +124,28 @@ def fetch_paper(request: PaperFetchRequest):
     if avail and active_subject not in avail:
         active_subject = avail[0]
 
-    # Query matching encrypted blocks for the subject and optional difficulty filter
+    # Query matching encrypted blocks for the subject and optional difficulty & CO filter
     active_diff = request.difficulty or "All"
+    active_co = request.co or "All"
+    query = "SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob FROM encrypted_questions WHERE subject = ?"
+    params = [active_subject]
+
     if request.difficulty and request.difficulty.lower() not in ["all", "any", ""]:
-        cursor.execute("""
-            SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob
-            FROM encrypted_questions
-            WHERE subject = ? AND LOWER(difficulty) = ?
-        """, (active_subject, request.difficulty.lower()))
+        query += " AND LOWER(difficulty) = ?"
+        params.append(request.difficulty.lower())
+
+    if request.co and request.co.upper() not in ["ALL", "ANY", ""]:
+        query += " AND UPPER(co_mapping) = ?"
+        params.append(request.co.upper())
+
+    cursor.execute(query, tuple(params))
+    rows = cursor.fetchall()
+    if not rows:
+        # Fallback to all questions for the subject if specific filter has no rows
+        cursor.execute("SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob FROM encrypted_questions WHERE subject = ?", (active_subject,))
         rows = cursor.fetchall()
-        if not rows:
-            # Fallback to all difficulties for the subject if specific difficulty has no rows
-            cursor.execute("""
-                SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob
-                FROM encrypted_questions
-                WHERE subject = ?
-            """, (active_subject,))
-            rows = cursor.fetchall()
-            active_diff = "All (Fallback)"
-    else:
-        cursor.execute("""
-            SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob
-            FROM encrypted_questions
-            WHERE subject = ?
-        """, (active_subject,))
-        rows = cursor.fetchall()
+        active_diff = "All (Fallback)"
+        active_co = "All (Fallback)"
 
     conn.close()
 
@@ -235,6 +234,7 @@ def fetch_paper(request: PaperFetchRequest):
         paper_id=paper_id,
         subject=active_subject,
         difficulty=active_diff,
+        co=active_co,
         total_marks=accumulated_marks,
         valid_from=min_valid_from or datetime.datetime.now(datetime.timezone.utc).isoformat(),
         valid_until=max_valid_until or (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=24)).isoformat(),
@@ -266,12 +266,24 @@ def vault_stats():
     conn = sqlite3.connect(VAULT_DB_PATH)
     cursor = conn.cursor()
 
-    cursor.execute("""
-        SELECT question_id, subject, topic, difficulty, bloom_level, source_lang, marks, valid_from, valid_until,
-               length(enc_key_blob) as key_size, length(ciphertext_blob) as cipher_size, created_at
-        FROM encrypted_questions
-        ORDER BY created_at DESC
-    """)
+    cursor.execute("PRAGMA table_info(encrypted_questions)")
+    cols = [r[1] for r in cursor.fetchall()]
+    has_co = "co_mapping" in cols
+
+    if has_co:
+        cursor.execute("""
+            SELECT question_id, subject, topic, difficulty, bloom_level, co_mapping, source_lang, marks, valid_from, valid_until,
+                   length(enc_key_blob) as key_size, length(ciphertext_blob) as cipher_size, created_at
+            FROM encrypted_questions
+            ORDER BY created_at DESC
+        """)
+    else:
+        cursor.execute("""
+            SELECT question_id, subject, topic, difficulty, bloom_level, 'CO1' as co_mapping, source_lang, marks, valid_from, valid_until,
+                   length(enc_key_blob) as key_size, length(ciphertext_blob) as cipher_size, created_at
+            FROM encrypted_questions
+            ORDER BY created_at DESC
+        """)
     rows = cursor.fetchall()
 
     cursor.execute("SELECT COUNT(*) FROM encrypted_questions")
@@ -283,14 +295,17 @@ def vault_stats():
     conn.close()
 
     by_level = {"Easy": {"count": 0, "marks": 0}, "Medium": {"count": 0, "marks": 0}, "Hard": {"count": 0, "marks": 0}}
+    by_co = {}
+    by_bloom = {}
     by_subject = {}
     by_language = {}
 
     records = []
     for row in rows:
-        q_id, subj, topic, diff, b_lvl, lang, marks, v_from, v_until, key_sz, ciph_sz, created = row
+        q_id, subj, topic, diff, b_lvl, co, lang, marks, v_from, v_until, key_sz, ciph_sz, created = row
         diff = diff or "Medium"
         b_lvl = b_lvl or "L2-Understand"
+        co = co or "CO1"
         lang = lang or "English"
         
         if diff in by_level:
@@ -298,6 +313,18 @@ def vault_stats():
             by_level[diff]["marks"] += marks
         else:
             by_level[diff] = {"count": 1, "marks": marks}
+
+        if co in by_co:
+            by_co[co]["count"] += 1
+            by_co[co]["marks"] += marks
+        else:
+            by_co[co] = {"count": 1, "marks": marks}
+
+        if b_lvl in by_bloom:
+            by_bloom[b_lvl]["count"] += 1
+            by_bloom[b_lvl]["marks"] += marks
+        else:
+            by_bloom[b_lvl] = {"count": 1, "marks": marks}
 
         by_subject[subj] = by_subject.get(subj, 0) + 1
         by_language[lang] = by_language.get(lang, 0) + 1
@@ -308,6 +335,7 @@ def vault_stats():
             "topic": topic,
             "difficulty": diff,
             "bloom_level": b_lvl,
+            "co_mapping": co,
             "source_lang": lang,
             "marks": marks,
             "valid_from": v_from,
@@ -321,6 +349,8 @@ def vault_stats():
         "total": total,
         "subjects": subjects,
         "by_level": by_level,
+        "by_co": by_co,
+        "by_bloom": by_bloom,
         "by_subject": by_subject,
         "by_language": by_language,
         "records": records
@@ -451,6 +481,7 @@ class EdgePrintRequest(BaseModel):
     subject: str = "Computer Science"
     total_marks: int = 20
     difficulty: Optional[str] = None
+    co: Optional[str] = None
     pin: str = "1234"
 
 
@@ -479,10 +510,10 @@ def simulate_edge_print(req: EdgePrintRequest):
         private_key = serialization.load_pem_private_key(pem, password=req.pin.encode("utf-8"))
         logs.append({"tag": "HARDWARE", "msg": "RSA-2048 Private Key unwrapped from USB token via PIN."})
 
-        # 3. Fetch payload from server itself with optional difficulty filter
-        payload_resp = fetch_paper(PaperFetchRequest(subject=req.subject, total_marks=req.total_marks, difficulty=req.difficulty))
+        # 3. Fetch payload from server itself with optional difficulty & CO filter
+        payload_resp = fetch_paper(PaperFetchRequest(subject=req.subject, total_marks=req.total_marks, difficulty=req.difficulty, co=req.co))
         payload = payload_resp.dict()
-        logs.append({"tag": "SERVER", "msg": f"Blind encrypted payload received. Paper ID: {payload['paper_id']} (Level: {payload.get('difficulty', 'All')})"})
+        logs.append({"tag": "SERVER", "msg": f"Blind encrypted payload received. Paper ID: {payload['paper_id']} (Level: {payload.get('difficulty', 'All')}, CO: {payload.get('co', 'All')})"})
 
         # 4. Time-lock check
         now = datetime.datetime.now(datetime.timezone.utc)

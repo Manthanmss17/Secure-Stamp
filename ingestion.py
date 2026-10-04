@@ -137,6 +137,7 @@ def init_vault_db(clear_existing: bool = False):
             topic TEXT NOT NULL,
             difficulty TEXT NOT NULL,
             bloom_level TEXT DEFAULT 'L2-Understand',
+            co_mapping TEXT DEFAULT 'CO1',
             source_lang TEXT DEFAULT 'English',
             marks INTEGER NOT NULL,
             valid_from TEXT NOT NULL,
@@ -151,6 +152,8 @@ def init_vault_db(clear_existing: bool = False):
     cols = [r[1] for r in cursor.fetchall()]
     if "bloom_level" not in cols:
         cursor.execute("ALTER TABLE encrypted_questions ADD COLUMN bloom_level TEXT DEFAULT 'L2-Understand'")
+    if "co_mapping" not in cols:
+        cursor.execute("ALTER TABLE encrypted_questions ADD COLUMN co_mapping TEXT DEFAULT 'CO1'")
     if "source_lang" not in cols:
         cursor.execute("ALTER TABLE encrypted_questions ADD COLUMN source_lang TEXT DEFAULT 'English'")
 
@@ -489,6 +492,60 @@ def analyze_nlp_difficulty(text: str) -> Tuple[str, str, int, str]:
     return difficulty, best_level, rec_marks, topic
 
 
+def extract_co_and_bloom(text: str, default_idx: int = 1) -> Tuple[str, str, str, str, int, str]:
+    """
+    Extracts or infers Course Outcome (CO1..CO6) and Bloom's Taxonomy Level (L1..L6).
+    Returns (co_mapping: str, bloom_level: str, difficulty: str, cleaned_text: str, rec_marks: int, topic: str).
+    """
+    # 1. Check for explicit CO tag: e.g. [CO1], (CO-2), CO3, CO: 4
+    co_match = re.search(r'[\(\[]?\bCO[\-\:\s]?([1-6])\b[\)\]]?', text, re.IGNORECASE)
+    explicit_co = f"CO{co_match.group(1)}" if co_match else None
+
+    # 2. Check for explicit Bloom level: e.g. [L2], (BT3), [L4-Analyze], Bloom: L3
+    bloom_match = re.search(r'[\(\[]?\b(?:BT|L)\-?([1-6])\b[\)\]]?', text, re.IGNORECASE)
+    explicit_bloom = None
+    if bloom_match:
+        lvl_num = bloom_match.group(1)
+        bloom_names = {
+            "1": "L1-Remember",
+            "2": "L2-Understand",
+            "3": "L3-Apply",
+            "4": "L4-Analyze",
+            "5": "L5-Evaluate",
+            "6": "L6-Create"
+        }
+        explicit_bloom = bloom_names.get(lvl_num)
+
+    # 3. Clean tags from question prompt
+    cleaned = re.sub(r'[\(\[]\s*CO[\-\:\s]?[1-6](?:\s*,\s*(?:BT|L)[\-:]?[1-6])?\s*[\)\]]', '', text, flags=re.IGNORECASE)
+    cleaned = re.sub(r'[\(\[]\s*(?:BT|L)[\-:]?[1-6](?:\s*,\s*CO[\-\:\s]?[1-6])?\s*[\)\]]', '', cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r'[\(\[]\s*(?:BT|L)[\-:]?[1-6]\s*[\)\]]', '', cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r'[\(\[]\s*CO[\-\:\s]?[1-6]\s*[\)\]]', '', cleaned, flags=re.IGNORECASE)
+    cleaned = cleaned.strip()
+
+    # 4. Infer Bloom & Topic via NLP
+    diff, inferred_bloom, rec_marks, topic = analyze_nlp_difficulty(cleaned if cleaned else text)
+    bloom_level = explicit_bloom or inferred_bloom
+    difficulty = BLOOM_LEVELS.get(bloom_level, {}).get("difficulty", diff)
+
+    # 5. Determine CO: explicit or map from Bloom Level (L1->CO1, L2->CO2, ...)
+    if explicit_co:
+        co = explicit_co
+    else:
+        co_from_bloom = {
+            "L1-Remember": "CO1",
+            "L2-Understand": "CO2",
+            "L3-Apply": "CO3",
+            "L4-Analyze": "CO4",
+            "L5-Evaluate": "CO5",
+            "L6-Create": "CO6"
+        }
+        co = co_from_bloom.get(bloom_level, f"CO{((default_idx - 1) % 5) + 1}")
+
+    final_text = cleaned if len(cleaned) > 5 else text
+    return co, bloom_level, difficulty, final_text, rec_marks, topic
+
+
 def detect_subject(raw_text: str) -> str:
     """Detects exam subject from document text header, multi-line titles, or linguistic keywords."""
     header_text = "\n".join(raw_text.split("\n")[:30])
@@ -551,6 +608,7 @@ def parse_and_classify_questions(raw_text: str) -> Tuple[str, List[Dict[str, Any
                 "topic": "General",
                 "difficulty": "Medium",
                 "bloom_level": "L2-Understand",
+                "co_mapping": "CO1",
                 "source_lang": "English",
                 "marks": 5,
                 "valid_from": valid_from,
@@ -565,6 +623,10 @@ def parse_and_classify_questions(raw_text: str) -> Tuple[str, List[Dict[str, Any
                     q_meta["topic"] = line.split(":", 1)[1].strip()
                 elif line.startswith("DIFFICULTY:"):
                     q_meta["difficulty"] = line.split(":", 1)[1].strip()
+                elif line.startswith("CO:"):
+                    q_meta["co_mapping"] = line.split(":", 1)[1].strip()
+                elif line.startswith("BLOOM:"):
+                    q_meta["bloom_level"] = line.split(":", 1)[1].strip()
                 elif line.startswith("MARKS:"):
                     try:
                         q_meta["marks"] = int(line.split(":", 1)[1].strip())
@@ -578,12 +640,15 @@ def parse_and_classify_questions(raw_text: str) -> Tuple[str, List[Dict[str, Any
 
             raw_content = "\n".join(q_lines).strip()
             translated_content, src_lang = detect_and_translate_text(raw_content)
-            q_meta["content"] = translated_content
             q_meta["source_lang"] = src_lang
             
-            diff, b_lvl, marks, topic = analyze_nlp_difficulty(q_meta["content"])
+            co, b_lvl, diff, clean_txt, marks, topic = extract_co_and_bloom(translated_content, default_idx=len(questions)+1)
+            q_meta["content"] = clean_txt
+            if q_meta.get("co_mapping") == "CO1":
+                q_meta["co_mapping"] = co
+            if q_meta.get("bloom_level") == "L2-Understand":
+                q_meta["bloom_level"] = b_lvl
             q_meta["difficulty"] = diff
-            q_meta["bloom_level"] = b_lvl
             if q_meta["topic"] == "General":
                 q_meta["topic"] = topic
             questions.append(q_meta)
@@ -675,7 +740,7 @@ def parse_and_classify_questions(raw_text: str) -> Tuple[str, List[Dict[str, Any
             # Auto-translate non-English questions to English
             translated_text, src_lang = detect_and_translate_text(content_text)
 
-            diff, b_lvl, marks_calc, topic = analyze_nlp_difficulty(translated_text)
+            co, b_lvl, diff, clean_content, marks_calc, topic = extract_co_and_bloom(translated_text, default_idx=idx)
             assigned_marks = q['marks'] if q.get('marks') else marks_calc
 
             q_meta = {
@@ -684,11 +749,12 @@ def parse_and_classify_questions(raw_text: str) -> Tuple[str, List[Dict[str, Any
                 "topic": topic,
                 "difficulty": diff,
                 "bloom_level": b_lvl,
+                "co_mapping": co,
                 "source_lang": src_lang,
                 "marks": assigned_marks,
                 "valid_from": valid_from,
                 "valid_until": valid_until,
-                "content": translated_text
+                "content": clean_content
             }
             questions.append(q_meta)
 
@@ -707,6 +773,7 @@ def encrypt_and_vault_question(public_key: rsa.RSAPublicKey, q_data: Dict[str, A
         "topic": q_data["topic"],
         "difficulty": q_data.get("difficulty", "Medium"),
         "bloom_level": q_data.get("bloom_level", "L2-Understand"),
+        "co_mapping": q_data.get("co_mapping", "CO1"),
         "source_lang": q_data.get("source_lang", "English"),
         "marks": q_data["marks"],
         "content": q_data["content"]
@@ -739,14 +806,15 @@ def encrypt_and_vault_question(public_key: rsa.RSAPublicKey, q_data: Dict[str, A
 
     cursor.execute("""
         INSERT OR REPLACE INTO encrypted_questions (
-            question_id, subject, topic, difficulty, bloom_level, source_lang, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            question_id, subject, topic, difficulty, bloom_level, co_mapping, source_lang, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
         q_data["question_id"],
         q_data["subject"],
         q_data["topic"],
         q_data.get("difficulty", "Medium"),
         q_data.get("bloom_level", "L2-Understand"),
+        q_data.get("co_mapping", "CO1"),
         q_data.get("source_lang", "English"),
         q_data["marks"],
         q_data["valid_from"],
@@ -758,7 +826,7 @@ def encrypt_and_vault_question(public_key: rsa.RSAPublicKey, q_data: Dict[str, A
     conn.commit()
     conn.close()
 
-    print(f"  [🔒 VAULT] Stored raw ciphertext blob for [{q_data['question_id']}] ({q_data['marks']} marks, Level: {q_data['difficulty']} | {q_data.get('bloom_level')})")
+    print(f"  [🔒 VAULT] Stored raw ciphertext blob for [{q_data['question_id']}] ({q_data['marks']} marks, Level: {q_data['difficulty']} | {q_data.get('bloom_level')} | {q_data.get('co_mapping')})")
 
 
 def process_document_ocr(file_path: str, clear_vault: bool = True) -> Dict[str, Any]:
@@ -782,6 +850,7 @@ def process_document_ocr(file_path: str, clear_vault: bool = True) -> Dict[str, 
         "topic": q["topic"],
         "difficulty": q["difficulty"],
         "bloom_level": q.get("bloom_level", "L2-Understand"),
+        "co_mapping": q.get("co_mapping", "CO1"),
         "source_lang": q.get("source_lang", "English"),
         "marks": q["marks"]
     } for q in questions]
@@ -820,6 +889,7 @@ def ingest_written_text(raw_text: str, subject_override: str = None, clear_vault
         "topic": q["topic"],
         "difficulty": q["difficulty"],
         "bloom_level": q.get("bloom_level", "L2-Understand"),
+        "co_mapping": q.get("co_mapping", "CO1"),
         "source_lang": q.get("source_lang", "English"),
         "marks": q["marks"]
     } for q in questions]

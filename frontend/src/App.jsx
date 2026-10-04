@@ -451,34 +451,37 @@ function IngestionTab({ addLog, refreshVault, serverOnline }) {
               />
             </div>
             <div className="form-group">
-              <label className="input-label">Questions (Supports English, Hindi & Indic Languages)</label>
+              <label className="input-label">Questions (Supports English, Hindi, CO [CO1..CO6] & Bloom [L1..L6])</label>
               <textarea
                 className="inp"
                 rows={7}
                 style={{ resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.5, fontSize: 13 }}
                 placeholder={`Type or paste questions here. Example:
-1. (5 marks) Explain the difference between symmetric and asymmetric encryption.
-2. (10 marks) Design a fault-tolerant distributed consensus protocol.
-3. (5 अंक) कंप्यूटर नेटवर्क में OSI मॉडल की सात परतें कौन-सी हैं?`}
+1. (5 marks) [CO1, L1] Define asymmetric cryptography.
+2. (10 marks) [CO2, L6] Design a fault-tolerant distributed consensus protocol.
+3. (5 अंक) [CO3, L2] कंप्यूटर नेटवर्क में OSI मॉडल की सात परतें कौन-सी हैं?`}
                 value={typedContent}
                 onChange={e => setTypedContent(e.target.value)}
               />
             </div>
             <div style={{ fontSize: 11, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span>🌐</span> Auto-detects Hindi/Indic/Foreign languages and creates translated English print rolls.
+              <span>🌐</span> Auto-detects foreign languages, extracts [CO1..CO6], maps Bloom taxonomy, and formats thermal rolls.
             </div>
           </div>
         )}
 
-        {/* NLP Intelligence & Translation Badge */}
+        {/* NLP Intelligence, CO & Translation Badge */}
         <div className="proof-card mt-16" style={{ borderColor: 'rgba(139,92,246,0.3)', background: 'rgba(139,92,246,0.06)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%' }}>
             <span style={{ fontSize: 24 }}>🧠</span>
             <div style={{ textAlign: 'left', flex: 1 }}>
-              <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--violet)' }}>Cognitive Taxonomy & Language Engine</div>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Classifies Bloom's Levels (L1-L6), Difficulty (Easy/Med/Hard), & Translates non-English questions</div>
+              <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--violet)' }}>CO Mapping & Bloom Taxonomy Engine Active</div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Classifies Course Outcomes (CO1..CO6), Bloom Levels (L1-L6), Difficulty, & Translates non-English questions</div>
             </div>
-            <span className="tag tag-lang">MULTI-LINGUAL</span>
+            <div style={{ display: 'flex', gap: 4 }}>
+              <span className="tag tag-co">CO MAPPED</span>
+              <span className="tag tag-bloom">BLOOM L1-L6</span>
+            </div>
           </div>
         </div>
 
@@ -562,6 +565,7 @@ function VaultTab({ vaultStats, refreshVault, addLog }) {
   const [loading, setLoading] = useState(false);
   const [filterLevel, setFilterLevel] = useState('All');
   const [filterSubject, setFilterSubject] = useState('All');
+  const [filterCo, setFilterCo] = useState('All');
 
   const refresh = async () => {
     setLoading(true);
@@ -578,10 +582,15 @@ function VaultTab({ vaultStats, refreshVault, addLog }) {
   const hardCount = records.filter(r => r.difficulty?.toLowerCase() === 'hard').length;
   const totalCount = records.length;
 
+  const coKeys = Object.keys(vaultStats.by_co || {}).length > 0
+    ? Object.keys(vaultStats.by_co).sort()
+    : ['CO1', 'CO2', 'CO3', 'CO4', 'CO5', 'CO6'];
+
   const filteredRecords = records.filter(r => {
     const matchLevel = filterLevel === 'All' || r.difficulty?.toLowerCase() === filterLevel.toLowerCase();
     const matchSubject = filterSubject === 'All' || r.subject === filterSubject;
-    return matchLevel && matchSubject;
+    const matchCo = filterCo === 'All' || (r.co_mapping || 'CO1').toUpperCase() === filterCo.toUpperCase();
+    return matchLevel && matchSubject && matchCo;
   });
 
   return (
@@ -610,6 +619,45 @@ function VaultTab({ vaultStats, refreshVault, addLog }) {
         </div>
       </div>
 
+      {/* CO & Bloom Taxonomy Attainment Matrix Card */}
+      {vaultStats.by_co && Object.keys(vaultStats.by_co).length > 0 && (
+        <div className="glass-card" style={{ border: '1px solid rgba(16,185,129,0.3)', background: 'rgba(16,185,129,0.03)' }}>
+          <div className="section-header" style={{ marginBottom: 12 }}>
+            <h2 className="section-title" style={{ color: 'var(--emerald)' }}>
+              <span className="icon">📊</span> Academic CO & Bloom Taxonomy Matrix
+            </h2>
+            <span className="badge badge-online">OBE / NBA ACCREDITATION READY</span>
+          </div>
+          <p style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 14 }}>
+            Outcome-Based Education distribution across Course Outcomes (CO1..CO6) and cognitive levels. Click any CO to filter records.
+          </p>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 10 }}>
+            {Object.entries(vaultStats.by_co).sort().map(([co, data]) => (
+              <div
+                key={co}
+                onClick={() => setFilterCo(filterCo === co ? 'All' : co)}
+                style={{
+                  background: filterCo === co ? 'rgba(16,185,129,0.18)' : 'rgba(255,255,255,0.03)',
+                  border: filterCo === co ? '1px solid var(--emerald)' : '1px solid rgba(255,255,255,0.08)',
+                  borderRadius: 12,
+                  padding: '10px 14px',
+                  cursor: 'pointer',
+                  transition: 'var(--transition)'
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontWeight: 800, color: 'var(--emerald)', fontSize: 14 }}>{co}</span>
+                  <span style={{ fontSize: 12, color: 'var(--amber)', fontWeight: 800 }}>{data.marks}M</span>
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
+                  {data.count} Question{data.count > 1 ? 's' : ''}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Vault Records Table */}
       <div className="glass-card">
         <div className="section-header">
@@ -618,7 +666,7 @@ function VaultTab({ vaultStats, refreshVault, addLog }) {
         </div>
 
         {/* Cognitive Difficulty & Subject Filter Tabs */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)' }}>Difficulty Level:</span>
             <button
@@ -668,6 +716,30 @@ function VaultTab({ vaultStats, refreshVault, addLog }) {
           )}
         </div>
 
+        {/* Course Outcome (CO) Filters */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 16, borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: 10 }}>
+          <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)' }}>Course Outcome (CO):</span>
+          <button
+            className={`filter-btn ${filterCo === 'All' ? 'active' : ''}`}
+            onClick={() => setFilterCo('All')}
+          >
+            All COs
+          </button>
+          {coKeys.map(co => {
+            const count = (vaultStats.by_co && vaultStats.by_co[co]?.count) || records.filter(r => (r.co_mapping || 'CO1') === co).length;
+            return (
+              <button
+                key={co}
+                className={`filter-btn ${filterCo === co ? 'active' : ''}`}
+                style={{ color: filterCo === co ? 'var(--emerald)' : undefined }}
+                onClick={() => setFilterCo(co)}
+              >
+                🎯 {co} {count > 0 ? `(${count})` : ''}
+              </button>
+            );
+          })}
+        </div>
+
         <div className="table-wrapper">
           <table className="vault-table">
             <thead>
@@ -676,6 +748,7 @@ function VaultTab({ vaultStats, refreshVault, addLog }) {
                 <th>Subject</th>
                 <th>Topic</th>
                 <th>Difficulty / Bloom</th>
+                <th>CO</th>
                 <th>Marks</th>
                 <th>Lang</th>
                 <th>RSA-OAEP Wrapped Key</th>
@@ -692,6 +765,9 @@ function VaultTab({ vaultStats, refreshVault, addLog }) {
                     <span className={`tag ${diffColor[r.difficulty] || 'tag-medium'}`}>{r.difficulty}</span>
                     {r.bloom_level && <span className="tag tag-bloom">{r.bloom_level}</span>}
                   </td>
+                  <td>
+                    <span className="tag tag-co">{r.co_mapping || 'CO1'}</span>
+                  </td>
                   <td className="text-amber mono">{r.marks}M</td>
                   <td>
                     {r.source_lang && r.source_lang !== 'en' ? (
@@ -705,7 +781,7 @@ function VaultTab({ vaultStats, refreshVault, addLog }) {
                 </tr>
               )) : (
                 <tr>
-                  <td colSpan={8} className="empty-row">
+                  <td colSpan={9} className="empty-row">
                     No matching encrypted blocks found for this filter.
                   </td>
                 </tr>
@@ -727,6 +803,7 @@ function EntropyTab({ addLog, entropy, setEntropy, serverOnline, vaultStats }) {
   const [paperResult, setPaperResult] = useState(null);
   const [fetching, setFetching] = useState(false);
   const [diffFilter, setDiffFilter] = useState('All');
+  const [coFilter, setCoFilter] = useState('All');
 
   useEffect(() => {
     if (vaultStats?.subjects?.length > 0) {
@@ -760,10 +837,11 @@ function EntropyTab({ addLog, entropy, setEntropy, serverOnline, vaultStats }) {
       const data = await api.fetchPaper({
         subject,
         total_marks: marks,
-        difficulty: diffFilter === 'All' ? null : diffFilter
+        difficulty: diffFilter === 'All' ? null : diffFilter,
+        co: coFilter === 'All' ? null : coFilter
       });
       setPaperResult(data);
-      addLog('SERVER', `Blind encrypted payload served. Paper: ${data.paper_id} (${data.blocks?.length} blocks, Level: ${data.difficulty || 'All'})`);
+      addLog('SERVER', `Blind encrypted payload served. Paper: ${data.paper_id} (${data.blocks?.length} blocks, Level: ${data.difficulty || 'All'}, CO: ${data.co || 'All'})`);
       addLog('VAULT', `Non-deterministic selection via entropy seed — Server has ZERO decryption ability.`);
       toast.success(`Encrypted paper payload generated: ${data.paper_id}`);
     } catch (e) {
@@ -850,6 +928,28 @@ function EntropyTab({ addLog, entropy, setEntropy, serverOnline, vaultStats }) {
         </div>
 
         <div className="form-group mt-12">
+          <label className="input-label">Target Course Outcome (CO)</label>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {['All', 'CO1', 'CO2', 'CO3', 'CO4', 'CO5', 'CO6'].map(c => (
+              <button
+                key={c}
+                type="button"
+                className={`filter-btn ${coFilter === c ? 'active' : ''}`}
+                style={{
+                  padding: '4px 12px',
+                  fontSize: 12,
+                  borderColor: coFilter === c ? 'var(--emerald)' : undefined,
+                  color: coFilter === c ? 'var(--emerald)' : undefined
+                }}
+                onClick={() => setCoFilter(c)}
+              >
+                {c === 'All' ? '🎯 All COs' : c}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="form-group mt-12">
           <label className="input-label">Total Marks to Select</label>
           <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
             <input
@@ -894,6 +994,7 @@ function EntropyTab({ addLog, entropy, setEntropy, serverOnline, vaultStats }) {
             <div className="result-row"><span className="result-key">Paper ID</span><span className="result-val text-cyan mono">{paperResult.paper_id}</span></div>
             <div className="result-row"><span className="result-key">Total Marks Selected</span><span className="result-val text-amber font-bold">{paperResult.total_marks} Marks</span></div>
             <div className="result-row"><span className="result-key">Difficulty Level</span><span className="result-val text-violet font-bold">{paperResult.difficulty || 'All'}</span></div>
+            <div className="result-row"><span className="result-key">Course Outcome (CO)</span><span className="result-val text-emerald font-bold">{paperResult.co || 'All COs'}</span></div>
             <div className="result-row"><span className="result-key">Question Blocks</span><span className="result-val text-emerald">{paperResult.blocks?.length} Questions</span></div>
             <div className="result-row"><span className="result-key">Entropy</span><span className="result-val mono text-violet" style={{ fontSize:10 }}>{paperResult.entropy_seed?.slice(0,24)}...</span></div>
             <div className="result-row"><span className="result-key">Signature</span><span className="result-val mono text-muted" style={{ fontSize:10 }}>{paperResult.server_signature?.slice(0,24)}...</span></div>
@@ -927,6 +1028,7 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
   const maxAvailableMarks = vaultStats?.records?.reduce((s, r) => s + (r.marks || 0), 0) || 60;
   const [selectedMarks, setSelectedMarks] = useState(20);
   const [selectedDifficulty, setSelectedDifficulty] = useState('All');
+  const [selectedCo, setSelectedCo] = useState('All');
 
   const addEdgeLog = (tag, msg) => {
     setEdgeLogs(prev => [...prev, { id: Date.now() + Math.random(), time: now(), tag, msg }]);
@@ -996,11 +1098,12 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
     setShredProgress(0);
 
     try {
-      addEdgeLog('SERVER', `Fetching blind encrypted payload for '${activeSubject}' (${selectedMarks} Marks, Level: ${selectedDifficulty}) from vault server...`);
+      addEdgeLog('SERVER', `Fetching blind encrypted payload for '${activeSubject}' (${selectedMarks} Marks, Level: ${selectedDifficulty}, CO: ${selectedCo}) from vault server...`);
       const result = await api.edgePrint({
         subject: activeSubject,
         total_marks: Number(selectedMarks) || 20,
         difficulty: selectedDifficulty === 'All' ? null : selectedDifficulty,
+        co: selectedCo === 'All' ? null : selectedCo,
         pin: '1234'
       });
 
@@ -1202,6 +1305,28 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
               onClick={() => setSelectedDifficulty(d)}
             >
               {d === 'All' ? '⚡ All Levels' : d === 'Easy' ? '🟢 Easy' : d === 'Medium' ? '🟡 Medium' : '🔴 Hard'}
+            </button>
+          ))}
+        </div>
+
+        {/* Target Course Outcome (CO) Selector */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: 8 }}>
+          <span style={{ fontSize: 11, color: 'var(--text-secondary)', fontWeight: 600 }}>Target Course Outcome (CO):</span>
+          {['All', 'CO1', 'CO2', 'CO3', 'CO4', 'CO5', 'CO6'].map(c => (
+            <button
+              key={c}
+              type="button"
+              className={`filter-btn ${selectedCo === c ? 'active' : ''}`}
+              style={{
+                padding: '3px 10px',
+                fontSize: 11,
+                borderRadius: 6,
+                borderColor: selectedCo === c ? 'var(--emerald)' : 'rgba(255,255,255,0.1)',
+                color: selectedCo === c ? 'var(--emerald)' : undefined
+              }}
+              onClick={() => setSelectedCo(c)}
+            >
+              {c === 'All' ? '🎯 All COs' : c}
             </button>
           ))}
         </div>

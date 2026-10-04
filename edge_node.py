@@ -198,7 +198,8 @@ def decrypt_and_assemble_in_ram(private_key, payload: Dict[str, Any]) -> str:
     for idx, q in enumerate(decrypted_questions, 1):
         paper_lines.append(f"QUESTION {idx} [{q['question_id']}] ({q['marks']} Marks)")
         bloom_info = f" ({q['bloom_level']})" if q.get('bloom_level') else ""
-        paper_lines.append(f"Topic: {q.get('topic', 'General')} · Level: {q.get('difficulty', 'Medium')}{bloom_info}")
+        co_info = f" | Outcome: {q.get('co_mapping', 'CO1')}" if q.get('co_mapping') else ""
+        paper_lines.append(f"Topic: {q.get('topic', 'General')} | Level: {q.get('difficulty', 'Medium')}{bloom_info}{co_info}")
         if q.get('source_lang') and q.get('source_lang') != 'English':
             paper_lines.append(f"Language: [Auto-Translated from {q.get('source_lang')}]")
         paper_lines.append("")
@@ -209,6 +210,22 @@ def decrypt_and_assemble_in_ram(private_key, payload: Dict[str, Any]) -> str:
         paper_lines.append("")
         paper_lines.append("-----------------------------------------------------------------")
 
+    # Add Academic Course Outcome & Bloom Attainment Matrix
+    paper_lines.append("\n[ACADEMIC CO-BLOOM MAPPING MATRIX]")
+    co_summary = {}
+    for q in decrypted_questions:
+        co = q.get('co_mapping', 'CO1')
+        b = q.get('bloom_level', 'L2-Understand')
+        m = q.get('marks', 0)
+        if co not in co_summary:
+            co_summary[co] = {"marks": 0, "blooms": set()}
+        co_summary[co]["marks"] += m
+        co_summary[co]["blooms"].add(b)
+
+    for co in sorted(co_summary.keys()):
+        blooms_str = ", ".join(sorted(co_summary[co]["blooms"]))
+        paper_lines.append(f"  * {co}: {co_summary[co]['marks']} Marks [{blooms_str}]")
+    paper_lines.append("-----------------------------------------------------------------")
     paper_lines.append("\n================ END OF EXAMINATION PAPER ================")
     
     assembled_paper = "\n".join(paper_lines)
