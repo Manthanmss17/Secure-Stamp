@@ -197,7 +197,10 @@ def decrypt_and_assemble_in_ram(private_key, payload: Dict[str, Any]) -> str:
 
     for idx, q in enumerate(decrypted_questions, 1):
         paper_lines.append(f"QUESTION {idx} [{q['question_id']}] ({q['marks']} Marks)")
-        paper_lines.append(f"Topic: {q.get('topic', 'General')} · Level: {q.get('difficulty', 'Medium')}")
+        bloom_info = f" ({q['bloom_level']})" if q.get('bloom_level') else ""
+        paper_lines.append(f"Topic: {q.get('topic', 'General')} · Level: {q.get('difficulty', 'Medium')}{bloom_info}")
+        if q.get('source_lang') and q.get('source_lang') != 'English':
+            paper_lines.append(f"Language: [Auto-Translated from {q.get('source_lang')}]")
         paper_lines.append("")
         for c_line in q['content'].split("\n"):
             c_line_s = c_line.strip()

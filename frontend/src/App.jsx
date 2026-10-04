@@ -250,12 +250,15 @@ function SecurityFlow() {
 // ── INGESTION TAB ──────────────────────────────────────────────────────────────
 function IngestionTab({ addLog, refreshVault, serverOnline }) {
   const [pin, setPin] = useState('1234');
+  const [inputMode, setInputMode] = useState('file'); // 'file' | 'text'
   const [selectedFile, setSelectedFile] = useState(null);
+  const [typedSubject, setTypedSubject] = useState('Computer Science');
+  const [typedContent, setTypedContent] = useState('');
   const [uploadedMeta, setUploadedMeta] = useState(null);
   const [stages, setStages] = useState([
     { id: 'rsa',    icon: '🔑', label: 'RSA-2048 Keypair Generation',                  status: 'pending' },
-    { id: 'ocr',    icon: '📷', label: 'AI OCR & PDF Document Extraction',              status: 'pending' },
-    { id: 'nlp',    icon: '🧠', label: 'NLP Cognitive Difficulty & Topic Classifier', status: 'pending' },
+    { id: 'ocr',    icon: '📷', label: 'AI OCR / Document Parsing & Translation',       status: 'pending' },
+    { id: 'nlp',    icon: '🧠', label: 'NLP Bloom Taxonomy & Difficulty Classifier',   status: 'pending' },
     { id: 'aes',    icon: '🔒', label: 'AES-256-GCM Question Block Encryption',         status: 'pending' },
     { id: 'wrap',   icon: '🔑', label: 'RSA-OAEP AES Key Wrapping',                     status: 'pending' },
     { id: 'vault',  icon: '🗄️', label: 'Ciphertext Blob → vault.db Storage',            status: 'pending' },
@@ -264,6 +267,15 @@ function IngestionTab({ addLog, refreshVault, serverOnline }) {
   const [running, setRunning] = useState(false);
   const [cipherPreview, setCipherPreview] = useState('');
   const fileInputRef = useRef(null);
+
+  const getFileIcon = (file) => {
+    if (!file) return '📄';
+    const name = file.name.toLowerCase();
+    if (name.endsWith('.pdf')) return '📕';
+    if (name.endsWith('.docx') || name.endsWith('.doc')) return '📘';
+    if (name.endsWith('.txt')) return '📝';
+    return '🖼️';
+  };
 
   const setStageStatus = (id, status) =>
     setStages(prev => prev.map(s => s.id === id ? { ...s, status } : s));
@@ -277,18 +289,29 @@ function IngestionTab({ addLog, refreshVault, serverOnline }) {
 
   const runIngestion = async () => {
     if (!serverOnline) { toast.error('Server offline. Cannot run ingestion.'); return; }
+    if (inputMode === 'text' && (!typedContent || typedContent.trim().length < 5)) {
+      toast.error('Please enter questions to ingest!');
+      return;
+    }
+
     setRunning(true);
     setStages(prev => prev.map(s => ({ ...s, status: 'pending' })));
 
     try {
       addLog('HARDWARE', 'RSA-2048 Station keypair generation initiated...');
       setStageStatus('rsa', 'active');
-      await sleep(500);
+      await sleep(400);
       setStageStatus('rsa', 'done');
 
       let result;
-      if (selectedFile) {
-        addLog('OCR', `Uploading custom paper: ${selectedFile.name} (Image/PDF)...`);
+      if (inputMode === 'text') {
+        addLog('OCR', `Parsing & translating direct questions for '${typedSubject}'...`);
+        setStageStatus('ocr', 'active');
+        result = await api.ingestText(typedContent, typedSubject, pin);
+        await sleep(400);
+        setStageStatus('ocr', 'done');
+      } else if (selectedFile) {
+        addLog('OCR', `Uploading custom paper: ${selectedFile.name} (PDF / Word DOCX / Image)...`);
         setStageStatus('ocr', 'active');
         result = await api.uploadPaper(selectedFile, pin);
         await sleep(400);
@@ -301,14 +324,14 @@ function IngestionTab({ addLog, refreshVault, serverOnline }) {
         setStageStatus('ocr', 'done');
       }
 
-      addLog('OCR', '🧠 NLP Engine: Extracting questions & analyzing Bloom cognitive difficulty levels (Easy/Medium/Hard)...');
+      addLog('OCR', '🧠 NLP Engine: Extracting Bloom Taxonomy (L1..L6) & Difficulty levels (Easy/Medium/Hard)...');
       setStageStatus('nlp', 'active');
-      await sleep(500);
+      await sleep(400);
       setStageStatus('nlp', 'done');
 
       addLog('VAULT', 'Generating unique AES-256-GCM key per question block...');
       setStageStatus('aes', 'active');
-      await sleep(400);
+      await sleep(350);
       setStageStatus('aes', 'done');
 
       const chars = '0123456789abcdef';
@@ -316,12 +339,12 @@ function IngestionTab({ addLog, refreshVault, serverOnline }) {
 
       addLog('VAULT', 'Wrapping AES keys with RSA-OAEP Station Public Key...');
       setStageStatus('wrap', 'active');
-      await sleep(400);
+      await sleep(350);
       setStageStatus('wrap', 'done');
 
-      addLog('VAULT', `Ciphertext blobs committed to vault.db (BLIND — no plaintext stored).`);
+      addLog('VAULT', `Ciphertext blobs committed to vault.db (BLIND — zero plaintext stored).`);
       setStageStatus('vault', 'active');
-      await sleep(400);
+      await sleep(350);
       setStageStatus('vault', 'done');
 
       addLog('SHREDDER', 'Zero-Knowledge purge: unencrypted question buffers wiped from Python heap.');
@@ -334,12 +357,12 @@ function IngestionTab({ addLog, refreshVault, serverOnline }) {
           subject: result.subject,
           count: result.questions_count,
           marks: result.total_marks,
-          filename: selectedFile ? selectedFile.name : 'sample_exam.png'
+          filename: inputMode === 'text' ? 'Direct System Typed' : (selectedFile ? selectedFile.name : 'sample_exam.png')
         });
       }
 
       result.steps?.forEach(s => addLog('SYSTEM', s.msg));
-      toast.success(selectedFile ? `Custom paper '${selectedFile.name}' processed & vaulted!` : 'AI Ingestion complete! Vault populated.');
+      toast.success(inputMode === 'text' ? 'Questions encrypted & vaulted!' : selectedFile ? `Custom paper '${selectedFile.name}' processed & vaulted!` : 'AI Ingestion complete! Vault populated.');
       await refreshVault();
     } catch (e) {
       toast.error(`Ingestion failed: ${e.message}`);
@@ -353,54 +376,109 @@ function IngestionTab({ addLog, refreshVault, serverOnline }) {
     <div className="grid-2">
       <div className="glass-card">
         <div className="section-header">
-          <h2 className="section-title"><span className="icon">📷</span> AI OCR & PDF Ingestion Engine</h2>
+          <h2 className="section-title"><span className="icon">📷</span> Multi-Format Ingestion & Translation</h2>
           {running && <span className="badge badge-amber"><span style={{ display:'inline-block', animation:'spin 1s linear infinite' }}>↻</span> RUNNING</span>}
         </div>
 
-        {/* Drag and Drop File Upload Area */}
-        <input
-          type="file"
-          ref={fileInputRef}
-          onChange={handleFileChange}
-          accept="image/*,.pdf"
-          style={{ display: 'none' }}
-        />
-
-        <div
-          className="drop-zone"
-          onClick={() => fileInputRef.current?.click()}
-          style={{ cursor: running ? 'not-allowed' : 'pointer' }}
-        >
-          <div style={{ fontSize: 44, marginBottom: 12 }}>
-            {selectedFile ? (selectedFile.name.endsWith('.pdf') ? '📕' : '🖼️') : '📄'}
-          </div>
-          <h3 style={{ color: 'var(--text-primary)', marginBottom: 6 }}>
-            {selectedFile ? `Uploaded: ${selectedFile.name}` : 'Click to Upload Custom Paper (PDF / Image)'}
-          </h3>
-          <p style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-            {selectedFile
-              ? `${(selectedFile.size / 1024).toFixed(1)} KB · Click to change file`
-              : 'Upload custom exam paper (PDF, PNG, JPG) or click Launch to process sample paper'}
-          </p>
-          {selectedFile && (
-            <button
-              className="btn btn-ghost"
-              style={{ marginTop: 12, fontSize: 12, padding: '4px 12px' }}
-              onClick={(e) => { e.stopPropagation(); setSelectedFile(null); }}
-            >
-              ✕ Use Sample Exam Paper
-            </button>
-          )}
+        {/* Mode Selector */}
+        <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
+          <button
+            type="button"
+            className={`filter-btn ${inputMode === 'file' ? 'active' : ''}`}
+            style={{ flex: 1, padding: '10px 14px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}
+            onClick={() => setInputMode('file')}
+          >
+            <span>📁</span> Upload Paper (PDF / DOCX / Image)
+          </button>
+          <button
+            type="button"
+            className={`filter-btn ${inputMode === 'text' ? 'active' : ''}`}
+            style={{ flex: 1, padding: '10px 14px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}
+            onClick={() => setInputMode('text')}
+          >
+            <span>✍️</span> Type / Paste Directly
+          </button>
         </div>
 
-        {/* NLP Intelligence Badge */}
-        <div className="proof-card mt-16" style={{ borderColor: 'rgba(139,92,246,0.3)', background: 'rgba(139,92,246,0.06)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span style={{ fontSize: 24 }}>🧠</span>
-            <div style={{ textAlign: 'left' }}>
-              <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--violet)' }}>NLP Cognitive Difficulty Engine Active</div>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Classifies questions via Bloom's Taxonomy & linguistic complexity</div>
+        {inputMode === 'file' ? (
+          <>
+            {/* Drag and Drop File Upload Area */}
+            <input
+              type="file"
+              ref={fileInputRef}
+              onChange={handleFileChange}
+              accept=".pdf,.docx,.doc,image/*,.txt"
+              style={{ display: 'none' }}
+            />
+
+            <div
+              className="drop-zone"
+              onClick={() => fileInputRef.current?.click()}
+              style={{ cursor: running ? 'not-allowed' : 'pointer' }}
+            >
+              <div style={{ fontSize: 44, marginBottom: 12 }}>
+                {getFileIcon(selectedFile)}
+              </div>
+              <h3 style={{ color: 'var(--text-primary)', marginBottom: 6 }}>
+                {selectedFile ? `Uploaded: ${selectedFile.name}` : 'Click to Upload Custom Paper (PDF, Word DOCX, Image)'}
+              </h3>
+              <p style={{ color: 'var(--text-muted)', fontSize: 13 }}>
+                {selectedFile
+                  ? `${(selectedFile.size / 1024).toFixed(1)} KB · Click to change file`
+                  : 'Fast spatial OCR & DOCX parser · Auto-translates foreign/Indic languages'}
+              </p>
+              {selectedFile && (
+                <button
+                  className="btn btn-ghost"
+                  style={{ marginTop: 12, fontSize: 12, padding: '4px 12px' }}
+                  onClick={(e) => { e.stopPropagation(); setSelectedFile(null); }}
+                >
+                  ✕ Use Default Sample Paper
+                </button>
+              )}
             </div>
+          </>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div className="form-group">
+              <label className="input-label">Subject Name</label>
+              <input
+                type="text"
+                className="inp"
+                placeholder="e.g. Computer Science, Physics, Mathematics"
+                value={typedSubject}
+                onChange={e => setTypedSubject(e.target.value)}
+              />
+            </div>
+            <div className="form-group">
+              <label className="input-label">Questions (Supports English, Hindi & Indic Languages)</label>
+              <textarea
+                className="inp"
+                rows={7}
+                style={{ resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.5, fontSize: 13 }}
+                placeholder={`Type or paste questions here. Example:
+1. (5 marks) Explain the difference between symmetric and asymmetric encryption.
+2. (10 marks) Design a fault-tolerant distributed consensus protocol.
+3. (5 अंक) कंप्यूटर नेटवर्क में OSI मॉडल की सात परतें कौन-सी हैं?`}
+                value={typedContent}
+                onChange={e => setTypedContent(e.target.value)}
+              />
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span>🌐</span> Auto-detects Hindi/Indic/Foreign languages and creates translated English print rolls.
+            </div>
+          </div>
+        )}
+
+        {/* NLP Intelligence & Translation Badge */}
+        <div className="proof-card mt-16" style={{ borderColor: 'rgba(139,92,246,0.3)', background: 'rgba(139,92,246,0.06)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%' }}>
+            <span style={{ fontSize: 24 }}>🧠</span>
+            <div style={{ textAlign: 'left', flex: 1 }}>
+              <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--violet)' }}>Cognitive Taxonomy & Language Engine</div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Classifies Bloom's Levels (L1-L6), Difficulty (Easy/Med/Hard), & Translates non-English questions</div>
+            </div>
+            <span className="tag tag-lang">MULTI-LINGUAL</span>
           </div>
         </div>
 
@@ -440,7 +518,13 @@ function IngestionTab({ addLog, refreshVault, serverOnline }) {
           onClick={runIngestion}
           disabled={running}
         >
-          {running ? '↻  Processing Paper...' : selectedFile ? `🚀  Encrypt & Vault '${selectedFile.name}'` : '🚀  Launch Ingestion Pipeline'}
+          {running
+            ? '↻  Processing Paper...'
+            : inputMode === 'text'
+            ? '🚀  Encrypt & Vault Typed Questions'
+            : selectedFile
+            ? `🚀  Encrypt & Vault '${selectedFile.name}'`
+            : '🚀  Launch Ingestion Pipeline'}
         </button>
       </div>
 
@@ -476,6 +560,8 @@ function IngestionTab({ addLog, refreshVault, serverOnline }) {
 // ── VAULT TAB ──────────────────────────────────────────────────────────────────
 function VaultTab({ vaultStats, refreshVault, addLog }) {
   const [loading, setLoading] = useState(false);
+  const [filterLevel, setFilterLevel] = useState('All');
+  const [filterSubject, setFilterSubject] = useState('All');
 
   const refresh = async () => {
     setLoading(true);
@@ -485,6 +571,18 @@ function VaultTab({ vaultStats, refreshVault, addLog }) {
   };
 
   const diffColor = { Hard: 'tag-hard', Medium: 'tag-medium', Easy: 'tag-easy' };
+
+  const records = vaultStats.records || [];
+  const easyCount = records.filter(r => r.difficulty?.toLowerCase() === 'easy').length;
+  const mediumCount = records.filter(r => r.difficulty?.toLowerCase() === 'medium').length;
+  const hardCount = records.filter(r => r.difficulty?.toLowerCase() === 'hard').length;
+  const totalCount = records.length;
+
+  const filteredRecords = records.filter(r => {
+    const matchLevel = filterLevel === 'All' || r.difficulty?.toLowerCase() === filterLevel.toLowerCase();
+    const matchSubject = filterSubject === 'All' || r.subject === filterSubject;
+    return matchLevel && matchSubject;
+  });
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
@@ -516,8 +614,60 @@ function VaultTab({ vaultStats, refreshVault, addLog }) {
       <div className="glass-card">
         <div className="section-header">
           <h2 className="section-title"><span className="icon">🗄️</span> Encrypted Question Registry</h2>
-          <span className="badge badge-violet">{vaultStats.total} records · BLIND</span>
+          <span className="badge badge-violet">{filteredRecords.length} / {vaultStats.total} shown · BLIND</span>
         </div>
+
+        {/* Cognitive Difficulty & Subject Filter Tabs */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)' }}>Difficulty Level:</span>
+            <button
+              className={`filter-btn ${filterLevel === 'All' ? 'active' : ''}`}
+              onClick={() => setFilterLevel('All')}
+            >
+              All Levels ({totalCount})
+            </button>
+            <button
+              className={`filter-btn ${filterLevel === 'Easy' ? 'active' : ''}`}
+              style={{ color: filterLevel === 'Easy' ? '#10B981' : undefined }}
+              onClick={() => setFilterLevel('Easy')}
+            >
+              🟢 Easy ({easyCount})
+            </button>
+            <button
+              className={`filter-btn ${filterLevel === 'Medium' ? 'active' : ''}`}
+              style={{ color: filterLevel === 'Medium' ? '#F59E0B' : undefined }}
+              onClick={() => setFilterLevel('Medium')}
+            >
+              🟡 Medium ({mediumCount})
+            </button>
+            <button
+              className={`filter-btn ${filterLevel === 'Hard' ? 'active' : ''}`}
+              style={{ color: filterLevel === 'Hard' ? '#F43F5E' : undefined }}
+              onClick={() => setFilterLevel('Hard')}
+            >
+              🔴 Hard ({hardCount})
+            </button>
+          </div>
+
+          {vaultStats.subjects?.length > 1 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-muted)' }}>Subject:</span>
+              <select
+                className="inp"
+                style={{ padding: '6px 12px', fontSize: 12, width: 'auto' }}
+                value={filterSubject}
+                onChange={e => setFilterSubject(e.target.value)}
+              >
+                <option value="All">All Subjects</option>
+                {vaultStats.subjects.map(s => (
+                  <option key={s} value={s}>{s}</option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
+
         <div className="table-wrapper">
           <table className="vault-table">
             <thead>
@@ -525,27 +675,38 @@ function VaultTab({ vaultStats, refreshVault, addLog }) {
                 <th>Question ID</th>
                 <th>Subject</th>
                 <th>Topic</th>
-                <th>Difficulty</th>
+                <th>Difficulty / Bloom</th>
                 <th>Marks</th>
+                <th>Lang</th>
                 <th>RSA-OAEP Wrapped Key</th>
                 <th>AES-256-GCM Ciphertext</th>
               </tr>
             </thead>
             <tbody>
-              {vaultStats.records?.length > 0 ? vaultStats.records.map((r, i) => (
+              {filteredRecords.length > 0 ? filteredRecords.map((r, i) => (
                 <tr key={i}>
                   <td className="mono text-cyan">{r.question_id}</td>
                   <td>{r.subject}</td>
                   <td className="text-secondary">{r.topic}</td>
-                  <td><span className={`tag ${diffColor[r.difficulty] || 'tag-medium'}`}>{r.difficulty}</span></td>
-                  <td className="text-amber mono">{r.marks}</td>
+                  <td>
+                    <span className={`tag ${diffColor[r.difficulty] || 'tag-medium'}`}>{r.difficulty}</span>
+                    {r.bloom_level && <span className="tag tag-bloom">{r.bloom_level}</span>}
+                  </td>
+                  <td className="text-amber mono">{r.marks}M</td>
+                  <td>
+                    {r.source_lang && r.source_lang !== 'en' ? (
+                      <span className="tag tag-lang" title={`Auto-translated from ${r.source_lang}`}>🌐 {r.source_lang} → en</span>
+                    ) : (
+                      <span className="mono text-muted" style={{ fontSize: 11 }}>EN</span>
+                    )}
+                  </td>
                   <td><span className="blob-preview">{r.enc_key_blob_preview}</span></td>
                   <td><span className="blob-preview blob-violet">{r.ciphertext_blob_preview}</span></td>
                 </tr>
               )) : (
                 <tr>
-                  <td colSpan={7} className="empty-row">
-                    No encrypted blocks found. Run AI Ingestion first.
+                  <td colSpan={8} className="empty-row">
+                    No matching encrypted blocks found for this filter.
                   </td>
                 </tr>
               )}
@@ -565,6 +726,7 @@ function EntropyTab({ addLog, entropy, setEntropy, serverOnline, vaultStats }) {
   const [marks, setMarks] = useState(vaultStats?.records?.reduce((s, r) => s + (r.marks || 0), 0) || 20);
   const [paperResult, setPaperResult] = useState(null);
   const [fetching, setFetching] = useState(false);
+  const [diffFilter, setDiffFilter] = useState('All');
 
   useEffect(() => {
     if (vaultStats?.subjects?.length > 0) {
@@ -595,9 +757,13 @@ function EntropyTab({ addLog, entropy, setEntropy, serverOnline, vaultStats }) {
     setFetching(true);
     try {
       await generateEntropy();
-      const data = await api.fetchPaper({ subject, total_marks: marks });
+      const data = await api.fetchPaper({
+        subject,
+        total_marks: marks,
+        difficulty: diffFilter === 'All' ? null : diffFilter
+      });
       setPaperResult(data);
-      addLog('SERVER', `Blind encrypted payload served. Paper: ${data.paper_id} (${data.blocks?.length} blocks)`);
+      addLog('SERVER', `Blind encrypted payload served. Paper: ${data.paper_id} (${data.blocks?.length} blocks, Level: ${data.difficulty || 'All'})`);
       addLog('VAULT', `Non-deterministic selection via entropy seed — Server has ZERO decryption ability.`);
       toast.success(`Encrypted paper payload generated: ${data.paper_id}`);
     } catch (e) {
@@ -665,6 +831,24 @@ function EntropyTab({ addLog, entropy, setEntropy, serverOnline, vaultStats }) {
           <label className="input-label">Subject</label>
           <input className="inp" value={subject} onChange={e => setSubject(e.target.value)} placeholder="Computer Science" />
         </div>
+
+        <div className="form-group mt-12">
+          <label className="input-label">Cognitive Difficulty Level</label>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {['All', 'Easy', 'Medium', 'Hard'].map(d => (
+              <button
+                key={d}
+                type="button"
+                className={`filter-btn ${diffFilter === d ? 'active' : ''}`}
+                style={{ padding: '4px 12px', fontSize: 12 }}
+                onClick={() => setDiffFilter(d)}
+              >
+                {d === 'All' ? 'All Levels' : d}
+              </button>
+            ))}
+          </div>
+        </div>
+
         <div className="form-group mt-12">
           <label className="input-label">Total Marks to Select</label>
           <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
@@ -709,6 +893,7 @@ function EntropyTab({ addLog, entropy, setEntropy, serverOnline, vaultStats }) {
           <div className="paper-result mt-16">
             <div className="result-row"><span className="result-key">Paper ID</span><span className="result-val text-cyan mono">{paperResult.paper_id}</span></div>
             <div className="result-row"><span className="result-key">Total Marks Selected</span><span className="result-val text-amber font-bold">{paperResult.total_marks} Marks</span></div>
+            <div className="result-row"><span className="result-key">Difficulty Level</span><span className="result-val text-violet font-bold">{paperResult.difficulty || 'All'}</span></div>
             <div className="result-row"><span className="result-key">Question Blocks</span><span className="result-val text-emerald">{paperResult.blocks?.length} Questions</span></div>
             <div className="result-row"><span className="result-key">Entropy</span><span className="result-val mono text-violet" style={{ fontSize:10 }}>{paperResult.entropy_seed?.slice(0,24)}...</span></div>
             <div className="result-row"><span className="result-key">Signature</span><span className="result-val mono text-muted" style={{ fontSize:10 }}>{paperResult.server_signature?.slice(0,24)}...</span></div>
@@ -741,6 +926,7 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
   const activeSubject = vaultStats?.subjects?.[0] || 'Computer Science';
   const maxAvailableMarks = vaultStats?.records?.reduce((s, r) => s + (r.marks || 0), 0) || 60;
   const [selectedMarks, setSelectedMarks] = useState(20);
+  const [selectedDifficulty, setSelectedDifficulty] = useState('All');
 
   const addEdgeLog = (tag, msg) => {
     setEdgeLogs(prev => [...prev, { id: Date.now() + Math.random(), time: now(), tag, msg }]);
@@ -810,8 +996,13 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
     setShredProgress(0);
 
     try {
-      addEdgeLog('SERVER', `Fetching blind encrypted payload for '${activeSubject}' (${selectedMarks} Marks) from vault server...`);
-      const result = await api.edgePrint({ subject: activeSubject, total_marks: Number(selectedMarks) || 20, pin: '1234' });
+      addEdgeLog('SERVER', `Fetching blind encrypted payload for '${activeSubject}' (${selectedMarks} Marks, Level: ${selectedDifficulty}) from vault server...`);
+      const result = await api.edgePrint({
+        subject: activeSubject,
+        total_marks: Number(selectedMarks) || 20,
+        difficulty: selectedDifficulty === 'All' ? null : selectedDifficulty,
+        pin: '1234'
+      });
 
       if (result.status !== 'SUCCESS') {
         throw new Error(result.logs?.slice(-1)[0]?.msg || 'Edge print failed');
@@ -870,6 +1061,7 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
     addEdgeLog('SHREDDER', 'Zero-Knowledge state restored. Private key buffers purged via gc.collect().');
     setPaperLines([]);
     setShredDone(true);
+    setShredProgress(0);
     setShredding(false);
     setParticles([]);
     setTimeLockValid(null);
@@ -989,6 +1181,27 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
               onClick={() => setSelectedMarks(m)}
             >
               {m === maxAvailableMarks ? `Full Exam (${m}M)` : `${m} Marks`}
+            </button>
+          ))}
+        </div>
+
+        {/* Difficulty Level Selector */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: 8 }}>
+          <span style={{ fontSize: 11, color: 'var(--text-secondary)', fontWeight: 600 }}>Target Difficulty Level:</span>
+          {['All', 'Easy', 'Medium', 'Hard'].map(d => (
+            <button
+              key={d}
+              type="button"
+              className={`filter-btn ${selectedDifficulty === d ? 'active' : ''}`}
+              style={{
+                padding: '3px 10px',
+                fontSize: 11,
+                borderRadius: 6,
+                borderColor: selectedDifficulty === d ? 'var(--cyan)' : 'rgba(255,255,255,0.1)'
+              }}
+              onClick={() => setSelectedDifficulty(d)}
+            >
+              {d === 'All' ? '⚡ All Levels' : d === 'Easy' ? '🟢 Easy' : d === 'Medium' ? '🟡 Medium' : '🔴 Hard'}
             </button>
           ))}
         </div>

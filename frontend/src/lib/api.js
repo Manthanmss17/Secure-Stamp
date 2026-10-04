@@ -39,4 +39,6 @@ export const api = {
     }
     return res.json();
   },
+  ingestText:    (content, subject = 'Computer Science', pin = '1234') =>
+    req('POST', '/api/v1/ingest-text', { content, subject, pin }),
 };

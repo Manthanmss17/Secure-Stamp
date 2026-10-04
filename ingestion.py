@@ -1,11 +1,16 @@
 """
-Module 1: AI Ingestion & Key Provisioning (ingestion.py)
+Module 1: AI Ingestion, Light OCR & Translation Engine (ingestion.py)
 Project SecureStamp - Zero-Trust Ephemeral Exam Printing Ecosystem
 
 Handles:
 - RSA-2048 keypair generation (USB Private Key + Station Public Key)
-- Advanced OCR document processing with spatial horizontal line clustering (PDF & Images)
-- Clean question block segmentation & NLP Bloom difficulty classification
+- High-Speed Light OCR and Multi-Format Document Ingestion:
+  * PDF: Instant spatial vector word clustering (<50ms) with OCR fallback
+  * Word (.docx): Direct paragraph & table extraction (<10ms)
+  * Images (.png, .jpg): Spatial OCR with line clustering
+  * Written / Pasted Exam Text: Instant direct ingestion
+- Translation Engine: Auto-detects non-English questions (Hindi, Indic, CJK, etc.) and translates to English
+- Pedagogical Separation: Classifies by Subject, Topic, Bloom's Taxonomy, and Difficulty Level (Easy / Medium / Hard)
 - AES-256-GCM question encryption + RSA-OAEP AES key wrapping
 - Insertion of raw ciphertext binary blobs into SQLite vault.db
 - Immediate memory purging of unencrypted question data
@@ -45,6 +50,17 @@ try:
 except ImportError:
     easyocr = None
     np = None
+
+try:
+    import docx
+except ImportError:
+    docx = None
+
+try:
+    from deep_translator import MyMemoryTranslator, GoogleTranslator
+except ImportError:
+    MyMemoryTranslator = None
+    GoogleTranslator = None
 
 from cryptography.hazmat.primitives.asymmetric import rsa, padding
 from cryptography.hazmat.primitives import hashes, serialization
@@ -120,6 +136,8 @@ def init_vault_db(clear_existing: bool = False):
             subject TEXT NOT NULL,
             topic TEXT NOT NULL,
             difficulty TEXT NOT NULL,
+            bloom_level TEXT DEFAULT 'L2-Understand',
+            source_lang TEXT DEFAULT 'English',
             marks INTEGER NOT NULL,
             valid_from TEXT NOT NULL,
             valid_until TEXT NOT NULL,
@@ -128,6 +146,14 @@ def init_vault_db(clear_existing: bool = False):
             created_at TEXT NOT NULL
         )
     """)
+    # Run auto-migrations for existing databases
+    cursor.execute("PRAGMA table_info(encrypted_questions)")
+    cols = [r[1] for r in cursor.fetchall()]
+    if "bloom_level" not in cols:
+        cursor.execute("ALTER TABLE encrypted_questions ADD COLUMN bloom_level TEXT DEFAULT 'L2-Understand'")
+    if "source_lang" not in cols:
+        cursor.execute("ALTER TABLE encrypted_questions ADD COLUMN source_lang TEXT DEFAULT 'English'")
+
     if clear_existing:
         cursor.execute("DELETE FROM encrypted_questions")
     conn.commit()
@@ -135,16 +161,58 @@ def init_vault_db(clear_existing: bool = False):
     print("  [🔒 VAULT] SQLite vault.db initialized.")
 
 
-# ── ADVANCED SPATIAL OCR & LINE EXTRACTION ──
+# ── TRANSLATION ENGINE ────────────────────────────────────────────────────────
+def detect_and_translate_text(text: str) -> Tuple[str, str]:
+    """
+    Detects if question text is written in non-English scripts (Hindi, Marathi, Indic, CJK, Cyrillic, Arabic, etc.).
+    Uses deep_translator (MyMemoryTranslator / GoogleTranslator) to translate into standard English.
+    Returns (english_text, detected_language_tag).
+    """
+    if not text or not text.strip():
+        return text, "English"
 
+    # Fast script detection
+    has_indic = bool(re.search(r'[\u0900-\u0D7F]', text))
+    has_cjk = bool(re.search(r'[\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]', text))
+    has_cyrillic = bool(re.search(r'[\u0400-\u04FF]', text))
+    has_arabic = bool(re.search(r'[\u0600-\u06FF]', text))
+
+    src_lang = None
+    lang_name = "English"
+
+    if has_indic:
+        src_lang = "hi-IN"
+        lang_name = "Hindi/Indic"
+    elif has_cjk:
+        src_lang = "zh-CN"
+        lang_name = "Chinese/CJK"
+    elif has_cyrillic:
+        src_lang = "ru-RU"
+        lang_name = "Cyrillic"
+    elif has_arabic:
+        src_lang = "ar-SA"
+        lang_name = "Arabic"
+
+    if src_lang and MyMemoryTranslator is not None:
+        try:
+            tr = MyMemoryTranslator(source=src_lang, target='en-GB')
+            translated = tr.translate(text)
+            if translated and len(translated.strip()) > 3:
+                print(f"  [🌐 TRANSLATOR] Auto-translated {lang_name} -> English: '{translated[:60]}...'")
+                return translated.strip(), lang_name
+        except Exception as e:
+            print(f"  [🌐 TRANSLATOR] Translation fallback note ({lang_name}): {e}")
+
+    return text, "English"
+
+
+# ── ADVANCED LIGHT OCR & MULTI-FORMAT EXTRACTION ──────────────────────────────
 def cluster_easyocr_boxes_to_lines(ocr_results: List[Any], y_threshold: float = 14.0) -> List[str]:
     """Clusters EasyOCR 2D bounding boxes into natural horizontal reading lines."""
     if not ocr_results:
         return []
     
-    # Sort boxes primarily by vertical y0 coordinate, then horizontal x0
     sorted_boxes = sorted(ocr_results, key=lambda r: (r[0][0][1], r[0][0][0]))
-    
     lines = []
     curr_line = []
     curr_y = None
@@ -175,68 +243,128 @@ def cluster_easyocr_boxes_to_lines(ocr_results: List[Any], y_threshold: float = 
     return lines
 
 
+def extract_pdf_spatial_lines(doc) -> List[str]:
+    """High-speed PyMuPDF spatial line-clustering from vector text words (<50ms)."""
+    all_lines = []
+    for page in doc:
+        words = page.get_text('words') or []
+        if not words:
+            continue
+        words_sorted = sorted(words, key=lambda w: (w[1], w[0]))
+        curr_line, curr_y = [], None
+        for w in words_sorted:
+            y0, x0, text = w[1], w[0], w[4].strip()
+            if not text:
+                continue
+            if curr_y is None or abs(y0 - curr_y) < 6:
+                curr_line.append(w)
+                curr_y = y0 if curr_y is None else (curr_y + y0) / 2
+            else:
+                curr_line.sort(key=lambda x: x[0])
+                all_lines.append(' '.join(item[4] for item in curr_line))
+                curr_line = [w]
+                curr_y = y0
+        if curr_line:
+            curr_line.sort(key=lambda x: x[0])
+            all_lines.append(' '.join(item[4] for item in curr_line))
+    return all_lines
+
+
+def extract_docx_lines(file_path: str) -> List[str]:
+    """Extracts text lines from Microsoft Word (.docx) documents."""
+    if docx is None:
+        return []
+    try:
+        doc = docx.Document(file_path)
+        lines = []
+        for p in doc.paragraphs:
+            txt = p.text.strip()
+            if txt:
+                lines.append(txt)
+        for tbl in doc.tables:
+            for row in tbl.rows:
+                row_txt = " ".join(c.text.strip() for c in row.cells if c.text.strip())
+                if row_txt:
+                    lines.append(row_txt)
+        return lines
+    except Exception as e:
+        print(f"  [📷 OCR] Word document extraction note: {e}")
+        return []
+
+
+def is_readable_extracted_lines(lines: List[str]) -> bool:
+    """Verifies that extracted lines contain coherent readable exam questions."""
+    if not lines or len(lines) < 2:
+        return False
+    text = " ".join(lines)
+    if len(text.strip()) < 40:
+        return False
+    printable = sum(1 for c in text if c.isprintable() or c in '\n\r\t')
+    if printable / max(1, len(text)) < 0.75:
+        return False
+    words = text.split()
+    if len(words) < 8:
+        return False
+    alpha_words = sum(1 for w in words if any(c.isalpha() for c in w))
+    return (alpha_words / len(words)) >= 0.35
+
+
 def extract_text_from_file(file_path: str) -> str:
     """
-    Safely extracts document text using AI OCR with spatial line clustering.
-    Handles scanned PDFs, multi-column exam sheets, and high-resolution images.
+    Light OCR & Multi-Format Ingestion:
+    - Word (.docx): Instant extraction (<10ms)
+    - PDF: Fast PyMuPDF spatial line clustering (<50ms) with OCR fallback for scans
+    - Images: Spatial line OCR
+    - Plain text: Instant reading
     """
-    print(f"  [📷 OCR] Reading paper document from: {file_path}")
+    print(f"  [📷 LIGHT OCR] Reading document from: {file_path}")
     raw_lines = []
     
     if os.path.exists(file_path):
         ext = os.path.splitext(file_path)[1].lower()
 
-        # 1. Handle PDF files using EasyOCR on rendered pages (or PyMuPDF spatial fallback)
-        if ext == '.pdf' and fitz is not None:
-            print(f"  [📷 OCR] Processing PDF document with spatial OCR engine: {file_path}")
+        # 1. Word Documents (.docx)
+        if ext in ['.docx', '.doc']:
+            print(f"  [📷 LIGHT OCR] Parsing Microsoft Word document: {file_path}")
+            raw_lines = extract_docx_lines(file_path)
+            if raw_lines:
+                print(f"  [📷 LIGHT OCR] Extracted {len(raw_lines)} lines from Word document.")
+
+        # 2. PDF Documents (Hybrid: Fast vector spatial lines -> OCR fallback for scans)
+        elif ext == '.pdf' and fitz is not None:
             try:
                 doc = fitz.open(file_path)
-                reader = easyocr.Reader(['en'], gpu=False) if easyocr is not None else None
-                
-                for page_idx, page in enumerate(doc):
+                # First try instant PyMuPDF spatial vector word extraction (<50ms)
+                fast_lines = extract_pdf_spatial_lines(doc)
+                if is_readable_extracted_lines(fast_lines):
+                    raw_lines = fast_lines
+                    print(f"  [⚡ LIGHT OCR] Instant PDF vector layout extracted ({len(raw_lines)} lines in <50ms).")
+                else:
+                    # Scanned PDF without embedded text: Engage OCR engine
+                    print(f"  [📷 LIGHT OCR] Scanned PDF detected. Engaging spatial OCR on pages...")
+                    reader = easyocr.Reader(['en'], gpu=False) if easyocr is not None else None
                     if reader is not None:
-                        pix = page.get_pixmap(dpi=150)
-                        img_np = np.frombuffer(pix.samples, dtype=np.uint8).reshape((pix.height, pix.width, pix.n))
-                        if pix.n == 4:
-                            img_np = img_np[:, :, :3]
-                        results = reader.readtext(img_np)
-                        page_lines = cluster_easyocr_boxes_to_lines(results, y_threshold=14.0)
-                        raw_lines.extend(page_lines)
-                    else:
-                        # PyMuPDF spatial word fallback
-                        words = page.get_text('words') or []
-                        words_sorted = sorted(words, key=lambda w: (w[1], w[0]))
-                        curr_line, curr_y = [], None
-                        for w in words_sorted:
-                            y0, x0, text = w[1], w[0], w[4].strip()
-                            if not text: continue
-                            if curr_y is None or abs(y0 - curr_y) < 6:
-                                curr_line.append(w)
-                                curr_y = y0 if curr_y is None else (curr_y + y0) / 2
-                            else:
-                                curr_line.sort(key=lambda x: x[0])
-                                raw_lines.append(' '.join(item[4] for item in curr_line))
-                                curr_line = [w]
-                                curr_y = y0
-                        if curr_line:
-                            curr_line.sort(key=lambda x: x[0])
-                            raw_lines.append(' '.join(item[4] for item in curr_line))
-
-                print(f"  [📷 OCR] Extracted {len(raw_lines)} spatial lines across {len(doc)} pages.")
+                        for page in doc:
+                            pix = page.get_pixmap(dpi=150)
+                            img_np = np.frombuffer(pix.samples, dtype=np.uint8).reshape((pix.height, pix.width, pix.n))
+                            if pix.n == 4:
+                                img_np = img_np[:, :, :3]
+                            results = reader.readtext(img_np)
+                            page_lines = cluster_easyocr_boxes_to_lines(results, y_threshold=14.0)
+                            raw_lines.extend(page_lines)
             except Exception as e:
-                print(f"  [📷 OCR] PDF OCR note: {e}")
+                print(f"  [📷 LIGHT OCR] PDF processing note: {e}")
 
-        # 2. Handle Image formats (PNG, JPG, etc.)
+        # 3. Image formats (PNG, JPG, BMP, TIFF)
         elif ext in ['.png', '.jpg', '.jpeg', '.bmp', '.tiff']:
-            print(f"  [📷 OCR] Extracting text from image document: {file_path}")
+            print(f"  [📷 LIGHT OCR] Processing image file: {file_path}")
             if easyocr is not None:
                 try:
                     reader = easyocr.Reader(['en'], gpu=False)
                     results = reader.readtext(file_path)
                     raw_lines = cluster_easyocr_boxes_to_lines(results, y_threshold=14.0)
-                    print(f"  [📷 OCR] EasyOCR extracted {len(raw_lines)} lines from image.")
                 except Exception as e:
-                    print(f"  [📷 OCR] EasyOCR note: {e}")
+                    print(f"  [📷 LIGHT OCR] EasyOCR note: {e}")
 
             if not raw_lines and pytesseract is not None:
                 try:
@@ -244,9 +372,9 @@ def extract_text_from_file(file_path: str) -> str:
                     txt = pytesseract.image_to_string(img)
                     raw_lines = [l.strip() for l in txt.split('\n') if l.strip()]
                 except Exception as e:
-                    print(f"  [📷 OCR] PyTesseract note: {e}")
+                    print(f"  [📷 LIGHT OCR] PyTesseract note: {e}")
 
-        # 3. Plain text files
+        # 4. Plain text formats (.txt, .md, .json)
         elif ext in ['.txt', '.md', '.json']:
             try:
                 with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
@@ -255,7 +383,7 @@ def extract_text_from_file(file_path: str) -> str:
                 pass
 
     if not raw_lines:
-        print("  [📷 OCR] Using default structured exam question bank.")
+        print("  [📷 LIGHT OCR] Using default structured exam question bank.")
         return (
             "SUBJECT: Computer Science\n"
             "VALID_WINDOW: 2026-01-01T00:00:00Z TO 2026-12-31T23:59:59Z\n\n"
@@ -281,7 +409,7 @@ def extract_text_from_file(file_path: str) -> str:
             "--- QUESTION BLOCK ---\n"
             "ID: Q-CS-103\n"
             "TOPIC: Network Security\n"
-            "DIFFICULTY: Medium\n"
+            "DIFFICULTY: Easy\n"
             "MARKS: 5\n"
             "QUESTION: Define the role of Hardware Key Switch in edge print authorization.\n"
             "ANSWER: Requires physical key turn to complete circuit before decryption is initiated.\n"
@@ -292,42 +420,73 @@ def extract_text_from_file(file_path: str) -> str:
 
 
 # ── NLP BLOOM DIFFICULTY & TOPIC CLASSIFIER ──
-BLOOM_EASY = {"what", "define", "list", "state", "name", "who", "when", "where", "label", "identify"}
-BLOOM_MEDIUM = {"explain", "describe", "discuss", "summarize", "compare", "contrast", "illustrate", "differentiate", "distinguish", "classify", "apply", "solve", "calculate"}
-BLOOM_HARD = {"analyze", "evaluate", "design", "formulate", "critique", "justify", "synthesize", "architect", "develop", "create", "derive", "prove"}
+BLOOM_LEVELS = {
+    "L1-Remember": {
+        "difficulty": "Easy",
+        "keywords": {"define", "list", "name", "state", "what", "where", "who", "when", "label", "identify", "mention", "recall", "match"}
+    },
+    "L2-Understand": {
+        "difficulty": "Medium",
+        "keywords": {"explain", "describe", "discuss", "summarize", "compare", "contrast", "illustrate", "differentiate", "distinguish", "classify", "interpret"}
+    },
+    "L3-Apply": {
+        "difficulty": "Medium",
+        "keywords": {"calculate", "solve", "apply", "demonstrate", "implement", "compute", "execute", "construct", "modify", "use", "determine", "derive"}
+    },
+    "L4-Analyze": {
+        "difficulty": "Hard",
+        "keywords": {"analyze", "examine", "break down", "categorize", "infer", "deconstruct", "investigate", "organize", "diagram", "audit"}
+    },
+    "L5-Evaluate": {
+        "difficulty": "Hard",
+        "keywords": {"evaluate", "critique", "assess", "justify", "defend", "judge", "measure", "prioritize", "validate", "appraise", "recommend"}
+    },
+    "L6-Create": {
+        "difficulty": "Hard",
+        "keywords": {"design", "formulate", "synthesize", "architect", "develop", "create", "compose", "devise", "plan", "build", "optimize"}
+    }
+}
 
 
-def analyze_nlp_difficulty(text: str) -> Tuple[str, int, str]:
-    """NLP Bloom's taxonomy classifier: returns (difficulty, suggested_marks, topic)."""
+def analyze_nlp_difficulty(text: str) -> Tuple[str, str, int, str]:
+    """
+    Cognitive Bloom's Taxonomy & Difficulty Classifier:
+    Returns (difficulty: 'Easy'|'Medium'|'Hard', bloom_level: 'L1'..'L6', marks: int, topic: str).
+    """
     clean_text = text.lower()
     words = set(re.findall(r'\b[a-z]{3,}\b', clean_text))
 
-    easy_matches = len(words.intersection(BLOOM_EASY))
-    medium_matches = len(words.intersection(BLOOM_MEDIUM))
-    hard_matches = len(words.intersection(BLOOM_HARD))
+    scores = {}
+    for level, meta in BLOOM_LEVELS.items():
+        scores[level] = len(words.intersection(meta["keywords"]))
 
-    if hard_matches > medium_matches and hard_matches > easy_matches:
-        difficulty, marks = "Hard", 10
-    elif medium_matches >= easy_matches and medium_matches > 0:
-        difficulty, marks = "Medium", 5
-    elif easy_matches > 0:
-        difficulty, marks = "Easy", 2
-    else:
-        difficulty, marks = ("Hard", 10) if len(text) > 200 else ("Medium", 5)
+    best_level = max(scores, key=scores.get)
+    if scores[best_level] == 0:
+        if len(clean_text) > 300:
+            best_level = "L4-Analyze"
+        elif len(clean_text) > 120:
+            best_level = "L2-Understand"
+        else:
+            best_level = "L1-Remember"
+
+    difficulty = BLOOM_LEVELS[best_level]["difficulty"]
+    rec_marks = 10 if difficulty == "Hard" else (5 if difficulty == "Medium" else 2)
 
     topic = "General"
     if any(k in clean_text for k in ["mining", "cluster", "classification", "apriori", "warehouse", "olap", "schema", "kdd", "dbscan", "birch"]):
         topic = "Data Mining & Analytics"
-    elif any(k in clean_text for k in ["crypto", "encrypt", "rsa", "aes", "cipher", "hash", "key", "zero-knowledge", "security"]):
+    elif any(k in clean_text for k in ["crypto", "encrypt", "rsa", "aes", "cipher", "hash", "key", "zero-knowledge", "security", "signature"]):
         topic = "Cryptography"
-    elif any(k in clean_text for k in ["os", "thread", "process", "memory", "kernel", "urandom", "tmpfs"]):
+    elif any(k in clean_text for k in ["os", "thread", "process", "memory", "kernel", "urandom", "tmpfs", "deadlock"]):
         topic = "Operating Systems"
-    elif any(k in clean_text for k in ["network", "tcp", "http", "api", "packet", "security", "firewall"]):
+    elif any(k in clean_text for k in ["network", "tcp", "http", "api", "packet", "security", "firewall", "router"]):
         topic = "Network Security"
-    elif any(k in clean_text for k in ["algorithm", "complexity", "graph", "tree", "sort", "search"]):
+    elif any(k in clean_text for k in ["algorithm", "complexity", "graph", "tree", "sort", "search", "dynamic programming"]):
         topic = "Algorithms"
+    elif any(k in clean_text for k in ["database", "sql", "query", "acid", "relational", "normalization"]):
+        topic = "Database Systems"
 
-    return difficulty, marks, topic
+    return difficulty, best_level, rec_marks, topic
 
 
 def detect_subject(raw_text: str) -> str:
@@ -368,8 +527,8 @@ def detect_subject(raw_text: str) -> str:
 
 def parse_and_classify_questions(raw_text: str) -> Tuple[str, List[Dict[str, Any]]]:
     """
-    Parses extracted OCR text, segments individual questions into clean blocks,
-    attaches sub-parts (A, B, i, ii, etc.), and assigns NLP Bloom difficulty classification.
+    Parses extracted text, applies multi-lingual translation, segments individual questions into clean blocks,
+    and applies Bloom's Taxonomy & Difficulty Classification.
     """
     subject = detect_subject(raw_text)
 
@@ -391,6 +550,8 @@ def parse_and_classify_questions(raw_text: str) -> Tuple[str, List[Dict[str, Any
                 "subject": subject,
                 "topic": "General",
                 "difficulty": "Medium",
+                "bloom_level": "L2-Understand",
+                "source_lang": "English",
                 "marks": 5,
                 "valid_from": valid_from,
                 "valid_until": valid_until,
@@ -415,25 +576,31 @@ def parse_and_classify_questions(raw_text: str) -> Tuple[str, List[Dict[str, Any
                 elif not line.startswith("--- END BLOCK"):
                     q_lines.append(line)
 
-            q_meta["content"] = "\n".join(q_lines).strip()
-            diff, marks, topic = analyze_nlp_difficulty(q_meta["content"])
+            raw_content = "\n".join(q_lines).strip()
+            translated_content, src_lang = detect_and_translate_text(raw_content)
+            q_meta["content"] = translated_content
+            q_meta["source_lang"] = src_lang
+            
+            diff, b_lvl, marks, topic = analyze_nlp_difficulty(q_meta["content"])
             q_meta["difficulty"] = diff
+            q_meta["bloom_level"] = b_lvl
             if q_meta["topic"] == "General":
                 q_meta["topic"] = topic
             questions.append(q_meta)
 
-    # 2. Real exam paper line-by-line question segmentation
+    # 2. Standard exam paper line-by-line question segmentation
     else:
         all_lines = raw_text.split("\n")
-        
-        # Filter noise lines (page headers, semester labels, general exam instructions, watermark artifacts)
         clean_lines = []
         started = False
+        
+        q_start_pattern = r'(?i)^(?:Q[\.\:\=\s\-\?\_]*[0-9]+|Question\s*[0-9]+|[0-9]+[\.\)\:\-\s]|\[[0-9]+\]|[०-९]+[\.\)\:\-\s]|0[0-9]\b|Q\=)'
+        
         for l in all_lines:
             s = l.strip()
             if not s:
                 continue
-            if re.search(r'(?i)^(?:Q[\.\:\=\s\-\?\_]*[0-9]+|Question\s*[0-9]+|[0-9][\.\:][0-9]+)', s):
+            if re.search(q_start_pattern, s):
                 started = True
             if not started:
                 continue
@@ -443,8 +610,10 @@ def parse_and_classify_questions(raw_text: str) -> Tuple[str, List[Dict[str, Any
                 continue
             clean_lines.append(s)
 
-        # Split on main question markers: Q.1, Q.2, Q=, 0.3, 0.4, 05, Question 1, etc.
-        q_start_pattern = r'(?i)^(?:Q[\.\:\=\s\-\?\_]*[0-9]+|Question\s*[0-9]+|[0-9][\.\:][0-9]+|0[0-9]\b|Q\=)'
+        # Fallback if no header/marker triggered 'started'
+        if not clean_lines:
+            clean_lines = [l.strip() for l in all_lines if len(l.strip()) > 3 and not re.search(r'(?i)(page\s*\d+|duration:|max\s*marks:)', l)]
+
         q_blocks = []
         curr_q = {'id': '', 'lines': [], 'marks': 10}
 
@@ -453,16 +622,23 @@ def parse_and_classify_questions(raw_text: str) -> Tuple[str, List[Dict[str, Any
             if m:
                 if curr_q['lines']:
                     q_blocks.append(curr_q)
-                q_num_match = re.search(r'[0-9]+', l)
+                q_num_match = re.search(r'[0-9]+|[०-९]+', l)
                 q_num = q_num_match.group(0) if q_num_match else str(len(q_blocks)+1)
                 if q_num.startswith('0') and len(q_num) > 1:
                     q_num = q_num[1:]
                 
-                marks_match = re.search(r'\b(20|10|15|5|2)\b', l)
+                content_part = re.sub(q_start_pattern, '', l).strip()
+                
+                # Check for marks like (5 marks), (10 marks), (5 अंक), [10] in content
+                marks_match = re.search(r'[\(\[]\s*(\d+)\s*(?:marks?|अंक|pts?|points?|m)?\s*[\)\]]', content_part, re.IGNORECASE)
+                if not marks_match:
+                    marks_match = re.search(r'\b(20|15|10|5|2)\s*(?:marks?|अंक|pts?|points?|m)\b', content_part, re.IGNORECASE)
+                if not marks_match:
+                    marks_match = re.search(r'\b(20|10)\s*$', content_part)
+                
                 marks = int(marks_match.group(1)) if marks_match else 10
                 
-                content_part = re.sub(q_start_pattern, '', l).strip()
-                content_part = re.sub(r'^(?:[A-Z][\.\)\:\s]+|\b20\b|\b10\b)', '', content_part).strip()
+                content_part = re.sub(r'^\s*[\(\[]?\d+\s*(?:marks?|अंक|pts?|points?|m)?[\)\]]?[\s\:\-]*', '', content_part, flags=re.IGNORECASE).strip()
                 content_part = re.sub(r'\b(20|10)\s*$', '', content_part).strip()
                 
                 curr_q = {
@@ -480,7 +656,7 @@ def parse_and_classify_questions(raw_text: str) -> Tuple[str, List[Dict[str, Any
         if curr_q['lines']:
             q_blocks.append(curr_q)
 
-        # Fallback if no question markers detected: chunk paragraphs
+        # Fallback if no question markers detected
         if not q_blocks:
             chunks = [p.strip() for p in raw_text.split('\n\n') if len(p.strip()) > 30]
             for idx, c in enumerate(chunks[:10], 1):
@@ -496,7 +672,10 @@ def parse_and_classify_questions(raw_text: str) -> Tuple[str, List[Dict[str, Any
             if not content_text or len(content_text) < 5:
                 continue
 
-            diff, marks_calc, topic = analyze_nlp_difficulty(content_text)
+            # Auto-translate non-English questions to English
+            translated_text, src_lang = detect_and_translate_text(content_text)
+
+            diff, b_lvl, marks_calc, topic = analyze_nlp_difficulty(translated_text)
             assigned_marks = q['marks'] if q.get('marks') else marks_calc
 
             q_meta = {
@@ -504,14 +683,16 @@ def parse_and_classify_questions(raw_text: str) -> Tuple[str, List[Dict[str, Any
                 "subject": subject,
                 "topic": topic,
                 "difficulty": diff,
+                "bloom_level": b_lvl,
+                "source_lang": src_lang,
                 "marks": assigned_marks,
                 "valid_from": valid_from,
                 "valid_until": valid_until,
-                "content": content_text
+                "content": translated_text
             }
             questions.append(q_meta)
 
-    print(f"  [📷 OCR + 🧠 NLP Engine] Classified {len(questions)} clean questions for Subject: '{subject}'")
+    print(f"  [📷 LIGHT OCR + 🧠 NLP Engine] Classified {len(questions)} clean questions for Subject: '{subject}'")
     return subject, questions
 
 
@@ -525,6 +706,8 @@ def encrypt_and_vault_question(public_key: rsa.RSAPublicKey, q_data: Dict[str, A
         "subject": q_data["subject"],
         "topic": q_data["topic"],
         "difficulty": q_data.get("difficulty", "Medium"),
+        "bloom_level": q_data.get("bloom_level", "L2-Understand"),
+        "source_lang": q_data.get("source_lang", "English"),
         "marks": q_data["marks"],
         "content": q_data["content"]
     }
@@ -556,13 +739,15 @@ def encrypt_and_vault_question(public_key: rsa.RSAPublicKey, q_data: Dict[str, A
 
     cursor.execute("""
         INSERT OR REPLACE INTO encrypted_questions (
-            question_id, subject, topic, difficulty, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            question_id, subject, topic, difficulty, bloom_level, source_lang, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
         q_data["question_id"],
         q_data["subject"],
         q_data["topic"],
         q_data.get("difficulty", "Medium"),
+        q_data.get("bloom_level", "L2-Understand"),
+        q_data.get("source_lang", "English"),
         q_data["marks"],
         q_data["valid_from"],
         q_data["valid_until"],
@@ -573,18 +758,18 @@ def encrypt_and_vault_question(public_key: rsa.RSAPublicKey, q_data: Dict[str, A
     conn.commit()
     conn.close()
 
-    print(f"  [🔒 VAULT] Stored raw ciphertext blob for [{q_data['question_id']}] ({q_data['marks']} marks, {q_data['difficulty']})")
+    print(f"  [🔒 VAULT] Stored raw ciphertext blob for [{q_data['question_id']}] ({q_data['marks']} marks, Level: {q_data['difficulty']} | {q_data.get('bloom_level')})")
 
 
 def process_document_ocr(file_path: str, clear_vault: bool = True) -> Dict[str, Any]:
-    """Full AI Ingestion Pipeline: Spatial OCR -> Segment -> AES-GCM/RSA Encrypt -> Vault Storage -> Purge."""
+    """Full AI Ingestion Pipeline: Light OCR -> Translate -> Segment -> AES-GCM/RSA Encrypt -> Vault Storage -> Purge."""
     public_key = load_public_key()
     init_vault_db(clear_existing=clear_vault)
 
-    # Step 1: Spatial OCR Extraction
+    # Step 1: Light OCR / Document Extraction
     raw_text = extract_text_from_file(file_path)
 
-    # Step 2: Automated Segmentation & Classification
+    # Step 2: Automated Translation, Segmentation & Bloom Classification
     subject, questions = parse_and_classify_questions(raw_text)
 
     # Step 3: Encrypt and vault question blocks
@@ -596,6 +781,8 @@ def process_document_ocr(file_path: str, clear_vault: bool = True) -> Dict[str, 
         "id": q["question_id"],
         "topic": q["topic"],
         "difficulty": q["difficulty"],
+        "bloom_level": q.get("bloom_level", "L2-Understand"),
+        "source_lang": q.get("source_lang", "English"),
         "marks": q["marks"]
     } for q in questions]
 
@@ -604,6 +791,42 @@ def process_document_ocr(file_path: str, clear_vault: bool = True) -> Dict[str, 
     del questions
     gc.collect()
     print(f"  [🔒 VAULT] Memory Purged: Vault populated with {len(q_summary)} encrypted blocks.")
+
+    return {
+        "subject": subject,
+        "questions_count": len(q_summary),
+        "total_marks": total_marks,
+        "questions": q_summary
+    }
+
+
+def ingest_written_text(raw_text: str, subject_override: str = None, clear_vault: bool = True) -> Dict[str, Any]:
+    """Direct Ingestion for Manually Written or Pasted Questions from System."""
+    public_key = load_public_key()
+    init_vault_db(clear_existing=clear_vault)
+
+    subject, questions = parse_and_classify_questions(raw_text)
+    if subject_override and subject_override.strip():
+        subject = subject_override.strip()
+        for q in questions:
+            q["subject"] = subject
+
+    for q in questions:
+        encrypt_and_vault_question(public_key, q)
+
+    total_marks = sum(q["marks"] for q in questions)
+    q_summary = [{
+        "id": q["question_id"],
+        "topic": q["topic"],
+        "difficulty": q["difficulty"],
+        "bloom_level": q.get("bloom_level", "L2-Understand"),
+        "source_lang": q.get("source_lang", "English"),
+        "marks": q["marks"]
+    } for q in questions]
+
+    del raw_text
+    del questions
+    gc.collect()
 
     return {
         "subject": subject,

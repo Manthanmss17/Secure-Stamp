@@ -622,6 +622,47 @@
 .blob-violet { color: var(--violet); }
 .empty-row { text-align: center; padding: 40px; color: var(--text-muted); }
 
+.tag-bloom {
+  background: rgba(139, 92, 246, 0.18);
+  color: #c4b5fd;
+  font-size: 10px;
+  font-family: 'Fira Code', monospace;
+  margin-left: 5px;
+  border: 1px solid rgba(139, 92, 246, 0.3);
+}
+
+.tag-lang {
+  background: rgba(0, 242, 254, 0.15);
+  color: var(--cyan);
+  font-size: 10px;
+  font-family: 'Fira Code', monospace;
+  border: 1px solid rgba(0, 242, 254, 0.25);
+}
+
+.filter-btn {
+  padding: 6px 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: var(--transition);
+}
+
+.filter-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+}
+
+.filter-btn.active {
+  background: rgba(0, 242, 254, 0.18);
+  border-color: var(--cyan);
+  color: var(--cyan);
+  font-weight: 700;
+}
+
 /* ── ENTROPY TAB & PAPER RESULT ──────────────────────────────── */
 .entropy-sources {
   display: flex;

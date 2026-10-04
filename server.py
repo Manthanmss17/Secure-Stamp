@@ -55,6 +55,7 @@ app.add_middleware(
 class PaperFetchRequest(BaseModel):
     subject: str = "Computer Science"
     total_marks: int = 20
+    difficulty: Optional[str] = None
     current_time: Optional[str] = None
 
 
@@ -68,6 +69,7 @@ class EncryptedQuestionBlock(BaseModel):
 class PaperPayloadResponse(BaseModel):
     paper_id: str
     subject: str
+    difficulty: Optional[str] = "All"
     total_marks: int
     valid_from: str
     valid_until: str
@@ -113,28 +115,38 @@ def fetch_paper(request: PaperFetchRequest):
     conn = sqlite3.connect(VAULT_DB_PATH)
     cursor = conn.cursor()
 
-    # Query matching encrypted blocks for the subject
-    cursor.execute("""
-        SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob
-        FROM encrypted_questions
-        WHERE subject = ?
-    """, (request.subject,))
-    
-    rows = cursor.fetchall()
+    # Dynamic fallback: find matching subject in vault
+    cursor.execute("SELECT DISTINCT subject FROM encrypted_questions")
+    avail = [r[0] for r in cursor.fetchall()]
     active_subject = request.subject
+    if avail and active_subject not in avail:
+        active_subject = avail[0]
 
-    # Dynamic fallback: if requested subject not found, use the active subject present in vault
-    if not rows:
-        cursor.execute("SELECT DISTINCT subject FROM encrypted_questions")
-        avail = [r[0] for r in cursor.fetchall()]
-        if avail:
-            active_subject = avail[0]
+    # Query matching encrypted blocks for the subject and optional difficulty filter
+    active_diff = request.difficulty or "All"
+    if request.difficulty and request.difficulty.lower() not in ["all", "any", ""]:
+        cursor.execute("""
+            SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob
+            FROM encrypted_questions
+            WHERE subject = ? AND LOWER(difficulty) = ?
+        """, (active_subject, request.difficulty.lower()))
+        rows = cursor.fetchall()
+        if not rows:
+            # Fallback to all difficulties for the subject if specific difficulty has no rows
             cursor.execute("""
                 SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob
                 FROM encrypted_questions
                 WHERE subject = ?
             """, (active_subject,))
             rows = cursor.fetchall()
+            active_diff = "All (Fallback)"
+    else:
+        cursor.execute("""
+            SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob
+            FROM encrypted_questions
+            WHERE subject = ?
+        """, (active_subject,))
+        rows = cursor.fetchall()
 
     conn.close()
 
@@ -222,6 +234,7 @@ def fetch_paper(request: PaperFetchRequest):
     return PaperPayloadResponse(
         paper_id=paper_id,
         subject=active_subject,
+        difficulty=active_diff,
         total_marks=accumulated_marks,
         valid_from=min_valid_from or datetime.datetime.now(datetime.timezone.utc).isoformat(),
         valid_until=max_valid_until or (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=24)).isoformat(),
@@ -254,7 +267,7 @@ def vault_stats():
     cursor = conn.cursor()
 
     cursor.execute("""
-        SELECT question_id, subject, topic, difficulty, marks, valid_from, valid_until,
+        SELECT question_id, subject, topic, difficulty, bloom_level, source_lang, marks, valid_from, valid_until,
                length(enc_key_blob) as key_size, length(ciphertext_blob) as cipher_size, created_at
         FROM encrypted_questions
         ORDER BY created_at DESC
@@ -269,14 +282,33 @@ def vault_stats():
 
     conn.close()
 
+    by_level = {"Easy": {"count": 0, "marks": 0}, "Medium": {"count": 0, "marks": 0}, "Hard": {"count": 0, "marks": 0}}
+    by_subject = {}
+    by_language = {}
+
     records = []
     for row in rows:
-        q_id, subj, topic, diff, marks, v_from, v_until, key_sz, ciph_sz, created = row
+        q_id, subj, topic, diff, b_lvl, lang, marks, v_from, v_until, key_sz, ciph_sz, created = row
+        diff = diff or "Medium"
+        b_lvl = b_lvl or "L2-Understand"
+        lang = lang or "English"
+        
+        if diff in by_level:
+            by_level[diff]["count"] += 1
+            by_level[diff]["marks"] += marks
+        else:
+            by_level[diff] = {"count": 1, "marks": marks}
+
+        by_subject[subj] = by_subject.get(subj, 0) + 1
+        by_language[lang] = by_language.get(lang, 0) + 1
+
         records.append({
             "question_id": q_id,
             "subject": subj,
             "topic": topic,
             "difficulty": diff,
+            "bloom_level": b_lvl,
+            "source_lang": lang,
             "marks": marks,
             "valid_from": v_from,
             "valid_until": v_until,
@@ -285,7 +317,14 @@ def vault_stats():
             "created_at": created
         })
 
-    return {"total": total, "subjects": subjects, "records": records}
+    return {
+        "total": total,
+        "subjects": subjects,
+        "by_level": by_level,
+        "by_subject": by_subject,
+        "by_language": by_language,
+        "records": records
+    }
 
 
 class IngestRequest(BaseModel):
@@ -363,9 +402,55 @@ async def upload_paper(file: UploadFile = File(...), pin: str = Form("1234")):
         }
 
 
+class IngestTextRequest(BaseModel):
+    content: str
+    subject: Optional[str] = "Computer Science"
+    pin: str = "1234"
+
+
+@app.post("/api/v1/ingest-text")
+def ingest_text_endpoint(req: IngestTextRequest):
+    """Direct Ingestion for written / pasted exam questions from the system."""
+    import ingestion as ing
+    if not req.content or len(req.content.strip()) < 5:
+        raise HTTPException(status_code=400, detail="Question content is too short.")
+    
+    steps = []
+    try:
+        if not os.path.exists(ing.PUBLIC_KEY_PATH) or not os.path.exists(ing.USB_KEY_PATH):
+            ing.generate_keypair(pin=req.pin)
+            steps.append({"step": "KEY_GEN", "status": "ok", "msg": "RSA-2048 station keypair initialized."})
+        else:
+            steps.append({"step": "KEY_REUSE", "status": "ok", "msg": "Using active RSA-2048 Station Public Key."})
+        
+        res = ing.ingest_written_text(req.content, subject_override=req.subject, clear_vault=True)
+        steps.append({"step": "TEXT_INGEST", "status": "ok", "msg": f"Ingested & categorized {res['questions_count']} questions ({res['total_marks']} marks, Subject: '{res['subject']}')."})
+        steps.append({"step": "MEMORY_PURGE", "status": "ok", "msg": "Unencrypted question buffers wiped from memory."})
+
+        return {
+            "status": "SUCCESS",
+            "subject": res["subject"],
+            "questions_count": res["questions_count"],
+            "total_marks": res["total_marks"],
+            "steps": steps,
+            "vault_db": VAULT_DB_PATH
+        }
+    except Exception as e:
+        steps.append({"step": "ERROR", "status": "error", "msg": str(e)})
+        return {
+            "status": "ERROR",
+            "subject": req.subject or "Computer Science",
+            "questions_count": 0,
+            "total_marks": 0,
+            "steps": steps,
+            "vault_db": VAULT_DB_PATH
+        }
+
+
 class EdgePrintRequest(BaseModel):
     subject: str = "Computer Science"
     total_marks: int = 20
+    difficulty: Optional[str] = None
     pin: str = "1234"
 
 
@@ -394,10 +479,10 @@ def simulate_edge_print(req: EdgePrintRequest):
         private_key = serialization.load_pem_private_key(pem, password=req.pin.encode("utf-8"))
         logs.append({"tag": "HARDWARE", "msg": "RSA-2048 Private Key unwrapped from USB token via PIN."})
 
-        # 3. Fetch payload from server itself
-        payload_resp = fetch_paper(PaperFetchRequest(subject=req.subject, total_marks=req.total_marks))
+        # 3. Fetch payload from server itself with optional difficulty filter
+        payload_resp = fetch_paper(PaperFetchRequest(subject=req.subject, total_marks=req.total_marks, difficulty=req.difficulty))
         payload = payload_resp.dict()
-        logs.append({"tag": "SERVER", "msg": f"Blind encrypted payload received. Paper ID: {payload['paper_id']}"})
+        logs.append({"tag": "SERVER", "msg": f"Blind encrypted payload received. Paper ID: {payload['paper_id']} (Level: {payload.get('difficulty', 'All')})"})
 
         # 4. Time-lock check
         now = datetime.datetime.now(datetime.timezone.utc)
