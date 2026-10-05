@@ -193,9 +193,9 @@ def decrypt_and_assemble_in_ram(
     
     # ── 1. COLLEGE EXAMINATION HEADER ──
     hdr = header_info or {}
-    show_college = hdr.get("include_college_header", True)
+    show_college = hdr.get("include_header", hdr.get("include_college_header", True))
     
-    institute = hdr.get("institute_name", "VASANTDADA PATIL PRATISHTHAN'S COLLEGE OF ENGINEERING AND VISUAL ARTS")
+    institute = hdr.get("institute", hdr.get("institute_name", "VASANTDADA PATIL PRATISHTHAN'S COLLEGE OF ENGINEERING AND VISUAL ARTS"))
     autonomous = hdr.get("autonomous_status", "(An Autonomous Institute - Affiliated to University of Mumbai)")
     accreditation = hdr.get("accreditation", "NAAC 'A' Grade Accredited, ISO 9001:2015 Certified")
     dept = hdr.get("department", "Department of Information Technology (NBA Accredited)")
@@ -203,6 +203,7 @@ def decrypt_and_assemble_in_ram(
     branch = hdr.get("branch", "B.Tech Information Technology")
     semester = hdr.get("semester", "Semester VII")
     duration = hdr.get("duration", "2 Hours 30 Minutes")
+    show_instructions = hdr.get("include_instructions", True)
 
     paper_lines.append("=================================================================")
     if show_college:
@@ -222,16 +223,26 @@ def decrypt_and_assemble_in_ram(
         paper_lines.append("-----------------------------------------------------------------")
 
         # General instructions
-        instructions = hdr.get("instructions") or [
-            "1. Question No. 1 is compulsory.",
-            "2. Attempt any TWO questions from Question No. 2, 3 and 4.",
-            "3. Assume suitable data wherever necessary and state it clearly.",
-            "4. Figures to the right indicate full marks."
-        ]
-        paper_lines.append(" GENERAL INSTRUCTIONS:")
-        for inst in instructions:
-            paper_lines.append(f"   {inst}")
-        paper_lines.append("=================================================================\n")
+        if show_instructions:
+            raw_inst = hdr.get("instructions")
+            if raw_inst:
+                if isinstance(raw_inst, str):
+                    instructions = [line.strip() for line in raw_inst.splitlines() if line.strip()]
+                elif isinstance(raw_inst, list):
+                    instructions = [str(line).strip() for line in raw_inst if str(line).strip()]
+                else:
+                    instructions = [str(raw_inst)]
+            else:
+                instructions = [
+                    "1. Question No. 1 is compulsory.",
+                    "2. Attempt any TWO questions from Question No. 2, 3 and 4.",
+                    "3. Assume suitable data wherever necessary and state it clearly.",
+                    "4. Figures to the right indicate full marks."
+                ]
+            paper_lines.append(" GENERAL INSTRUCTIONS:")
+            for inst in instructions:
+                paper_lines.append(f"   {inst}")
+            paper_lines.append("=================================================================\n")
     else:
         paper_lines.append("                PROJECT SECURESTAMP OFFICIAL EXAM                ")
         paper_lines.append("             ZERO-TRUST EPHEMERAL PRINTING SYSTEM                ")

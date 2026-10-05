@@ -1891,7 +1891,9 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
 
       const header_info = {
         include_header: includeCollegeHeader,
+        include_college_header: includeCollegeHeader,
         institute: instituteName,
+        institute_name: instituteName,
         autonomous_status: autonomousStatus,
         department: departmentName,
         exam_title: examTitle,
@@ -1899,7 +1901,7 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
         semester: semesterName,
         duration: durationStr,
         include_instructions: includeInstructions,
-        instructions: customInstructions
+        instructions: (customInstructions || '').split('\n').map(l => l.trim()).filter(Boolean)
       };
 
       const result = await api.edgePrint({
