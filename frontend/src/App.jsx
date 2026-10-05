@@ -65,6 +65,14 @@ export default function App() {
   const [entropy, setEntropy] = useState('');
   const [clock, setClock] = useState(now());
 
+  // Modern Interface Theme State: 'light' (Academic) | 'indigo' (Velvet) | 'emerald' | 'dark'
+  const [theme, setTheme] = useState(() => localStorage.getItem('securestamp_theme') || 'light');
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('securestamp_theme', theme);
+  }, [theme]);
+
   const addLog = useCallback((tag, msg) => {
     setLogs(prev => [...prev.slice(-200), { id: Date.now() + Math.random(), time: now(), tag, msg }]);
   }, []);
@@ -226,6 +234,22 @@ export default function App() {
           </div>
         </div>
         <div className="header-right">
+          {/* Theme Switcher */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <span style={{ fontSize: 13 }}>🎨</span>
+            <select
+              className="theme-select"
+              value={theme}
+              onChange={e => setTheme(e.target.value)}
+              title="Interface Color Theme"
+            >
+              <option value="light">☀️ Academic Light</option>
+              <option value="indigo">🌙 Velvet Indigo</option>
+              <option value="emerald">🌿 Campus Emerald</option>
+              <option value="dark">🌌 Cyber Dark</option>
+            </select>
+          </div>
+
           <span className={`badge ${serverOnline ? 'badge-online' : 'badge-offline'}`}>
             <span className="pulse-dot" />
             {serverOnline ? 'SERVER ONLINE' : 'SERVER OFFLINE'}
@@ -375,11 +399,40 @@ function SecurityFlow() {
 // ── INGESTION TAB (TEACHER QUESTION PORTAL) ──────────────────────────────────
 function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
   const [pin, setPin] = useState('1234');
-  const [inputMode, setInputMode] = useState('file'); // 'file' | 'text'
-  const [selectedFile, setSelectedFile] = useState(null);
+  const [inputMode, setInputMode] = useState('builder'); // 'builder' (Interactive) | 'files' (Multi-Page Upload) | 'text' (Quick Paste)
   const [typedSubject, setTypedSubject] = useState('Computer Science');
+  const [selectedFiles, setSelectedFiles] = useState([]);
   const [typedContent, setTypedContent] = useState('');
   const [uploadedMeta, setUploadedMeta] = useState(null);
+  const [showSecurityDetails, setShowSecurityDetails] = useState(false);
+
+  // Friendly Question Pool Builder (Card-by-card)
+  const [builderQuestions, setBuilderQuestions] = useState([
+    {
+      id: 1,
+      content: "Explain how Zero-Trust Ephemeral Exam Printing prevents examination paper leaks in autonomous colleges.",
+      marks: 10,
+      difficulty: "Medium",
+      bloom_level: "L2-Understand",
+      co_mapping: "CO1"
+    },
+    {
+      id: 2,
+      content: "Describe how os.urandom memory shredding prevents forensic recovery of question buffers from RAM.",
+      marks: 10,
+      difficulty: "Hard",
+      bloom_level: "L4-Analyze",
+      co_mapping: "CO2"
+    },
+    {
+      id: 3,
+      content: "State the role of the GPIO Pin 17 Physical Hardware Key Switch in authenticating edge thermal print nodes.",
+      marks: 5,
+      difficulty: "Easy",
+      bloom_level: "L1-Remember",
+      co_mapping: "CO3"
+    }
+  ]);
 
   // Course Outcome (CO) options: 'default' | 'custom'
   const [coOption, setCoOption] = useState('default');
@@ -423,10 +476,71 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
   const setStageStatus = (id, status) =>
     setStages(prev => prev.map(s => s.id === id ? { ...s, status } : s));
 
+  // Multi-File & Multi-Page selection handler
   const handleFileChange = (e) => {
-    if (e.target.files && e.target.files[0]) {
-      setSelectedFile(e.target.files[0]);
-      toast.success(`Selected file: ${e.target.files[0].name}`);
+    if (e.target.files && e.target.files.length > 0) {
+      const filesArr = Array.from(e.target.files);
+      setSelectedFiles(prev => [...prev, ...filesArr]);
+      toast.success(`Added ${filesArr.length} file(s) to upload pool!`);
+    }
+  };
+
+  const removeFile = (idx) => {
+    setSelectedFiles(prev => prev.filter((_, i) => i !== idx));
+  };
+
+  // Add question to interactive builder
+  const addBuilderQuestion = () => {
+    const nextNum = builderQuestions.length + 1;
+    const defaultCo = coOption === 'custom' && customCos.length > 0 ? customCos[0].split(':')[0].trim() : 'CO1';
+    setBuilderQuestions(prev => [
+      ...prev,
+      {
+        id: nextNum,
+        content: '',
+        marks: 5,
+        difficulty: 'Medium',
+        bloom_level: 'L2-Understand',
+        co_mapping: defaultCo
+      }
+    ]);
+    toast.success(`Added Question #${nextNum} to pool!`);
+  };
+
+  const updateBuilderQuestion = (idx, field, val) => {
+    setBuilderQuestions(prev => prev.map((q, i) => i === idx ? { ...q, [field]: val } : q));
+  };
+
+  const deleteBuilderQuestion = (idx) => {
+    if (builderQuestions.length <= 1) {
+      toast.error('Question pool must contain at least 1 question.');
+      return;
+    }
+    setBuilderQuestions(prev => prev.filter((_, i) => i !== idx));
+    toast('Question removed from pool', { icon: '🗑️' });
+  };
+
+  // Live Auto-Spellcheck on any text
+  const runLiveSpellcheck = async (target, index = null) => {
+    const textToCheck = index !== null ? builderQuestions[index]?.content : typedContent;
+    if (!textToCheck || textToCheck.trim().length < 3) {
+      toast.error('Type question text first to run auto-spellcheck!');
+      return;
+    }
+    try {
+      const res = await api.spellcheck(textToCheck);
+      if (index !== null) {
+        setBuilderQuestions(prev => prev.map((q, i) => i === index ? { ...q, content: res.corrected } : q));
+      } else {
+        setTypedContent(res.corrected);
+      }
+      if (res.corrections && res.corrections.length > 0) {
+        toast.success(`✨ Fixed ${res.corrections.length} typo${res.corrections.length > 1 ? 's' : ''}: ${res.corrections.map(c => `${c.original} → ${c.corrected}`).join(', ')}`);
+      } else {
+        toast.success('✨ All spellings clean — no typos found!');
+      }
+    } catch (e) {
+      toast.error('Spellcheck error: ' + e.message);
     }
   };
 
@@ -444,29 +558,73 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
   // Launch 'Last Glimpse' Preview (Runs OCR, Auto-Spellcheck, NLP without locking into vault)
   const openLastGlimpsePreview = async () => {
     if (!serverOnline) { toast.error('Server offline. Cannot generate preview.'); return; }
-    if (inputMode === 'text' && (!typedContent || typedContent.trim().length < 5)) {
-      toast.error('Please enter questions to preview!');
-      return;
-    }
 
     setPreviewLoading(true);
-    addLog('SYSTEM', `Teacher ${teacherUser?.name || 'Faculty'} requested 'Last Glimpse' preview with auto-spellcheck...`);
+    addLog('SYSTEM', `Teacher ${teacherUser?.name || 'Faculty'} requested 'Last Glimpse' preview...`);
 
     try {
       let data;
       const coList = coOption === 'custom' ? customCos : null;
 
-      if (inputMode === 'text') {
-        data = await api.previewQuestions(typedContent, typedSubject, coList);
-      } else if (selectedFile) {
-        data = await api.previewUpload(selectedFile, typedSubject, coList);
+      if (inputMode === 'builder') {
+        const emptyQ = builderQuestions.find(q => !q.content || q.content.trim().length < 3);
+        if (emptyQ) {
+          toast.error(`Please enter question text for Question #${emptyQ.id || ''}!`);
+          setPreviewLoading(false);
+          return;
+        }
+
+        const questionsList = [];
+        let allFixes = [];
+
+        for (let i = 0; i < builderQuestions.length; i++) {
+          const q = builderQuestions[i];
+          let corrected = q.content;
+          try {
+            const scRes = await api.spellcheck(q.content);
+            corrected = scRes.corrected;
+            if (scRes.corrections) allFixes = [...allFixes, ...scRes.corrections];
+          } catch (e) {
+            // fallback
+          }
+
+          questionsList.push({
+            question_id: `Q-POOL-${i + 101}`,
+            subject: typedSubject,
+            topic: 'General',
+            difficulty: q.difficulty || 'Medium',
+            bloom_level: q.bloom_level || 'L2-Understand',
+            co_mapping: q.co_mapping || 'CO1',
+            source_lang: 'English',
+            marks: Number(q.marks) || 5,
+            content: corrected
+          });
+        }
+
+        const totalMarks = questionsList.reduce((s, q) => s + (Number(q.marks) || 0), 0);
+        data = {
+          status: 'SUCCESS',
+          subject: typedSubject,
+          questions_count: questionsList.length,
+          total_marks: totalMarks,
+          questions: questionsList,
+          spelling_corrections: allFixes,
+          filename: 'Interactive Question Pool'
+        };
+      } else if (inputMode === 'files') {
+        if (selectedFiles.length === 0) {
+          toast.error('Please select at least one document or image file!');
+          setPreviewLoading(false);
+          return;
+        }
+        data = await api.previewUpload(selectedFiles, typedSubject, coList);
       } else {
-        // Fallback sample paper preview
-        data = await api.previewQuestions(
-          "1. (10 marks) [CO1] Explain how Zero-Trust Ephemeral Exam Printing prevents quetions leaks.\n2. (10 marks) [CO2] Describe how os.urandom memory shredding prevents forensic recovery.\n3. (5 marks) [CO3] Define the role of Hardware Key Switch in edge print authetication.",
-          typedSubject,
-          coList
-        );
+        if (!typedContent || typedContent.trim().length < 5) {
+          toast.error('Please type or paste questions!');
+          setPreviewLoading(false);
+          return;
+        }
+        data = await api.previewQuestions(typedContent, typedSubject, coList);
       }
 
       setPreviewData(data);
@@ -477,9 +635,9 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
       const fixesCount = data.spelling_corrections?.length || 0;
       if (fixesCount > 0) {
         toast.success(`Preview ready! ${fixesCount} spelling typo${fixesCount > 1 ? 's' : ''} auto-corrected.`);
-        addLog('SYSTEM', `Intelligent Spell Corrector fixed ${fixesCount} typos: ${data.spelling_corrections.map(c => `${c.original} → ${c.corrected}`).join(', ')}`);
+        addLog('SYSTEM', `Spell Corrector fixed ${fixesCount} typos: ${data.spelling_corrections.map(c => `${c.original} → ${c.corrected}`).join(', ')}`);
       } else {
-        toast.success('Preview ready! Review your questions before vaulting.');
+        toast.success('Preview ready! Review your question pool before vaulting.');
       }
     } catch (e) {
       toast.error(`Preview failed: ${e.message}`);
@@ -600,7 +758,7 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
   const hardCount = reviewedQuestions.filter(q => q.difficulty?.toLowerCase() === 'hard').length;
 
   return (
-    <div className="grid-2">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       {/* ── 'LAST GLIMPSE' PRE-SUBMISSION VERIFICATION MODAL ── */}
       {previewModalOpen && (
         <div className="modal-review-overlay" onClick={() => setPreviewModalOpen(false)}>
@@ -803,41 +961,262 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
           </div>
         </div>
       )}
-
-      {/* ── LEFT CARD: INGESTION CONTROLS ── */}
+ 
+      {/* ── MAIN FULL-WIDTH CARD: TEACHER QUESTION AUTHORING & POOL ── */}
       <div className="glass-card">
-        <div className="section-header">
-          <h2 className="section-title"><span className="icon">👩‍🏫</span> Faculty Question Authoring & Ingestion</h2>
-          {previewLoading && <span className="badge badge-amber"><span style={{ display:'inline-block', animation:'spin 1s linear infinite' }}>↻</span> ANALYZING</span>}
-          {running && <span className="badge badge-cyan"><span style={{ display:'inline-block', animation:'spin 1s linear infinite' }}>↻</span> ENCRYPTING</span>}
+        <div className="section-header" style={{ marginBottom: 16 }}>
+          <div>
+            <h2 className="section-title" style={{ fontSize: 20, fontWeight: 800 }}>
+              <span className="icon">👩‍🏫</span> Faculty Question Authoring & Question Pool
+            </h2>
+            <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>
+              Add, paste, or upload multiple questions. Questions form a secure pool from which exam papers are assembled.
+            </div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {previewLoading && <span className="badge badge-amber"><span style={{ display:'inline-block', animation:'spin 1s linear infinite' }}>↻</span> PROCESSING</span>}
+            {running && <span className="badge badge-cyan"><span style={{ display:'inline-block', animation:'spin 1s linear infinite' }}>↻</span> ENCRYPTING</span>}
+          </div>
         </div>
 
-        {/* Input Mode Selector */}
-        <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
+        {/* Subject & Authoring Identity Bar */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 14, background: 'var(--bg-glass)', padding: '14px 18px', borderRadius: 16, border: '1px solid var(--border)', marginBottom: 20 }}>
+          <div>
+            <label className="input-label" style={{ fontSize: 11 }}>Subject / Course Name</label>
+            <input
+              type="text"
+              className="inp"
+              placeholder="e.g. Cyber Security, Data Mining, Database Systems"
+              value={typedSubject}
+              onChange={e => setTypedSubject(e.target.value)}
+              style={{ fontWeight: 700 }}
+            />
+          </div>
+          <div>
+            <label className="input-label" style={{ fontSize: 11 }}>Paper Setter / Faculty</label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, height: 46, padding: '0 12px', background: 'var(--bg-panel)', borderRadius: 12, border: '1px solid var(--border)' }}>
+              <span style={{ fontSize: 18 }}>👩‍🏫</span>
+              <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)' }}>{teacherUser.name}</span>
+              <span className="badge badge-violet" style={{ fontSize: 10, padding: '2px 8px' }}>{teacherUser.id}</span>
+            </div>
+          </div>
+          <div>
+            <label className="input-label" style={{ fontSize: 11 }}>USB Token Security PIN</label>
+            <input
+              type="password"
+              value={pin}
+              onChange={e => setPin(e.target.value)}
+              placeholder="Default PIN: 1234"
+              className="inp"
+              style={{ textAlign: 'center', letterSpacing: 2, fontWeight: 700 }}
+            />
+          </div>
+        </div>
+
+        {/* ── 3-WAY EASY METHOD SELECTOR TABS ── */}
+        <div style={{ display: 'flex', gap: 10, marginBottom: 20, flexWrap: 'wrap' }}>
           <button
             type="button"
-            className={`filter-btn ${inputMode === 'file' ? 'active' : ''}`}
-            style={{ flex: 1, padding: '10px 14px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}
-            onClick={() => setInputMode('file')}
+            className={`filter-btn ${inputMode === 'builder' ? 'active' : ''}`}
+            style={{ flex: 1, minWidth: 200, padding: '12px 18px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, fontSize: 13, fontWeight: 700 }}
+            onClick={() => setInputMode('builder')}
           >
-            <span>📁</span> Upload Paper (PDF / DOCX / Image)
+            <span>📝</span> Interactive Question Builder (Recommended)
+          </button>
+          <button
+            type="button"
+            className={`filter-btn ${inputMode === 'files' ? 'active' : ''}`}
+            style={{ flex: 1, minWidth: 200, padding: '12px 18px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, fontSize: 13, fontWeight: 700 }}
+            onClick={() => setInputMode('files')}
+          >
+            <span>📚</span> Multi-Page / Batch Upload (PDF, Word, Images)
           </button>
           <button
             type="button"
             className={`filter-btn ${inputMode === 'text' ? 'active' : ''}`}
-            style={{ flex: 1, padding: '10px 14px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}
+            style={{ flex: 1, minWidth: 200, padding: '12px 18px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, fontSize: 13, fontWeight: 700 }}
             onClick={() => setInputMode('text')}
           >
-            <span>✍️</span> Type / Paste Directly
+            <span>✍️</span> Quick Paste Full Paper
           </button>
         </div>
 
-        {inputMode === 'file' ? (
-          <>
+        {/* ── MODE 1: INTERACTIVE QUESTION BUILDER ── */}
+        {inputMode === 'builder' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            {/* Pool Metrics Strip */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'var(--bg-glass-h)', padding: '12px 18px', borderRadius: 12, border: '1px solid var(--border)', flexWrap: 'wrap', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                <span style={{ fontWeight: 800, fontSize: 13, color: 'var(--text-primary)' }}>
+                  Question Pool: {builderQuestions.length} Questions
+                </span>
+                <span style={{ color: 'var(--amber)', fontWeight: 800, fontSize: 13 }}>
+                  Total: {builderQuestions.reduce((s, q) => s + (Number(q.marks) || 0), 0)} Marks
+                </span>
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <span className="tag tag-easy">🟢 {builderQuestions.filter(q => q.difficulty === 'Easy').length} Easy</span>
+                <span className="tag tag-medium">🟡 {builderQuestions.filter(q => q.difficulty === 'Medium').length} Medium</span>
+                <span className="tag tag-hard">🔴 {builderQuestions.filter(q => q.difficulty === 'Hard').length} Hard</span>
+              </div>
+            </div>
+
+            {/* Question Cards List */}
+            {builderQuestions.map((q, idx) => (
+              <div key={idx} className="builder-card">
+                <div className="builder-header">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span style={{ width: 28, height: 28, borderRadius: '50%', background: 'var(--violet)', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, fontSize: 12 }}>
+                      {idx + 1}
+                    </span>
+                    <span style={{ fontWeight: 800, fontSize: 14, color: 'var(--text-primary)' }}>
+                      Question #{idx + 1}
+                    </span>
+                    <span className="badge badge-cyan" style={{ fontSize: 10, padding: '2px 8px' }}>
+                      {q.difficulty || 'Medium'}
+                    </span>
+                    <span className="tag tag-co">
+                      {q.co_mapping || 'CO1'}
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="spell-clean-btn"
+                      onClick={() => runLiveSpellcheck(q.content, idx)}
+                      title="Automatically fix typing typos in this question"
+                    >
+                      ✨ Auto-Correct Typos
+                    </button>
+                    {builderQuestions.length > 1 && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ color: 'var(--pink)', padding: '4px 8px', fontSize: 13 }}
+                        onClick={() => deleteBuilderQuestion(idx)}
+                        title="Remove question from pool"
+                      >
+                        🗑️ Remove
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Question Content Input */}
+                <div>
+                  <textarea
+                    className="inp"
+                    rows={2}
+                    style={{ width: '100%', resize: 'vertical', lineHeight: 1.5, fontSize: 13.5 }}
+                    placeholder={`Enter Question statement here... (e.g. Define asymmetric encryption and state its benefits)`}
+                    value={q.content}
+                    onChange={e => updateBuilderQuestion(idx, 'content', e.target.value)}
+                  />
+                </div>
+
+                {/* Configuration Controls */}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, borderTop: '1px solid var(--border)', paddingTop: 10 }}>
+                  {/* Marks Selector */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)' }}>Marks:</span>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      {[2, 5, 10, 20].map(m => (
+                        <button
+                          key={m}
+                          type="button"
+                          className={`builder-pill ${Number(q.marks) === m ? 'active' : ''}`}
+                          onClick={() => updateBuilderQuestion(idx, 'marks', m)}
+                        >
+                          {m}M
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Difficulty Selector */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)' }}>Level:</span>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      {['Easy', 'Medium', 'Hard'].map(d => (
+                        <button
+                          key={d}
+                          type="button"
+                          className={`builder-pill ${q.difficulty === d ? 'active' : ''}`}
+                          style={{
+                            color: q.difficulty === d ? '#fff' : d === 'Easy' ? 'var(--emerald)' : d === 'Medium' ? 'var(--amber)' : 'var(--pink)'
+                          }}
+                          onClick={() => updateBuilderQuestion(idx, 'difficulty', d)}
+                        >
+                          {d === 'Easy' ? '🟢 Easy' : d === 'Medium' ? '🟡 Med' : '🔴 Hard'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Bloom Taxonomy Selector */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)' }}>Bloom:</span>
+                    <select
+                      className="inp"
+                      style={{ padding: '4px 8px', fontSize: 11, width: 'auto' }}
+                      value={q.bloom_level || 'L2-Understand'}
+                      onChange={e => updateBuilderQuestion(idx, 'bloom_level', e.target.value)}
+                    >
+                      <option value="L1-Remember">L1-Remember</option>
+                      <option value="L2-Understand">L2-Understand</option>
+                      <option value="L3-Apply">L3-Apply</option>
+                      <option value="L4-Analyze">L4-Analyze</option>
+                      <option value="L5-Evaluate">L5-Evaluate</option>
+                      <option value="L6-Create">L6-Create</option>
+                    </select>
+                  </div>
+
+                  {/* Course Outcome (CO) Selector */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)' }}>CO:</span>
+                    <select
+                      className="inp"
+                      style={{ padding: '4px 8px', fontSize: 11, width: 'auto', color: 'var(--emerald)', fontWeight: 700 }}
+                      value={q.co_mapping || 'CO1'}
+                      onChange={e => updateBuilderQuestion(idx, 'co_mapping', e.target.value)}
+                    >
+                      {coOption === 'custom' && customCos.length > 0 ? (
+                        customCos.map((c, ci) => {
+                          const tag = c.split(':')[0].trim();
+                          return <option key={ci} value={tag}>{tag}</option>;
+                        })
+                      ) : (
+                        ['CO1', 'CO2', 'CO3', 'CO4', 'CO5', 'CO6'].map(c => (
+                          <option key={c} value={c}>{c}</option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                </div>
+              </div>
+            ))}
+
+            {/* Add Question Button */}
+            <button
+              type="button"
+              className="btn btn-ghost w-full"
+              style={{ border: '2px dashed var(--border)', padding: '14px', borderRadius: 14, fontSize: 14, fontWeight: 700, color: 'var(--violet)' }}
+              onClick={addBuilderQuestion}
+            >
+              ➕ Add Another Question to Pool
+            </button>
+          </div>
+        )}
+
+        {/* ── MODE 2: MULTI-PAGE / BATCH DOCUMENT UPLOAD ── */}
+        {inputMode === 'files' && (
+          <div>
             <input
               type="file"
               ref={fileInputRef}
               onChange={handleFileChange}
+              multiple
               accept=".pdf,.docx,.doc,image/*,.txt"
               style={{ display: 'none' }}
             />
@@ -847,63 +1226,86 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
               onClick={() => fileInputRef.current?.click()}
               style={{ cursor: running || previewLoading ? 'not-allowed' : 'pointer' }}
             >
-              <div style={{ fontSize: 44, marginBottom: 12 }}>
-                {getFileIcon(selectedFile)}
+              <div style={{ fontSize: 48, marginBottom: 12 }}>
+                📚
               </div>
-              <h3 style={{ color: 'var(--text-primary)', marginBottom: 6 }}>
-                {selectedFile ? `Uploaded: ${selectedFile.name}` : 'Click to Upload Custom Paper (PDF, Word DOCX, Image)'}
+              <h3 style={{ color: 'var(--text-primary)', marginBottom: 6, fontSize: 17 }}>
+                {selectedFiles.length > 0
+                  ? `Selected ${selectedFiles.length} file(s) for Question Pool`
+                  : 'Click or Drag to Upload Multi-Page Exam Paper (PDF, Word DOCX, Images)'}
               </h3>
               <p style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-                {selectedFile
-                  ? `${(selectedFile.size / 1024).toFixed(1)} KB · Click to change file`
-                  : 'Fast spatial OCR & DOCX parser · Auto-translates foreign languages · Auto-Spellcheck active'}
+                Supports multi-page PDFs or selecting multiple exam question sheets at once · AI OCR and Auto-Spellcheck active
               </p>
-              {selectedFile && (
-                <button
-                  className="btn btn-ghost"
-                  style={{ marginTop: 12, fontSize: 12, padding: '4px 12px' }}
-                  onClick={(e) => { e.stopPropagation(); setSelectedFile(null); }}
-                >
-                  ✕ Use Default Sample Paper
-                </button>
-              )}
+              <button
+                type="button"
+                className="btn btn-primary mt-12"
+                style={{ fontSize: 12, padding: '6px 16px' }}
+                onClick={(e) => { e.stopPropagation(); fileInputRef.current?.click(); }}
+              >
+                + Choose Files
+              </button>
             </div>
-          </>
-        ) : (
+
+            {/* List of Uploaded Files */}
+            {selectedFiles.length > 0 && (
+              <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)' }}>
+                  Selected Document Files ({selectedFiles.length}):
+                </div>
+                {selectedFiles.map((f, i) => (
+                  <div key={i} className="multi-file-item">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span>{getFileIcon(f)}</span>
+                      <span style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{f.name}</span>
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>({(f.size / 1024).toFixed(1)} KB)</span>
+                    </div>
+                    <button
+                      type="button"
+                      style={{ background: 'none', border: 'none', color: 'var(--pink)', cursor: 'pointer', fontSize: 14 }}
+                      onClick={() => removeFile(i)}
+                      title="Remove file"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ── MODE 3: QUICK PASTE FULL PAPER ── */}
+        {inputMode === 'text' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div className="form-group">
-              <label className="input-label">Subject Name</label>
-              <input
-                type="text"
-                className="inp"
-                placeholder="e.g. Computer Science, Cryptography, Data Mining"
-                value={typedSubject}
-                onChange={e => setTypedSubject(e.target.value)}
-              />
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <label className="input-label" style={{ margin: 0 }}>Paste Questions Statement</label>
+              <button
+                type="button"
+                className="spell-clean-btn"
+                onClick={() => runLiveSpellcheck(typedContent)}
+                title="Automatically fix typing typos in text"
+              >
+                ✨ Live Auto-Correct Spelling
+              </button>
             </div>
-            <div className="form-group">
-              <label className="input-label">Questions (Supports Auto-Spellcheck, Translation, CO & Bloom)</label>
-              <textarea
-                className="inp"
-                rows={7}
-                style={{ resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.5, fontSize: 13 }}
-                placeholder={`Type or paste questions here. Example:
-1. (5 marks) [CO1, L1] Define asymmetric cryptography.
-2. (10 marks) [CO2, L6] Design a fault-tolerant distributed consensus protocol.
-3. (5 marks) [CO3, L2] Explain how os.urandom memory shredding prevents forensic recovery.`}
-                value={typedContent}
-                onChange={e => setTypedContent(e.target.value)}
-              />
-            </div>
-            <div style={{ fontSize: 11, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span>✨</span> Intelligent Spellcheck automatically catches and corrects typos like "quetions" → "questions" before review.
+            <textarea
+              className="inp"
+              rows={8}
+              style={{ resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.6, fontSize: 13.5 }}
+              placeholder={`Paste questions here. Auto-spellcheck and OCR cleanup will run automatically.\nExample:\n1. (10 marks) [CO1, L2] Explain how Zero-Trust architecture prevents quetions leaks in autonomous exams.\n2. (10 marks) [CO2, L4] Describe thir memory shredding algorithm.\n3. (5 marks) [CO3, L1] State the role of physical hardware key switch.`}
+              value={typedContent}
+              onChange={e => setTypedContent(e.target.value)}
+            />
+            <div style={{ fontSize: 11.5, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span>✨</span> Intelligent Spellcheck automatically catches and corrects typos like "quetions" → "questions", "compalsury" → "compulsory", "defeclt" → "difficult".
             </div>
           </div>
         )}
 
-        {/* ── COURSE OUTCOME (CO) MAPPING SELECTION ── */}
-        <div className="glass-card mt-16" style={{ padding: '14px 18px', background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.06)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+        {/* ── COURSE OUTCOME CONFIGURATION ── */}
+        <div style={{ marginTop: 20, padding: '14px 18px', background: 'var(--bg-glass)', borderRadius: 14, border: '1px solid var(--border)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10, flexWrap: 'wrap', gap: 10 }}>
             <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)' }}>
               🎯 Course Outcome (CO) System Configuration
             </span>
@@ -911,7 +1313,7 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
               <button
                 type="button"
                 className={`filter-btn ${coOption === 'default' ? 'active' : ''}`}
-                style={{ padding: '3px 10px', fontSize: 11 }}
+                style={{ padding: '4px 12px', fontSize: 11.5 }}
                 onClick={() => setCoOption('default')}
               >
                 Default OBE (CO1-CO6)
@@ -919,7 +1321,7 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
               <button
                 type="button"
                 className={`filter-btn ${coOption === 'custom' ? 'active' : ''}`}
-                style={{ padding: '3px 10px', fontSize: 11 }}
+                style={{ padding: '4px 12px', fontSize: 11.5 }}
                 onClick={() => setCoOption('custom')}
               >
                 Custom Course Outcomes
@@ -929,12 +1331,12 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
 
           {coOption === 'custom' ? (
             <div>
-              <p style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 10 }}>
-                Define course-specific outcome definitions for NBA/OBE accreditation attainment:
+              <p style={{ fontSize: 11.5, color: 'var(--text-muted)', marginBottom: 8 }}>
+                Define course outcomes tailored to this syllabus for NBA accreditation attainment:
               </p>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 10 }}>
                 {customCos.map((c, i) => (
-                  <div key={i} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(16,185,129,0.06)', border: '1px solid rgba(16,185,129,0.2)', padding: '6px 12px', borderRadius: 8, fontSize: 12 }}>
+                  <div key={i} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.25)', padding: '6px 12px', borderRadius: 8, fontSize: 12 }}>
                     <span style={{ color: 'var(--emerald)', fontWeight: 600 }}>{c}</span>
                     <button
                       type="button"
@@ -958,7 +1360,7 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
                 <button
                   type="button"
                   className="btn btn-ghost"
-                  style={{ fontSize: 12, padding: '6px 12px' }}
+                  style={{ fontSize: 12, padding: '6px 14px' }}
                   onClick={handleAddCustomCo}
                 >
                   + Add CO
@@ -966,34 +1368,15 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
               </div>
             </div>
           ) : (
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
               {['CO1', 'CO2', 'CO3', 'CO4', 'CO5', 'CO6'].map(c => (
                 <span key={c} className="tag tag-co">🎯 {c}</span>
               ))}
-              <span style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 6, alignSelf: 'center' }}>
-                Standard Mumbai University / Autonomous OBE Outcomes
+              <span style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 6 }}>
+                Standard Mumbai University OBE Outcomes
               </span>
             </div>
           )}
-        </div>
-
-        {/* NLP, Translation & Spellcheck Badge */}
-        <div className="proof-card mt-16" style={{ borderColor: 'rgba(139,92,246,0.3)', background: 'rgba(139,92,246,0.06)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%' }}>
-            <span style={{ fontSize: 24 }}>🧠</span>
-            <div style={{ textAlign: 'left', flex: 1 }}>
-              <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--violet)' }}>
-                Intelligent NLP & Auto-Spellcheck Active
-              </div>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                Corrects OCR typos, classifies Bloom (L1-L6), maps Course Outcomes, and prepares questions for verification.
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: 4 }}>
-              <span className="tag tag-co">OBE CO</span>
-              <span className="tag tag-bloom">BLOOM L1-L6</span>
-            </div>
-          </div>
         </div>
 
         {/* Active Uploaded Paper Confirmation Badge */}
@@ -1004,7 +1387,7 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
                 <span style={{ fontSize: 26 }}>📄</span>
                 <div style={{ textAlign: 'left' }}>
                   <div style={{ fontWeight: 800, fontSize: 13, color: 'var(--emerald)' }}>
-                    Active Vaulted Exam: {uploadedMeta.subject}
+                    Active Vaulted Exam Pool: {uploadedMeta.subject}
                   </div>
                   <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
                     {uploadedMeta.count} Verified Questions · {uploadedMeta.marks} Total Marks ({uploadedMeta.filename})
@@ -1016,52 +1399,57 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
           </div>
         )}
 
-        <div className="input-row mt-16">
-          <label className="input-label">USB Token PIN</label>
-          <input
-            type="password"
-            value={pin}
-            onChange={e => setPin(e.target.value)}
-            placeholder="Enter PIN (default: 1234)"
-            className="inp"
-          />
-        </div>
-
-        {/* PRIMARY BUTTON: LAUNCH 'LAST GLIMPSE' REVIEW MODAL */}
+        {/* PRIMARY ACTION BUTTON: REVIEW & VERIFY */}
         <button
-          className={`btn btn-primary w-full mt-16 ${previewLoading || running ? 'btn-disabled' : ''}`}
+          className={`btn btn-primary w-full mt-20 ${previewLoading || running ? 'btn-disabled' : ''}`}
+          style={{ padding: '16px 24px', fontSize: 15, fontWeight: 800 }}
           onClick={openLastGlimpsePreview}
           disabled={previewLoading || running}
         >
           {previewLoading
-            ? '↻  Extracting & Checking Spelling...'
-            : '👁️  Preview & Verify Questions ("Last Glimpse")'}
+            ? '↻  Extracting Questions & Checking Spelling...'
+            : '👁️  Preview & Verify Question Pool ("Last Glimpse")'}
         </button>
       </div>
 
-      {/* ── RIGHT CARD: ENCRYPTION & STAGES MONITOR ── */}
-      <div className="glass-card">
-        <div className="section-header">
-          <h2 className="section-title"><span className="icon">🔒</span> Encryption & NLP Stages</h2>
-        </div>
-
-        <div className="encrypt-stages">
-          {stages.map(s => (
-            <div key={s.id} className={`encrypt-stage stage-${s.status}`}>
-              <span style={{ fontSize: 18 }}>{s.icon}</span>
-              <span className="stage-label">{s.label}</span>
-              <span className="stage-status">
-                {s.status === 'done'    ? '✅ DONE'    :
-                 s.status === 'active'  ? '⟳ ACTIVE' : '○ PENDING'}
-              </span>
+      {/* ── MINIMIZED ZERO-KNOWLEDGE SECURITY PIPELINE DRAWER ── */}
+      <div className="mini-security-strip">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span style={{ fontSize: 20 }}>🛡️</span>
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--text-primary)' }}>
+                Zero-Knowledge Blind Security Engine Active
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                RSA-2048 keywrapping, AES-256-GCM question encryption, and post-print RAM memory shredding.
+              </div>
             </div>
-          ))}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span className="badge badge-online" style={{ fontSize: 11 }}>ALL 7 STAGES SECURE</span>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ fontSize: 11, padding: '4px 10px' }}
+              onClick={() => setShowSecurityDetails(!showSecurityDetails)}
+            >
+              {showSecurityDetails ? '▲ Hide Details' : '⚙️ View Cryptographic Pipeline ▼'}
+            </button>
+          </div>
         </div>
 
-        {cipherPreview && (
-          <div className="cipher-preview mt-16">
-            <div className="cipher-label">🔐 AES-256-GCM CIPHERTEXT SAMPLE</div>
-            <div className="cipher-stream">{cipherPreview}</div>
+        {showSecurityDetails && (
+          <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--border)', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
+            {stages.map(s => (
+              <div key={s.id} className={`encrypt-stage stage-${s.status}`} style={{ padding: '8px 12px' }}>
+                <span style={{ fontSize: 16 }}>{s.icon}</span>
+                <span style={{ flex: 1, fontSize: 11, color: 'var(--text-primary)' }}>{s.label}</span>
+                <span style={{ fontSize: 10, fontWeight: 700 }}>
+                  {s.status === 'done' ? '✅ DONE' : s.status === 'active' ? '⟳ ACTIVE' : '○ PENDING'}
+                </span>
+              </div>
+            ))}
           </div>
         )}
       </div>

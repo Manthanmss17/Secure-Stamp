@@ -8,14 +8,50 @@ import re
 import difflib
 from typing import Tuple, List, Dict, Any
 
-# Common exam, OCR, academic and technical typo dictionary
+# Common exam, OCR, academic, teacher typing, and technical typo dictionary
 COMMON_TYPO_MAP = {
+    # User-reported typos
+    "defeclt": "difficult",
+    "dificult": "difficult",
+    "diffcult": "difficult",
+    "difficlt": "difficult",
+    "dificulty": "difficulty",
+    "defeclty": "difficulty",
+    "diffclty": "difficulty",
+    "comfortabe": "comfortable",
+    "comfrtable": "comfortable",
+    "comfortabl": "comfortable",
+    "interseting": "interesting",
+    "intresting": "interesting",
+    "intersting": "interesting",
+    "somthing": "something",
+    "smthing": "something",
+    "paer": "paper",
+    "papr": "paper",
+    "ths": "this",
+    "thnk": "think",
+    "thik": "think",
+    "trs": "teachers",
+    "tr": "teacher",
+    "clg": "college",
+    "devision": "division",
+    "divison": "division",
+    "multple": "multiple",
+    "multipul": "multiple",
+    "mutiple": "multiple",
+    "ahowing": "showing",
+    "termal": "thermal",
+    "heder": "header",
+
+    # Question & examination keywords
     "quetion": "question",
     "quetions": "questions",
     "quesiton": "question",
     "quesitons": "questions",
     "qestion": "question",
     "qestions": "questions",
+    "qustn": "question",
+    "qustns": "questions",
     "thir": "their",
     "thier": "their",
     "teh": "the",
@@ -36,6 +72,7 @@ COMMON_TYPO_MAP = {
     "descripe": "describe",
     "defination": "definition",
     "definaton": "definition",
+    "defin": "define",
     "diffrence": "difference",
     "diference": "difference",
     "diferent": "different",
@@ -125,6 +162,7 @@ COMMON_TYPO_MAP = {
     "critisize": "criticize",
     "comapare": "compare",
     "clasify": "classify",
+    "clasification": "classification",
     "sumarize": "summarize",
     "illstrate": "illustrate",
     "catagorize": "categorize",
@@ -132,7 +170,56 @@ COMMON_TYPO_MAP = {
     "optmization": "optimization",
     "aplication": "application",
     "aplications": "applications",
+    "stident": "student",
+    "stidents": "students",
+    "techer": "teacher",
+    "techers": "teachers",
+    "instrution": "instruction",
+    "instructon": "instruction",
+    "examinaiton": "examination",
+    "examinaton": "examination",
+    "semster": "semester",
+    "seciton": "section",
+    "secton": "section",
+    "blck": "block",
+    "blok": "block",
+    "attainment": "attainment",
+    "attainmnt": "attainment",
+    "acreditation": "accreditation",
+    "accredation": "accreditation",
+    "autonomus": "autonomous",
+    "autonamous": "autonomous",
+    "univeristy": "university",
+    "unversity": "university",
+    "engeneering": "engineering",
+    "enginering": "engineering",
+    "computr": "computer",
+    "compter": "computer",
+    "scince": "science",
+    "scinece": "science",
 }
+
+# Rich academic and curriculum vocabulary for fuzzy distance fallback
+ACADEMIC_VOCABULARY = [
+    "question", "questions", "difficult", "difficulty", "comfortable", "interesting",
+    "something", "paper", "papers", "multiple", "division", "teachers", "teacher",
+    "student", "students", "college", "university", "department", "examination",
+    "explain", "describe", "definition", "define", "difference", "different",
+    "distinguish", "distributed", "separate", "separation", "parallel", "algorithm",
+    "algorithms", "protocol", "protocols", "encryption", "decryption", "cryptography",
+    "architecture", "system", "systems", "model", "models", "characteristics",
+    "database", "relationship", "communication", "asymmetric", "symmetric",
+    "authentication", "authorization", "implement", "implementation", "design",
+    "calculate", "diagram", "transmission", "hierarchy", "vulnerability",
+    "function", "operating", "process", "processor", "schedule", "memory",
+    "ephemeral", "artificial", "intelligence", "entropy", "signature", "certificate",
+    "verification", "verify", "analyze", "evaluate", "compare", "classify",
+    "classification", "summarize", "illustrate", "optimize", "application",
+    "autonomous", "accreditation", "engineering", "computer", "science",
+    "technology", "compulsory", "attempt", "following", "state", "figures",
+    "marks", "points", "outcome", "outcomes", "attainment", "taxonomy",
+    "understanding", "knowledge", "analysis", "synthesis", "evaluation"
+]
 
 # OCR-specific cleanup mappings
 OCR_FIXES = [
@@ -147,10 +234,10 @@ OCR_FIXES = [
 ]
 
 def autocorrect_word(word: str) -> Tuple[str, bool]:
-    """Corrects a single word if it matches a known typo."""
+    """Corrects a single word if it matches a known typo or close academic match."""
     lower = word.lower()
     
-    # Preserve casing pattern (Title case, UPPERCASE, lowercase)
+    # 1. Exact typo map check
     if lower in COMMON_TYPO_MAP:
         corrected = COMMON_TYPO_MAP[lower]
         if word.isupper():
@@ -159,6 +246,18 @@ def autocorrect_word(word: str) -> Tuple[str, bool]:
             return corrected.capitalize(), True
         else:
             return corrected, True
+
+    # 2. Fuzzy match against academic vocabulary (only for words >= 5 characters)
+    if len(lower) >= 5 and lower not in ACADEMIC_VOCABULARY:
+        matches = difflib.get_close_matches(lower, ACADEMIC_VOCABULARY, n=1, cutoff=0.82)
+        if matches:
+            corrected = matches[0]
+            if word.isupper():
+                return corrected.upper(), True
+            elif word.istitle():
+                return corrected.capitalize(), True
+            else:
+                return corrected, True
 
     return word, False
 
@@ -180,11 +279,11 @@ def autocorrect_text(text: str) -> Tuple[str, List[Dict[str, str]]]:
     # Step 1: Tokenize by word boundaries while preserving punctuation
     def replace_word(match):
         w = match.group(0)
-        # Skip pure acronyms like AES, RSA, TCP, IP, CPU, etc.
+        # Skip pure short acronyms like AES, RSA, TCP, IP, CPU, CO1, L2, etc.
         if len(w) <= 4 and w.isupper():
             return w
         corr, changed = autocorrect_word(w)
-        if changed:
+        if changed and corr.lower() != w.lower():
             key = (w.lower(), corr.lower())
             if key not in seen_corrections:
                 seen_corrections.add(key)
@@ -202,7 +301,7 @@ def autocorrect_text(text: str) -> Tuple[str, List[Dict[str, str]]]:
 
 
 if __name__ == "__main__":
-    sample = "Define quetions for CNS. Which algoritm is compalsury to explane in thir exam? Modle paralel systm."
+    sample = "Define quetions for CNS. Which algoritm is compalsury to explane in thir exam? It is defeclt for trs to add paer somthing comfortabe."
     res, fixes = autocorrect_text(sample)
     print("Original:", sample)
     print("Corrected:", res)

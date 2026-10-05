@@ -41,11 +41,13 @@ export const api = {
   },
   ingestText:    (content, subject = 'Computer Science', pin = '1234') =>
     req('POST', '/api/v1/ingest-text', { content, subject, pin }),
+  spellcheck:       (text) => req('POST', '/api/v1/spellcheck', { text }),
   previewQuestions: (content, subject = 'Computer Science', custom_cos = null) =>
     req('POST', '/api/v1/preview-questions', { content, subject, custom_cos }),
-  previewUpload: async (file, subject = null, custom_cos = null) => {
+  previewUpload: async (files, subject = null, custom_cos = null) => {
     const formData = new FormData();
-    formData.append('file', file);
+    const fileList = Array.isArray(files) ? files : [files];
+    fileList.forEach(f => formData.append('files', f));
     if (subject) formData.append('subject', subject);
     if (custom_cos) formData.append('custom_cos', JSON.stringify(custom_cos));
     const res = await fetch(`${BASE}/api/v1/preview-upload`, {

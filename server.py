@@ -508,25 +508,40 @@ def preview_questions_endpoint(req: PreviewQuestionsRequest):
         raise HTTPException(status_code=500, detail=f"Preview generation failed: {str(e)}")
 
 
+class SpellcheckRequest(BaseModel):
+    text: str
+
+
+@app.post("/api/v1/spellcheck")
+def spellcheck_endpoint(req: SpellcheckRequest):
+    """Live auto-spellcheck endpoint for teachers typing questions."""
+    import spell_corrector as sc
+    corrected, fixes = sc.autocorrect_text(req.text)
+    return {"original": req.text, "corrected": corrected, "corrections": fixes}
+
+
 @app.post("/api/v1/preview-upload")
 async def preview_upload_endpoint(
-    file: UploadFile = File(...),
+    files: Optional[List[UploadFile]] = File(None),
+    file: Optional[UploadFile] = File(None),
     subject: Optional[str] = Form(None),
     custom_cos: Optional[str] = Form(None)
 ):
     """
     Teacher 'Last Glimpse' Review for Uploaded Files (PDF/DOCX/Images):
+    Supports uploading single or multiple files (multi-page exam papers, multiple pages/images).
     Performs OCR, text auto-correction, and classification without locking into vault.
     """
     import ingestion as ing
 
-    filename = file.filename or "uploaded_paper.png"
-    ext = os.path.splitext(filename)[1].lower() or ".png"
-    temp_path = os.path.join(".", f"uploaded_preview{ext}")
+    upload_list = []
+    if files:
+        upload_list.extend(files)
+    if file and file not in upload_list:
+        upload_list.append(file)
 
-    contents = await file.read()
-    with open(temp_path, "wb") as f:
-        f.write(contents)
+    if not upload_list:
+        raise HTTPException(status_code=400, detail="No files uploaded.")
 
     cos_list = None
     if custom_cos:
@@ -535,16 +550,51 @@ async def preview_upload_endpoint(
         except Exception:
             cos_list = [c.strip() for c in custom_cos.split(",") if c.strip()]
 
-    try:
-        preview = ing.preview_questions_pipeline(
-            file_path=temp_path,
-            subject_override=subject,
-            custom_cos=cos_list
-        )
-        preview["filename"] = filename
-        return preview
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Document preview failed: {str(e)}")
+    combined_lines = []
+    all_filenames = []
+
+    for f_idx, up_file in enumerate(upload_list):
+        filename = up_file.filename or f"uploaded_{f_idx+1}.png"
+        all_filenames.append(filename)
+        ext = os.path.splitext(filename)[1].lower() or ".png"
+        temp_path = os.path.join(".", f"uploaded_preview_{f_idx}{ext}")
+
+        contents = await up_file.read()
+        with open(temp_path, "wb") as f:
+            f.write(contents)
+
+        try:
+            doc_text = ing.extract_text_from_file(temp_path)
+            if doc_text:
+                combined_lines.append(doc_text)
+        except Exception as err:
+            print(f"Extraction error on {filename}: {err}")
+
+    if not combined_lines:
+        raise HTTPException(status_code=400, detail="Could not extract readable text from uploaded files.")
+
+    all_raw_text = "\n\n".join(combined_lines)
+    detected_subj, parsed_questions = ing.parse_and_classify_questions(
+        raw_text=all_raw_text,
+        custom_cos=cos_list,
+        subject_override=subject
+    )
+
+    all_corrections = []
+    for q in parsed_questions:
+        all_corrections.extend(q.get("spelling_corrections", []))
+
+    total_marks = sum(q.get("marks", 5) for q in parsed_questions)
+
+    return {
+        "status": "SUCCESS",
+        "subject": detected_subj,
+        "questions_count": len(parsed_questions),
+        "total_marks": total_marks,
+        "questions": parsed_questions,
+        "spelling_corrections": all_corrections,
+        "filename": ", ".join(all_filenames)
+    }
 
 
 class ConfirmVaultRequest(BaseModel):
