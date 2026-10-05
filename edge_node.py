@@ -136,10 +136,16 @@ def fetch_exam_payload_from_server(subject: str = "Computer Science", marks: int
         sys.exit(1)
 
 
-def decrypt_and_assemble_in_ram(private_key, payload: Dict[str, Any]) -> str:
+def decrypt_and_assemble_in_ram(
+    private_key,
+    payload: Dict[str, Any],
+    header_info: Optional[Dict[str, Any]] = None,
+    blueprint: Optional[Dict[str, Any]] = None
+) -> str:
     """
     Decryption occurs strictly inside simulated RAM disk (./tmpfs_sandbox).
     Unwraps AES keys using RSA Private Key and decrypts AES-256-GCM ciphertext blocks.
+    Formats the final thermal exam roll with College Header, Blueprint Sections, and OBE Matrix.
     """
     os.makedirs(TMPFS_DIR, exist_ok=True)
     print(f"  [🔒 RAM DISK] Created ephemeral sandbox at {TMPFS_DIR}")
@@ -184,33 +190,132 @@ def decrypt_and_assemble_in_ram(private_key, payload: Dict[str, Any]) -> str:
 
     # Assemble paper text layout
     paper_lines = []
-    paper_lines.append("=================================================================")
-    paper_lines.append("                PROJECT SECURESTAMP OFFICIAL EXAM                ")
-    paper_lines.append("             ZERO-TRUST EPHEMERAL PRINTING SYSTEM                ")
-    paper_lines.append("=================================================================")
-    paper_lines.append(f" PAPER ID:      {payload['paper_id']}")
-    paper_lines.append(f" SUBJECT:       {payload['subject']}")
-    paper_lines.append(f" TOTAL MARKS:   {payload['total_marks']}")
-    paper_lines.append(f" SESSION WINDOW: {payload['valid_from'][:19]} TO {payload['valid_until'][:19]}")
-    paper_lines.append(f" ENTROPY SEED:  {payload['entropy_seed'][:16]}...")
-    paper_lines.append("-----------------------------------------------------------------\n")
+    
+    # ── 1. COLLEGE EXAMINATION HEADER ──
+    hdr = header_info or {}
+    show_college = hdr.get("include_college_header", True)
+    
+    institute = hdr.get("institute_name", "VASANTDADA PATIL PRATISHTHAN'S COLLEGE OF ENGINEERING AND VISUAL ARTS")
+    autonomous = hdr.get("autonomous_status", "(An Autonomous Institute - Affiliated to University of Mumbai)")
+    accreditation = hdr.get("accreditation", "NAAC 'A' Grade Accredited, ISO 9001:2015 Certified")
+    dept = hdr.get("department", "Department of Information Technology (NBA Accredited)")
+    exam_title = hdr.get("exam_title", "END SEMESTER EXAMINATION - WINTER 2026")
+    branch = hdr.get("branch", "B.Tech Information Technology")
+    semester = hdr.get("semester", "Semester VII")
+    duration = hdr.get("duration", "2 Hours 30 Minutes")
 
-    for idx, q in enumerate(decrypted_questions, 1):
-        paper_lines.append(f"QUESTION {idx} [{q['question_id']}] ({q['marks']} Marks)")
-        bloom_info = f" ({q['bloom_level']})" if q.get('bloom_level') else ""
-        co_info = f" | Outcome: {q.get('co_mapping', 'CO1')}" if q.get('co_mapping') else ""
-        paper_lines.append(f"Topic: {q.get('topic', 'General')} | Level: {q.get('difficulty', 'Medium')}{bloom_info}{co_info}")
-        if q.get('source_lang') and q.get('source_lang') != 'English':
-            paper_lines.append(f"Language: [Auto-Translated from {q.get('source_lang')}]")
-        paper_lines.append("")
-        for c_line in q['content'].split("\n"):
-            c_line_s = c_line.strip()
-            if c_line_s:
-                paper_lines.append(f"  {c_line_s}")
-        paper_lines.append("")
+    paper_lines.append("=================================================================")
+    if show_college:
+        paper_lines.append(f" {institute[:63]}")
+        paper_lines.append(f" {autonomous[:63]}")
+        paper_lines.append(f" {accreditation[:63]}")
+        paper_lines.append("-----------------------------------------------------------------")
+        paper_lines.append(f" {dept[:63]}")
+        paper_lines.append("=================================================================")
+        paper_lines.append(f" EXAMINATION:   {exam_title}")
+        paper_lines.append(f" PROGRAM/BRANCH:{branch} ({semester})")
+        paper_lines.append(f" SUBJECT:       {payload['subject']}")
+        paper_lines.append(f" DURATION:      {duration}   |   MAX MARKS: {payload['total_marks']}")
+        paper_lines.append(f" PAPER ID:      {payload['paper_id']}")
+        paper_lines.append(f" SESSION:       {payload['valid_from'][:10]} ({payload['valid_from'][11:16]} to {payload['valid_until'][11:16]} UTC)")
+        paper_lines.append(f" ENTROPY SEED:  {payload['entropy_seed'][:16]}...")
         paper_lines.append("-----------------------------------------------------------------")
 
-    # Add Academic Course Outcome & Bloom Attainment Matrix
+        # General instructions
+        instructions = hdr.get("instructions") or [
+            "1. Question No. 1 is compulsory.",
+            "2. Attempt any TWO questions from Question No. 2, 3 and 4.",
+            "3. Assume suitable data wherever necessary and state it clearly.",
+            "4. Figures to the right indicate full marks."
+        ]
+        paper_lines.append(" GENERAL INSTRUCTIONS:")
+        for inst in instructions:
+            paper_lines.append(f"   {inst}")
+        paper_lines.append("=================================================================\n")
+    else:
+        paper_lines.append("                PROJECT SECURESTAMP OFFICIAL EXAM                ")
+        paper_lines.append("             ZERO-TRUST EPHEMERAL PRINTING SYSTEM                ")
+        paper_lines.append("=================================================================")
+        paper_lines.append(f" PAPER ID:      {payload['paper_id']}")
+        paper_lines.append(f" SUBJECT:       {payload['subject']}")
+        paper_lines.append(f" TOTAL MARKS:   {payload['total_marks']}")
+        paper_lines.append(f" SESSION WINDOW: {payload['valid_from'][:19]} TO {payload['valid_until'][:19]}")
+        paper_lines.append(f" ENTROPY SEED:  {payload['entropy_seed'][:16]}...")
+        paper_lines.append("-----------------------------------------------------------------\n")
+
+    # ── 2. SECTIONS & QUESTIONS ──
+    sections = (blueprint or {}).get("sections")
+    if sections and len(sections) > 0:
+        q_pool = list(decrypted_questions)
+        q_ptr = 0
+        for s_idx, sec in enumerate(sections, 1):
+            sec_name = sec.get("name", f"Q.{s_idx}")
+            sec_title = sec.get("title", f"SECTION {s_idx}")
+            sec_inst = sec.get("instructions", "Attempt all questions.")
+            sec_q_count = sec.get("total_questions", 2)
+
+            paper_lines.append(f"==================== {sec_name}: {sec_title} ====================")
+            paper_lines.append(f" Instruction: {sec_inst}")
+            paper_lines.append("-----------------------------------------------------------------")
+
+            sub_idx = 0
+            while q_ptr < len(q_pool) and sub_idx < sec_q_count:
+                q = q_pool[q_ptr]
+                sub_label = chr(ord('a') + sub_idx) if sec_q_count > 1 else 'a'
+                bloom_info = f" ({q['bloom_level']})" if q.get('bloom_level') else ""
+                co_info = f" | Outcome: {q.get('co_mapping', 'CO1')}" if q.get('co_mapping') else ""
+
+                paper_lines.append(f"{sec_name} ({sub_label}) [{q['question_id']}] ({q['marks']} Marks)")
+                paper_lines.append(f"Topic: {q.get('topic', 'General')} | Level: {q.get('difficulty', 'Medium')}{bloom_info}{co_info}")
+                if q.get('source_lang') and q.get('source_lang') != 'English':
+                    paper_lines.append(f"Language: [Auto-Translated from {q.get('source_lang')}]")
+                paper_lines.append("")
+                for c_line in q['content'].split("\n"):
+                    c_line_s = c_line.strip()
+                    if c_line_s:
+                        paper_lines.append(f"  {c_line_s}")
+                paper_lines.append("")
+                paper_lines.append("-----------------------------------------------------------------")
+                q_ptr += 1
+                sub_idx += 1
+
+        # Any unallocated questions printed in additional section
+        if q_ptr < len(q_pool):
+            paper_lines.append("==================== ADDITIONAL QUESTIONS ====================")
+            paper_lines.append("-----------------------------------------------------------------")
+            while q_ptr < len(q_pool):
+                q = q_pool[q_ptr]
+                q_num = q_ptr + 1
+                bloom_info = f" ({q['bloom_level']})" if q.get('bloom_level') else ""
+                co_info = f" | Outcome: {q.get('co_mapping', 'CO1')}" if q.get('co_mapping') else ""
+                paper_lines.append(f"QUESTION {q_num} [{q['question_id']}] ({q['marks']} Marks)")
+                paper_lines.append(f"Topic: {q.get('topic', 'General')} | Level: {q.get('difficulty', 'Medium')}{bloom_info}{co_info}")
+                paper_lines.append("")
+                for c_line in q['content'].split("\n"):
+                    c_line_s = c_line.strip()
+                    if c_line_s:
+                        paper_lines.append(f"  {c_line_s}")
+                paper_lines.append("")
+                paper_lines.append("-----------------------------------------------------------------")
+                q_ptr += 1
+    else:
+        # Standard numbering
+        for idx, q in enumerate(decrypted_questions, 1):
+            paper_lines.append(f"QUESTION {idx} [{q['question_id']}] ({q['marks']} Marks)")
+            bloom_info = f" ({q['bloom_level']})" if q.get('bloom_level') else ""
+            co_info = f" | Outcome: {q.get('co_mapping', 'CO1')}" if q.get('co_mapping') else ""
+            paper_lines.append(f"Topic: {q.get('topic', 'General')} | Level: {q.get('difficulty', 'Medium')}{bloom_info}{co_info}")
+            if q.get('source_lang') and q.get('source_lang') != 'English':
+                paper_lines.append(f"Language: [Auto-Translated from {q.get('source_lang')}]")
+            paper_lines.append("")
+            for c_line in q['content'].split("\n"):
+                c_line_s = c_line.strip()
+                if c_line_s:
+                    paper_lines.append(f"  {c_line_s}")
+            paper_lines.append("")
+            paper_lines.append("-----------------------------------------------------------------")
+
+    # ── 3. ACADEMIC COURSE OUTCOME & BLOOM ATTAINMENT MATRIX ──
     paper_lines.append("\n[ACADEMIC CO-BLOOM MAPPING MATRIX]")
     co_summary = {}
     for q in decrypted_questions:

@@ -21,7 +21,7 @@ import hashlib
 import json
 import base64
 import datetime
-from typing import List, Optional
+from typing import List, Optional, Dict, Any
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -477,12 +477,203 @@ def ingest_text_endpoint(req: IngestTextRequest):
         }
 
 
+# ── TEACHER 'LAST GLIMPSE' PRE-SUBMISSION & VERIFICATION APIS ─────────────────
+
+class PreviewQuestionsRequest(BaseModel):
+    content: str
+    subject: Optional[str] = "Computer Science"
+    custom_cos: Optional[List[str]] = None
+
+
+@app.post("/api/v1/preview-questions")
+def preview_questions_endpoint(req: PreviewQuestionsRequest):
+    """
+    Teacher 'Last Glimpse' Review for Typed Questions:
+    Extracts text, translates foreign text, auto-corrects spelling mistakes,
+    segments questions, and infers CO & Bloom mappings.
+    Returns preview JSON WITHOUT committing to the vault.
+    """
+    import ingestion as ing
+    if not req.content or len(req.content.strip()) < 5:
+        raise HTTPException(status_code=400, detail="Question content is too short to preview.")
+
+    try:
+        preview = ing.preview_questions_pipeline(
+            raw_text=req.content,
+            subject_override=req.subject,
+            custom_cos=req.custom_cos
+        )
+        return preview
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Preview generation failed: {str(e)}")
+
+
+@app.post("/api/v1/preview-upload")
+async def preview_upload_endpoint(
+    file: UploadFile = File(...),
+    subject: Optional[str] = Form(None),
+    custom_cos: Optional[str] = Form(None)
+):
+    """
+    Teacher 'Last Glimpse' Review for Uploaded Files (PDF/DOCX/Images):
+    Performs OCR, text auto-correction, and classification without locking into vault.
+    """
+    import ingestion as ing
+
+    filename = file.filename or "uploaded_paper.png"
+    ext = os.path.splitext(filename)[1].lower() or ".png"
+    temp_path = os.path.join(".", f"uploaded_preview{ext}")
+
+    contents = await file.read()
+    with open(temp_path, "wb") as f:
+        f.write(contents)
+
+    cos_list = None
+    if custom_cos:
+        try:
+            cos_list = json.loads(custom_cos)
+        except Exception:
+            cos_list = [c.strip() for c in custom_cos.split(",") if c.strip()]
+
+    try:
+        preview = ing.preview_questions_pipeline(
+            file_path=temp_path,
+            subject_override=subject,
+            custom_cos=cos_list
+        )
+        preview["filename"] = filename
+        return preview
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Document preview failed: {str(e)}")
+
+
+class ConfirmVaultRequest(BaseModel):
+    questions: List[Dict[str, Any]]
+    subject: str = "Computer Science"
+    pin: str = "1234"
+    verified: bool = False
+
+
+@app.post("/api/v1/confirm-vault")
+def confirm_vault_endpoint(req: ConfirmVaultRequest):
+    """
+    Teacher Confirms & Signs Verification Checkbox:
+    Validates questions list, encrypts with AES-256-GCM + RSA-OAEP, stores into vault.db, and purges RAM.
+    """
+    import ingestion as ing
+
+    if not req.verified:
+        raise HTTPException(
+            status_code=400,
+            detail="Verification Required: The teacher must check the 'I have verified all questions' box before vaulting."
+        )
+
+    if not req.questions or len(req.questions) == 0:
+        raise HTTPException(status_code=400, detail="Cannot vault an empty question list.")
+
+    steps = []
+    try:
+        if not os.path.exists(ing.PUBLIC_KEY_PATH) or not os.path.exists(ing.USB_KEY_PATH):
+            ing.generate_keypair(pin=req.pin)
+            steps.append({"step": "KEY_GEN", "status": "ok", "msg": "RSA-2048 Station Keypair initialized."})
+        else:
+            steps.append({"step": "KEY_REUSE", "status": "ok", "msg": "Using active RSA-2048 Station Public Key."})
+
+        res = ing.vault_confirmed_questions(
+            questions=req.questions,
+            subject=req.subject,
+            clear_existing=True,
+            pin=req.pin
+        )
+        steps.append({"step": "VAULT_ENCRYPT", "status": "ok", "msg": f"Teacher-verified exam '{req.subject}' vaulted ({res['questions_count']} questions, {res['total_marks']} marks)."})
+        steps.append({"step": "MEMORY_PURGE", "status": "ok", "msg": "Plaintext question buffers wiped from process heap via zero-knowledge purge."})
+
+        return {
+            "status": "SUCCESS",
+            "subject": res["subject"],
+            "questions_count": res["questions_count"],
+            "total_marks": res["total_marks"],
+            "steps": steps,
+            "vault_db": VAULT_DB_PATH
+        }
+    except Exception as e:
+        steps.append({"step": "ERROR", "status": "error", "msg": str(e)})
+        return {
+            "status": "ERROR",
+            "subject": req.subject,
+            "questions_count": 0,
+            "total_marks": 0,
+            "steps": steps,
+            "vault_db": VAULT_DB_PATH
+        }
+
+
+# ── BLUEPRINT & SECTION DIVISION APIS ──────────────────────────────────────────
+
+class BlueprintSaveRequest(BaseModel):
+    subject: str
+    blueprint: Dict[str, Any]
+
+
+@app.post("/api/v1/save-blueprint")
+def save_blueprint_endpoint(req: BlueprintSaveRequest):
+    """Saves examination blueprint (sections, compulsory/choice rules, difficulty ratios) for a subject."""
+    import ingestion as ing
+    ing.save_paper_blueprint(req.subject, req.blueprint)
+    return {"status": "SUCCESS", "subject": req.subject, "blueprint": req.blueprint}
+
+
+@app.get("/api/v1/get-blueprint")
+def get_blueprint_endpoint(subject: str = "Computer Science"):
+    """Fetches active examination blueprint for a subject."""
+    import ingestion as ing
+    bp = ing.get_paper_blueprint(subject)
+    if not bp:
+        # Default blueprint matching Autonomous College Examination format
+        bp = {
+            "subject": subject,
+            "difficulty_mix": {"Easy": 2, "Medium": 4, "Hard": 2},
+            "sections": [
+                {
+                    "section_id": "sec_1",
+                    "name": "Q.1",
+                    "title": "COMPULSORY SHORT QUESTIONS",
+                    "instructions": "All sub-questions are compulsory (Attempt All).",
+                    "marks_per_question": 2,
+                    "total_questions": 5,
+                    "compulsory": True
+                },
+                {
+                    "section_id": "sec_2",
+                    "name": "Q.2",
+                    "title": "ANALYTICAL QUESTIONS",
+                    "instructions": "Attempt any TWO questions from this section.",
+                    "marks_per_question": 5,
+                    "total_questions": 3,
+                    "compulsory": False
+                },
+                {
+                    "section_id": "sec_3",
+                    "name": "Q.3",
+                    "title": "DESIGN & IMPLEMENTATION PROBLEMS",
+                    "instructions": "Attempt any ONE question from this section.",
+                    "marks_per_question": 10,
+                    "total_questions": 2,
+                    "compulsory": False
+                }
+            ]
+        }
+    return {"status": "SUCCESS", "subject": subject, "blueprint": bp}
+
+
 class EdgePrintRequest(BaseModel):
     subject: str = "Computer Science"
     total_marks: int = 20
     difficulty: Optional[str] = None
     co: Optional[str] = None
     pin: str = "1234"
+    header_info: Optional[Dict[str, Any]] = None
+    blueprint: Optional[Dict[str, Any]] = None
 
 
 @app.post("/api/v1/simulate-edge-print")
@@ -490,8 +681,10 @@ def simulate_edge_print(req: EdgePrintRequest):
     """
     Full Edge Node simulation via API:
     USB token auth → Time-Lock check → RAM sandbox decrypt → Thermal print → os.urandom shred.
+    Includes College Header Banner, Section Divisions, and Academic CO Matrix.
     """
     import edge_node as en
+    import ingestion as ing
     import gc
 
     logs = []
@@ -526,17 +719,25 @@ def simulate_edge_print(req: EdgePrintRequest):
             raise ValueError("TIME-LOCK REJECTED: Session window is not valid.")
         logs.append({"tag": "TIMELOCK", "msg": f"Session window VERIFIED ✓ ({v_from.strftime('%H:%M')} → {v_until.strftime('%H:%M')} UTC)"})
 
-        # 5. Decrypt in RAM sandbox
-        assembled = en.decrypt_and_assemble_in_ram(private_key, payload)
+        # 5. Retrieve blueprint if not passed explicitly
+        active_bp = req.blueprint or ing.get_paper_blueprint(req.subject)
+
+        # 6. Decrypt in RAM sandbox and format with College Header & Blueprint
+        assembled = en.decrypt_and_assemble_in_ram(
+            private_key,
+            payload,
+            header_info=req.header_info,
+            blueprint=active_bp
+        )
         logs.append({"tag": "VAULT", "msg": "AES-256-GCM decryption complete inside tmpfs_sandbox RAM disk."})
 
-        # 6. Write spool
+        # 7. Write spool
         spool_lines = assembled.split("\n")
         with open(en.SPOOL_FILE, "w", encoding="utf-8") as sp:
             sp.write(assembled)
         logs.append({"tag": "HARDWARE", "msg": f"Thermal print spooled → {en.SPOOL_FILE}"})
 
-        # 7. Shred RAM sandbox
+        # 8. Shred RAM sandbox
         en.shred_ram_sandbox()
         gc.collect()
         logs.append({"tag": "SHREDDER", "msg": "os.urandom RAM shredder executed. tmpfs_sandbox DESTROYED."})

@@ -41,4 +41,27 @@ export const api = {
   },
   ingestText:    (content, subject = 'Computer Science', pin = '1234') =>
     req('POST', '/api/v1/ingest-text', { content, subject, pin }),
+  previewQuestions: (content, subject = 'Computer Science', custom_cos = null) =>
+    req('POST', '/api/v1/preview-questions', { content, subject, custom_cos }),
+  previewUpload: async (file, subject = null, custom_cos = null) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (subject) formData.append('subject', subject);
+    if (custom_cos) formData.append('custom_cos', JSON.stringify(custom_cos));
+    const res = await fetch(`${BASE}/api/v1/preview-upload`, {
+      method: 'POST',
+      body: formData,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Preview upload failed');
+    }
+    return res.json();
+  },
+  confirmVault: (questions, subject = 'Computer Science', pin = '1234', verified = true) =>
+    req('POST', '/api/v1/confirm-vault', { questions, subject, pin, verified }),
+  saveBlueprint: (subject, blueprint) =>
+    req('POST', '/api/v1/save-blueprint', { subject, blueprint }),
+  getBlueprint: (subject = 'Computer Science') =>
+    req('GET', `/api/v1/get-blueprint?subject=${encodeURIComponent(subject)}`),
 };

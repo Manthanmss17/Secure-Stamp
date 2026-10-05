@@ -25,8 +25,9 @@ import datetime
 import base64
 import io
 import re
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Any, Tuple, Optional
 from PIL import Image
+from spell_corrector import autocorrect_text
 
 # Enforce UTF-8 stdout encoding for Windows console support
 if hasattr(sys.stdout, "reconfigure"):
@@ -157,11 +158,67 @@ def init_vault_db(clear_existing: bool = False):
     if "source_lang" not in cols:
         cursor.execute("ALTER TABLE encrypted_questions ADD COLUMN source_lang TEXT DEFAULT 'English'")
 
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS paper_blueprints (
+            subject TEXT PRIMARY KEY,
+            blueprint_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+
     if clear_existing:
         cursor.execute("DELETE FROM encrypted_questions")
     conn.commit()
     conn.close()
     print("  [🔒 VAULT] SQLite vault.db initialized.")
+
+
+def save_paper_blueprint(subject: str, blueprint: Dict[str, Any]):
+    """Stores the examination blueprint/pattern (sections, difficulty distribution) for a subject."""
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS paper_blueprints (
+            subject TEXT PRIMARY KEY,
+            blueprint_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    cursor.execute("""
+        INSERT OR REPLACE INTO paper_blueprints (subject, blueprint_json, updated_at)
+        VALUES (?, ?, ?)
+    """, (
+        subject,
+        json.dumps(blueprint),
+        datetime.datetime.now(datetime.timezone.utc).isoformat()
+    ))
+    conn.commit()
+    conn.close()
+    print(f"  [📋 BLUEPRINT] Saved examination blueprint for '{subject}'.")
+
+
+def get_paper_blueprint(subject: str) -> Optional[Dict[str, Any]]:
+    """Retrieves the active paper blueprint for a subject, or None if not set."""
+    if not os.path.exists(VAULT_DB_PATH):
+        return None
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS paper_blueprints (
+            subject TEXT PRIMARY KEY,
+            blueprint_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+    """)
+    cursor.execute("SELECT blueprint_json FROM paper_blueprints WHERE subject = ?", (subject,))
+    row = cursor.fetchone()
+    conn.close()
+    if row and row[0]:
+        try:
+            return json.loads(row[0])
+        except Exception:
+            return None
+    return None
 
 
 # ── TRANSLATION ENGINE ────────────────────────────────────────────────────────
@@ -492,14 +549,28 @@ def analyze_nlp_difficulty(text: str) -> Tuple[str, str, int, str]:
     return difficulty, best_level, rec_marks, topic
 
 
-def extract_co_and_bloom(text: str, default_idx: int = 1) -> Tuple[str, str, str, str, int, str]:
+def extract_co_and_bloom(
+    text: str,
+    default_idx: int = 1,
+    custom_cos: Optional[List[str]] = None
+) -> Tuple[str, str, str, str, int, str, List[Dict[str, str]]]:
     """
-    Extracts or infers Course Outcome (CO1..CO6) and Bloom's Taxonomy Level (L1..L6).
-    Returns (co_mapping: str, bloom_level: str, difficulty: str, cleaned_text: str, rec_marks: int, topic: str).
+    Extracts or infers Course Outcome (CO1..CO6 or custom COs) and Bloom's Taxonomy Level (L1..L6).
+    Applies automatic spelling and typo correction.
+    Returns (co_mapping: str, bloom_level: str, difficulty: str, cleaned_text: str, rec_marks: int, topic: str, corrections: List[Dict[str, str]]).
     """
-    # 1. Check for explicit CO tag: e.g. [CO1], (CO-2), CO3, CO: 4
-    co_match = re.search(r'[\(\[]?\bCO[\-\:\s]?([1-6])\b[\)\]]?', text, re.IGNORECASE)
-    explicit_co = f"CO{co_match.group(1)}" if co_match else None
+    # 1. Check for explicit CO tag: e.g. [CO1], (CO-2), CO3, CO: 4, or custom CO name
+    explicit_co = None
+    if custom_cos:
+        for c in custom_cos:
+            c_tag = c.split(":")[0].strip() if ":" in c else c.strip()
+            if re.search(rf'[\(\[]?\b{re.escape(c_tag)}\b[\)\]]?', text, re.IGNORECASE):
+                explicit_co = c_tag
+                break
+
+    if not explicit_co:
+        co_match = re.search(r'[\(\[]?\bCO[\-\:\s]?([1-6])\b[\)\]]?', text, re.IGNORECASE)
+        explicit_co = f"CO{co_match.group(1)}" if co_match else None
 
     # 2. Check for explicit Bloom level: e.g. [L2], (BT3), [L4-Analyze], Bloom: L3
     bloom_match = re.search(r'[\(\[]?\b(?:BT|L)\-?([1-6])\b[\)\]]?', text, re.IGNORECASE)
@@ -523,14 +594,21 @@ def extract_co_and_bloom(text: str, default_idx: int = 1) -> Tuple[str, str, str
     cleaned = re.sub(r'[\(\[]\s*CO[\-\:\s]?[1-6]\s*[\)\]]', '', cleaned, flags=re.IGNORECASE)
     cleaned = cleaned.strip()
 
-    # 4. Infer Bloom & Topic via NLP
+    # 4. Run automatic spelling and typo correction
+    corrected_text, corrections = autocorrect_text(cleaned if cleaned else text)
+    cleaned = corrected_text.strip()
+
+    # 5. Infer Bloom & Topic via NLP
     diff, inferred_bloom, rec_marks, topic = analyze_nlp_difficulty(cleaned if cleaned else text)
     bloom_level = explicit_bloom or inferred_bloom
     difficulty = BLOOM_LEVELS.get(bloom_level, {}).get("difficulty", diff)
 
-    # 5. Determine CO: explicit or map from Bloom Level (L1->CO1, L2->CO2, ...)
+    # 6. Determine CO: explicit or map from Bloom Level (L1->CO1, L2->CO2, ...)
     if explicit_co:
         co = explicit_co
+    elif custom_cos and len(custom_cos) > 0:
+        c_choice = custom_cos[(default_idx - 1) % len(custom_cos)]
+        co = c_choice.split(":")[0].strip() if ":" in c_choice else c_choice.strip()
     else:
         co_from_bloom = {
             "L1-Remember": "CO1",
@@ -543,7 +621,7 @@ def extract_co_and_bloom(text: str, default_idx: int = 1) -> Tuple[str, str, str
         co = co_from_bloom.get(bloom_level, f"CO{((default_idx - 1) % 5) + 1}")
 
     final_text = cleaned if len(cleaned) > 5 else text
-    return co, bloom_level, difficulty, final_text, rec_marks, topic
+    return co, bloom_level, difficulty, final_text, rec_marks, topic, corrections
 
 
 def detect_subject(raw_text: str) -> str:
@@ -582,12 +660,16 @@ def detect_subject(raw_text: str) -> str:
     return "Computer Science"
 
 
-def parse_and_classify_questions(raw_text: str) -> Tuple[str, List[Dict[str, Any]]]:
+def parse_and_classify_questions(
+    raw_text: str,
+    custom_cos: Optional[List[str]] = None,
+    subject_override: Optional[str] = None
+) -> Tuple[str, List[Dict[str, Any]]]:
     """
     Parses extracted text, applies multi-lingual translation, segments individual questions into clean blocks,
-    and applies Bloom's Taxonomy & Difficulty Classification.
+    and applies Bloom's Taxonomy & Difficulty Classification with auto-spellcheck.
     """
-    subject = detect_subject(raw_text)
+    subject = subject_override.strip() if (subject_override and subject_override.strip()) else detect_subject(raw_text)
 
     now = datetime.datetime.now(datetime.timezone.utc)
     valid_from = (now - datetime.timedelta(hours=1)).isoformat()
@@ -613,7 +695,8 @@ def parse_and_classify_questions(raw_text: str) -> Tuple[str, List[Dict[str, Any
                 "marks": 5,
                 "valid_from": valid_from,
                 "valid_until": valid_until,
-                "content": block.strip()
+                "content": block.strip(),
+                "spelling_corrections": []
             }
             q_lines = []
             for line in lines:
@@ -633,7 +716,8 @@ def parse_and_classify_questions(raw_text: str) -> Tuple[str, List[Dict[str, Any
                     except ValueError:
                         q_meta["marks"] = 5
                 elif line.startswith("SUBJECT:"):
-                    subject = line.split(":", 1)[1].strip()
+                    if not (subject_override and subject_override.strip()):
+                        subject = line.split(":", 1)[1].strip()
                     q_meta["subject"] = subject
                 elif not line.startswith("--- END BLOCK"):
                     q_lines.append(line)
@@ -642,8 +726,11 @@ def parse_and_classify_questions(raw_text: str) -> Tuple[str, List[Dict[str, Any
             translated_content, src_lang = detect_and_translate_text(raw_content)
             q_meta["source_lang"] = src_lang
             
-            co, b_lvl, diff, clean_txt, marks, topic = extract_co_and_bloom(translated_content, default_idx=len(questions)+1)
+            co, b_lvl, diff, clean_txt, marks, topic, corrections = extract_co_and_bloom(
+                translated_content, default_idx=len(questions)+1, custom_cos=custom_cos
+            )
             q_meta["content"] = clean_txt
+            q_meta["spelling_corrections"] = corrections
             if q_meta.get("co_mapping") == "CO1":
                 q_meta["co_mapping"] = co
             if q_meta.get("bloom_level") == "L2-Understand":
@@ -740,7 +827,9 @@ def parse_and_classify_questions(raw_text: str) -> Tuple[str, List[Dict[str, Any
             # Auto-translate non-English questions to English
             translated_text, src_lang = detect_and_translate_text(content_text)
 
-            co, b_lvl, diff, clean_content, marks_calc, topic = extract_co_and_bloom(translated_text, default_idx=idx)
+            co, b_lvl, diff, clean_content, marks_calc, topic, corrections = extract_co_and_bloom(
+                translated_text, default_idx=idx, custom_cos=custom_cos
+            )
             assigned_marks = q['marks'] if q.get('marks') else marks_calc
 
             q_meta = {
@@ -754,7 +843,8 @@ def parse_and_classify_questions(raw_text: str) -> Tuple[str, List[Dict[str, Any
                 "marks": assigned_marks,
                 "valid_from": valid_from,
                 "valid_until": valid_until,
-                "content": clean_content
+                "content": clean_content,
+                "spelling_corrections": corrections
             }
             questions.append(q_meta)
 
@@ -903,6 +993,114 @@ def ingest_written_text(raw_text: str, subject_override: str = None, clear_vault
         "questions_count": len(q_summary),
         "total_marks": total_marks,
         "questions": q_summary
+    }
+
+
+def preview_questions_pipeline(
+    file_path: Optional[str] = None,
+    raw_text: Optional[str] = None,
+    subject_override: Optional[str] = None,
+    custom_cos: Optional[List[str]] = None
+) -> Dict[str, Any]:
+    """
+    'Last Glimpse' Pre-Vault Verification Pipeline:
+    Extracts text from uploaded file or raw typed text, translates if non-English,
+    auto-corrects spelling errors, segments questions, and classifies Bloom & Course Outcomes.
+    Returns preview metadata WITHOUT committing to vault.db.
+    """
+    if file_path:
+        text = extract_text_from_file(file_path)
+    else:
+        text = raw_text or ""
+
+    subject, questions = parse_and_classify_questions(text, custom_cos=custom_cos, subject_override=subject_override)
+
+    # Collect all unique spelling corrections across all questions
+    all_corrections = []
+    seen = set()
+    for q in questions:
+        for corr in q.get("spelling_corrections", []):
+            k = (corr["original"].lower(), corr["corrected"].lower())
+            if k not in seen:
+                seen.add(k)
+                all_corrections.append(corr)
+
+    total_marks = sum(q.get("marks", 0) for q in questions)
+
+    by_level = {"Easy": 0, "Medium": 0, "Hard": 0}
+    by_co = {}
+    by_bloom = {}
+    for q in questions:
+        diff = q.get("difficulty", "Medium")
+        by_level[diff] = by_level.get(diff, 0) + 1
+        co = q.get("co_mapping", "CO1")
+        by_co[co] = by_co.get(co, 0) + 1
+        b = q.get("bloom_level", "L2-Understand")
+        by_bloom[b] = by_bloom.get(b, 0) + 1
+
+    return {
+        "status": "SUCCESS",
+        "subject": subject,
+        "questions": questions,
+        "questions_count": len(questions),
+        "total_marks": total_marks,
+        "spelling_corrections": all_corrections,
+        "by_level": by_level,
+        "by_co": by_co,
+        "by_bloom": by_bloom
+    }
+
+
+def vault_confirmed_questions(
+    questions: List[Dict[str, Any]],
+    subject: str,
+    clear_existing: bool = True,
+    pin: str = DEFAULT_PIN
+) -> Dict[str, Any]:
+    """
+    Final Confirmation & Zero-Knowledge Encryption:
+    Teacher has reviewed questions in the 'Last Glimpse' preview modal and checked the verification box.
+    Encrypts each verified question with AES-256-GCM, wraps AES key with RSA Station Public Key,
+    inserts into SQLite vault.db, and purges RAM.
+    """
+    public_key = load_public_key()
+    init_vault_db(clear_existing=clear_existing)
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    valid_from = (now - datetime.timedelta(hours=1)).isoformat()
+    valid_until = (now + datetime.timedelta(hours=24)).isoformat()
+
+    for idx, q in enumerate(questions, 1):
+        if not q.get("question_id"):
+            q["question_id"] = f"Q-CONFIRMED-{idx+100}"
+        q["subject"] = subject
+        if "valid_from" not in q:
+            q["valid_from"] = valid_from
+        if "valid_until" not in q:
+            q["valid_until"] = valid_until
+        encrypt_and_vault_question(public_key, q)
+
+    total_marks = sum(q.get("marks", 0) for q in questions)
+    q_summary = [{
+        "id": q["question_id"],
+        "topic": q.get("topic", "General"),
+        "difficulty": q.get("difficulty", "Medium"),
+        "bloom_level": q.get("bloom_level", "L2-Understand"),
+        "co_mapping": q.get("co_mapping", "CO1"),
+        "source_lang": q.get("source_lang", "English"),
+        "marks": q.get("marks", 5)
+    } for q in questions]
+
+    del questions
+    gc.collect()
+
+    return {
+        "status": "SUCCESS",
+        "subject": subject,
+        "questions_count": len(q_summary),
+        "total_marks": total_marks,
+        "questions": q_summary,
+        "vault_db": VAULT_DB_PATH
     }
 
 

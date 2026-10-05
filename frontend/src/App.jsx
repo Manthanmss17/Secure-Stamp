@@ -105,11 +105,28 @@ export default function App() {
 
   useEffect(() => { if (serverOnline) refreshVault(); }, [serverOnline, refreshVault]);
 
+  const [teacherUser, setTeacherUser] = useState({
+    id: 'TR-102',
+    name: 'Prof. S. Patil',
+    dept: 'Department of Information Technology',
+    college: "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts",
+    role: 'Assistant Professor / Paper Setter'
+  });
+  const [showTeacherModal, setShowTeacherModal] = useState(false);
+  const [teacherDraft, setTeacherDraft] = useState({
+    id: 'TR-102',
+    name: 'Prof. S. Patil',
+    dept: 'Department of Information Technology',
+    college: "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts",
+    role: 'Assistant Professor / Paper Setter'
+  });
+
   const tabs = [
-    { id: 'ingestion', label: '📷 AI Ingestion',    },
-    { id: 'vault',     label: '🔒 Blind Vault',      },
-    { id: 'entropy',   label: '🌐 Entropy & Server', },
-    { id: 'edge',      label: '🖨️ Edge Print Node',  },
+    { id: 'ingestion', label: '👩‍🏫 Teacher Question Portal', },
+    { id: 'blueprint', label: '📐 Blueprint & Sections',    },
+    { id: 'vault',     label: '🔒 Blind Vault',             },
+    { id: 'entropy',   label: '🌐 Entropy & Server',        },
+    { id: 'edge',      label: '🖨️ Edge Print Node',         },
   ];
 
   return (
@@ -122,6 +139,82 @@ export default function App() {
           error:   { iconTheme: { primary:'#F43F5E', secondary:'#0F1525' } },
         }}
       />
+
+      {/* ── TEACHER / FACULTY SWITCH MODAL ── */}
+      {showTeacherModal && (
+        <div className="modal-overlay" onClick={() => setShowTeacherModal(false)}>
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 480 }}>
+            <div className="modal-header">
+              <div className="modal-icon">👩‍🏫</div>
+              <div>
+                <div className="modal-title">Teacher / Faculty Login</div>
+                <div className="modal-sub">Vasantdada Patil Pratishthan's College of Engg & Visual Arts</div>
+              </div>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14, margin: '16px 0' }}>
+              <div className="form-group">
+                <label className="input-label">Teacher / Faculty Name</label>
+                <input
+                  className="inp"
+                  value={teacherDraft.name}
+                  onChange={e => setTeacherDraft({ ...teacherDraft, name: e.target.value })}
+                  placeholder="e.g. Prof. S. Patil"
+                />
+              </div>
+              <div className="form-group">
+                <label className="input-label">Teacher ID / Staff Code</label>
+                <input
+                  className="inp"
+                  value={teacherDraft.id}
+                  onChange={e => setTeacherDraft({ ...teacherDraft, id: e.target.value })}
+                  placeholder="e.g. TR-102"
+                />
+              </div>
+              <div className="form-group">
+                <label className="input-label">Department</label>
+                <select
+                  className="inp"
+                  value={teacherDraft.dept}
+                  onChange={e => setTeacherDraft({ ...teacherDraft, dept: e.target.value })}
+                >
+                  <option value="Department of Information Technology">Department of Information Technology</option>
+                  <option value="Department of Computer Engineering">Department of Computer Engineering</option>
+                  <option value="Department of Artificial Intelligence & Data Science">Department of Artificial Intelligence & Data Science</option>
+                  <option value="Department of Electronics & Telecommunication">Department of Electronics & Telecommunication</option>
+                </select>
+              </div>
+              <div className="form-group">
+                <label className="input-label">Academic Role</label>
+                <input
+                  className="inp"
+                  value={teacherDraft.role}
+                  onChange={e => setTeacherDraft({ ...teacherDraft, role: e.target.value })}
+                  placeholder="e.g. Assistant Professor / Paper Setter"
+                />
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 10 }}>
+              <button
+                className="btn btn-ghost flex-1"
+                onClick={() => setShowTeacherModal(false)}
+              >
+                Cancel
+              </button>
+              <button
+                className="btn btn-primary flex-1"
+                onClick={() => {
+                  setTeacherUser({ ...teacherDraft });
+                  setShowTeacherModal(false);
+                  toast.success(`Logged in as ${teacherDraft.name} (${teacherDraft.id})`);
+                  addLog('SYSTEM', `Teacher authenticated: ${teacherDraft.name} [${teacherDraft.id}], ${teacherDraft.dept}`);
+                }}
+              >
+                ✅ Save & Log In
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ── HEADER ── */}
       <header className="header">
@@ -144,6 +237,35 @@ export default function App() {
           <span className="live-clock">{clock}</span>
         </div>
       </header>
+
+      {/* ── TEACHER / FACULTY PORTAL BANNER ── */}
+      <div className="teacher-bar">
+        <div className="teacher-profile">
+          <div className="teacher-avatar">👩‍🏫</div>
+          <div>
+            <div className="teacher-name">
+              <span>{teacherUser.name}</span>
+              <span className="badge badge-violet" style={{ fontSize: 10, padding: '2px 8px' }}>{teacherUser.id}</span>
+              <span className="badge badge-online" style={{ fontSize: 10, padding: '2px 8px' }}>FACULTY VERIFIED</span>
+            </div>
+            <div className="teacher-dept">
+              {teacherUser.dept} · {teacherUser.college}
+            </div>
+          </div>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <button
+            className="btn btn-ghost"
+            style={{ fontSize: 12, padding: '6px 14px' }}
+            onClick={() => {
+              setTeacherDraft({ ...teacherUser });
+              setShowTeacherModal(true);
+            }}
+          >
+            🔄 Switch Teacher / Login
+          </button>
+        </div>
+      </div>
 
       {/* ── STATS ROW ── */}
       <StatsRow stats={vaultStats} serverOnline={serverOnline} />
@@ -168,7 +290,10 @@ export default function App() {
       <ErrorBoundary>
         <div className="tab-panels">
           {activeTab === 'ingestion' && (
-            <IngestionTab addLog={addLog} refreshVault={refreshVault} serverOnline={serverOnline} />
+            <IngestionTab addLog={addLog} refreshVault={refreshVault} serverOnline={serverOnline} teacherUser={teacherUser} />
+          )}
+          {activeTab === 'blueprint' && (
+            <BlueprintTab addLog={addLog} serverOnline={serverOnline} vaultStats={vaultStats} />
           )}
           {activeTab === 'vault' && (
             <VaultTab vaultStats={vaultStats} refreshVault={refreshVault} addLog={addLog} />
@@ -247,14 +372,32 @@ function SecurityFlow() {
   );
 }
 
-// ── INGESTION TAB ──────────────────────────────────────────────────────────────
-function IngestionTab({ addLog, refreshVault, serverOnline }) {
+// ── INGESTION TAB (TEACHER QUESTION PORTAL) ──────────────────────────────────
+function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
   const [pin, setPin] = useState('1234');
   const [inputMode, setInputMode] = useState('file'); // 'file' | 'text'
   const [selectedFile, setSelectedFile] = useState(null);
   const [typedSubject, setTypedSubject] = useState('Computer Science');
   const [typedContent, setTypedContent] = useState('');
   const [uploadedMeta, setUploadedMeta] = useState(null);
+
+  // Course Outcome (CO) options: 'default' | 'custom'
+  const [coOption, setCoOption] = useState('default');
+  const [customCos, setCustomCos] = useState([
+    'CO1: Understand Cryptographic Foundations & Zero-Trust',
+    'CO2: Implement Symmetric & Asymmetric Encryption Algorithms',
+    'CO3: Analyze Network Protocols & Authentication Mechanisms',
+    'CO4: Design Ephemeral Memory & Key Management Architectures'
+  ]);
+  const [newCoText, setNewCoText] = useState('');
+
+  // 'Last Glimpse' Pre-submission Review Modal State
+  const [previewModalOpen, setPreviewModalOpen] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewData, setPreviewData] = useState(null);
+  const [reviewedQuestions, setReviewedQuestions] = useState([]);
+  const [verifiedChecked, setVerifiedChecked] = useState(false);
+
   const [stages, setStages] = useState([
     { id: 'rsa',    icon: '🔑', label: 'RSA-2048 Keypair Generation',                  status: 'pending' },
     { id: 'ocr',    icon: '📷', label: 'AI OCR / Document Parsing & Translation',       status: 'pending' },
@@ -287,49 +430,126 @@ function IngestionTab({ addLog, refreshVault, serverOnline }) {
     }
   };
 
-  const runIngestion = async () => {
-    if (!serverOnline) { toast.error('Server offline. Cannot run ingestion.'); return; }
+  const handleAddCustomCo = () => {
+    if (!newCoText.trim()) return;
+    setCustomCos(prev => [...prev, newCoText.trim()]);
+    setNewCoText('');
+    toast.success('Custom Course Outcome added!');
+  };
+
+  const handleRemoveCustomCo = (idx) => {
+    setCustomCos(prev => prev.filter((_, i) => i !== idx));
+  };
+
+  // Launch 'Last Glimpse' Preview (Runs OCR, Auto-Spellcheck, NLP without locking into vault)
+  const openLastGlimpsePreview = async () => {
+    if (!serverOnline) { toast.error('Server offline. Cannot generate preview.'); return; }
     if (inputMode === 'text' && (!typedContent || typedContent.trim().length < 5)) {
-      toast.error('Please enter questions to ingest!');
+      toast.error('Please enter questions to preview!');
       return;
     }
 
+    setPreviewLoading(true);
+    addLog('SYSTEM', `Teacher ${teacherUser?.name || 'Faculty'} requested 'Last Glimpse' preview with auto-spellcheck...`);
+
+    try {
+      let data;
+      const coList = coOption === 'custom' ? customCos : null;
+
+      if (inputMode === 'text') {
+        data = await api.previewQuestions(typedContent, typedSubject, coList);
+      } else if (selectedFile) {
+        data = await api.previewUpload(selectedFile, typedSubject, coList);
+      } else {
+        // Fallback sample paper preview
+        data = await api.previewQuestions(
+          "1. (10 marks) [CO1] Explain how Zero-Trust Ephemeral Exam Printing prevents quetions leaks.\n2. (10 marks) [CO2] Describe how os.urandom memory shredding prevents forensic recovery.\n3. (5 marks) [CO3] Define the role of Hardware Key Switch in edge print authetication.",
+          typedSubject,
+          coList
+        );
+      }
+
+      setPreviewData(data);
+      setReviewedQuestions(data.questions || []);
+      setVerifiedChecked(false);
+      setPreviewModalOpen(true);
+
+      const fixesCount = data.spelling_corrections?.length || 0;
+      if (fixesCount > 0) {
+        toast.success(`Preview ready! ${fixesCount} spelling typo${fixesCount > 1 ? 's' : ''} auto-corrected.`);
+        addLog('SYSTEM', `Intelligent Spell Corrector fixed ${fixesCount} typos: ${data.spelling_corrections.map(c => `${c.original} → ${c.corrected}`).join(', ')}`);
+      } else {
+        toast.success('Preview ready! Review your questions before vaulting.');
+      }
+    } catch (e) {
+      toast.error(`Preview failed: ${e.message}`);
+      addLog('ERROR', e.message);
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  // Update question field inside Last Glimpse modal
+  const updateQuestion = (idx, field, val) => {
+    setReviewedQuestions(prev => prev.map((q, i) => i === idx ? { ...q, [field]: val } : q));
+  };
+
+  const deleteQuestion = (idx) => {
+    setReviewedQuestions(prev => prev.filter((_, i) => i !== idx));
+    toast('Question removed', { icon: '🗑️' });
+  };
+
+  const addNewQuestion = () => {
+    const newIdx = reviewedQuestions.length + 1;
+    const defaultCo = coOption === 'custom' && customCos.length > 0 ? customCos[0].split(':')[0].trim() : 'CO1';
+    setReviewedQuestions(prev => [
+      ...prev,
+      {
+        question_id: `Q-MANUAL-${newIdx + 100}`,
+        subject: typedSubject,
+        topic: 'General',
+        difficulty: 'Medium',
+        bloom_level: 'L2-Understand',
+        co_mapping: defaultCo,
+        source_lang: 'English',
+        marks: 5,
+        content: 'Type custom question text here...'
+      }
+    ]);
+  };
+
+  // Confirm and Encrypt into Zero-Knowledge Vault
+  const handleConfirmAndVault = async () => {
+    if (!verifiedChecked) {
+      toast.error('You must tick the verification checkbox to approve questions!');
+      return;
+    }
+    if (reviewedQuestions.length === 0) {
+      toast.error('Cannot vault an empty question list!');
+      return;
+    }
+
+    setPreviewModalOpen(false);
     setRunning(true);
     setStages(prev => prev.map(s => ({ ...s, status: 'pending' })));
 
     try {
-      addLog('HARDWARE', 'RSA-2048 Station keypair generation initiated...');
+      addLog('HARDWARE', `RSA-2048 Station Keypair initialized for ${teacherUser?.name || 'Faculty'}...`);
       setStageStatus('rsa', 'active');
-      await sleep(400);
+      await sleep(350);
       setStageStatus('rsa', 'done');
 
-      let result;
-      if (inputMode === 'text') {
-        addLog('OCR', `Parsing & translating direct questions for '${typedSubject}'...`);
-        setStageStatus('ocr', 'active');
-        result = await api.ingestText(typedContent, typedSubject, pin);
-        await sleep(400);
-        setStageStatus('ocr', 'done');
-      } else if (selectedFile) {
-        addLog('OCR', `Uploading custom paper: ${selectedFile.name} (PDF / Word DOCX / Image)...`);
-        setStageStatus('ocr', 'active');
-        result = await api.uploadPaper(selectedFile, pin);
-        await sleep(400);
-        setStageStatus('ocr', 'done');
-      } else {
-        addLog('OCR', 'AI OCR scanning default sample_exam.png...');
-        setStageStatus('ocr', 'active');
-        result = await api.ingest(pin);
-        await sleep(400);
-        setStageStatus('ocr', 'done');
-      }
+      addLog('OCR', `Document & text validated. Auto-spellcheck verified by ${teacherUser?.name || 'Faculty'}.`);
+      setStageStatus('ocr', 'active');
+      await sleep(300);
+      setStageStatus('ocr', 'done');
 
-      addLog('OCR', '🧠 NLP Engine: Extracting Bloom Taxonomy (L1..L6) & Difficulty levels (Easy/Medium/Hard)...');
+      addLog('OCR', `🧠 Bloom Taxonomy (L1..L6) & Course Outcomes (${coOption === 'custom' ? 'Custom' : 'OBE CO1..CO6'}) confirmed.`);
       setStageStatus('nlp', 'active');
-      await sleep(400);
+      await sleep(300);
       setStageStatus('nlp', 'done');
 
-      addLog('VAULT', 'Generating unique AES-256-GCM key per question block...');
+      addLog('VAULT', 'Generating unique AES-256-GCM encryption keys per question block...');
       setStageStatus('aes', 'active');
       await sleep(350);
       setStageStatus('aes', 'done');
@@ -339,12 +559,15 @@ function IngestionTab({ addLog, refreshVault, serverOnline }) {
 
       addLog('VAULT', 'Wrapping AES keys with RSA-OAEP Station Public Key...');
       setStageStatus('wrap', 'active');
-      await sleep(350);
+      await sleep(300);
       setStageStatus('wrap', 'done');
 
-      addLog('VAULT', `Ciphertext blobs committed to vault.db (BLIND — zero plaintext stored).`);
+      addLog('VAULT', `Committing verified ciphertext blobs into vault.db (BLIND — zero plaintext stored)...`);
       setStageStatus('vault', 'active');
-      await sleep(350);
+
+      const result = await api.confirmVault(reviewedQuestions, typedSubject, pin, true);
+
+      await sleep(300);
       setStageStatus('vault', 'done');
 
       addLog('SHREDDER', 'Zero-Knowledge purge: unencrypted question buffers wiped from Python heap.');
@@ -361,26 +584,235 @@ function IngestionTab({ addLog, refreshVault, serverOnline }) {
         });
       }
 
-      result.steps?.forEach(s => addLog('SYSTEM', s.msg));
-      toast.success(inputMode === 'text' ? 'Questions encrypted & vaulted!' : selectedFile ? `Custom paper '${selectedFile.name}' processed & vaulted!` : 'AI Ingestion complete! Vault populated.');
+      toast.success(`Exam questions verified & locked in Zero-Knowledge Vault!`);
       await refreshVault();
     } catch (e) {
-      toast.error(`Ingestion failed: ${e.message}`);
+      toast.error(`Vaulting failed: ${e.message}`);
       addLog('ERROR', e.message);
     } finally {
       setRunning(false);
     }
   };
 
+  const totalPreviewMarks = reviewedQuestions.reduce((s, q) => s + (Number(q.marks) || 0), 0);
+  const easyCount = reviewedQuestions.filter(q => q.difficulty?.toLowerCase() === 'easy').length;
+  const medCount = reviewedQuestions.filter(q => q.difficulty?.toLowerCase() === 'medium').length;
+  const hardCount = reviewedQuestions.filter(q => q.difficulty?.toLowerCase() === 'hard').length;
+
   return (
     <div className="grid-2">
+      {/* ── 'LAST GLIMPSE' PRE-SUBMISSION VERIFICATION MODAL ── */}
+      {previewModalOpen && (
+        <div className="modal-review-overlay" onClick={() => setPreviewModalOpen(false)}>
+          <div className="modal-review-content" onClick={e => e.stopPropagation()}>
+            <div className="modal-review-header">
+              <div>
+                <h2 style={{ fontSize: 18, fontWeight: 800, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <span>👁️</span> Last Glimpse — Question Verification & Approval
+                </h2>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
+                  Review parsed questions, spellcheck fixes, difficulty, and Course Outcomes before encrypting into the vault.
+                </div>
+              </div>
+              <button
+                className="btn btn-ghost"
+                style={{ fontSize: 18, padding: '4px 10px' }}
+                onClick={() => setPreviewModalOpen(false)}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="modal-review-body">
+              {/* Auto-Spellcheck Banner */}
+              {previewData?.spelling_corrections && previewData.spelling_corrections.length > 0 && (
+                <div className="spell-banner">
+                  <span style={{ fontSize: 18 }}>✨</span>
+                  <div style={{ flex: 1 }}>
+                    <span style={{ fontWeight: 700, color: '#FBBF24' }}>
+                      Auto-Spellcheck Corrected {previewData.spelling_corrections.length} Typo{previewData.spelling_corrections.length > 1 ? 's' : ''}:
+                    </span>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+                      {previewData.spelling_corrections.map((c, i) => (
+                        <span key={i} className="spell-chip">
+                          <span style={{ textDecoration: 'line-through', opacity: 0.7 }}>{c.original}</span> → <strong>{c.corrected}</strong>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Summary Metrics Bar */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(255,255,255,0.03)', padding: '12px 18px', borderRadius: 12, border: '1px solid rgba(255,255,255,0.06)', flexWrap: 'wrap', gap: 12 }}>
+                <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
+                  <div>
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Subject: </span>
+                    <strong style={{ color: 'var(--cyan)' }}>{typedSubject}</strong>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Total Questions: </span>
+                    <strong style={{ color: 'var(--emerald)' }}>{reviewedQuestions.length}</strong>
+                  </div>
+                  <div>
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Total Marks: </span>
+                    <strong style={{ color: 'var(--amber)' }}>{totalPreviewMarks}M</strong>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <span className="tag tag-easy">🟢 {easyCount} Easy</span>
+                  <span className="tag tag-medium">🟡 {medCount} Medium</span>
+                  <span className="tag tag-hard">🔴 {hardCount} Hard</span>
+                </div>
+              </div>
+
+              {/* Editable Question Cards */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                {reviewedQuestions.map((q, idx) => (
+                  <div key={idx} className="glimpse-card">
+                    <div className="glimpse-header">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span style={{ fontWeight: 800, color: 'var(--cyan)', fontSize: 14 }}>
+                          Question {idx + 1} [{q.question_id || `Q-${idx+1}`}]
+                        </span>
+                        <span className="tag tag-lang">{q.source_lang || 'English'}</span>
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                        {/* Marks selector */}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Marks:</span>
+                          <input
+                            type="number"
+                            className="inp"
+                            style={{ width: 60, padding: '4px 8px', fontSize: 12, textAlign: 'center', fontWeight: 700, color: 'var(--amber)' }}
+                            value={q.marks}
+                            onChange={e => updateQuestion(idx, 'marks', Math.max(1, parseInt(e.target.value) || 1))}
+                            min={1}
+                          />
+                        </div>
+
+                        {/* Difficulty Selector */}
+                        <select
+                          className="inp"
+                          style={{ padding: '4px 8px', fontSize: 11, width: 'auto' }}
+                          value={q.difficulty || 'Medium'}
+                          onChange={e => updateQuestion(idx, 'difficulty', e.target.value)}
+                        >
+                          <option value="Easy">🟢 Easy</option>
+                          <option value="Medium">🟡 Medium</option>
+                          <option value="Hard">🔴 Hard</option>
+                        </select>
+
+                        {/* Bloom Level Selector */}
+                        <select
+                          className="inp"
+                          style={{ padding: '4px 8px', fontSize: 11, width: 'auto' }}
+                          value={q.bloom_level || 'L2-Understand'}
+                          onChange={e => updateQuestion(idx, 'bloom_level', e.target.value)}
+                        >
+                          <option value="L1-Remember">L1-Remember</option>
+                          <option value="L2-Understand">L2-Understand</option>
+                          <option value="L3-Apply">L3-Apply</option>
+                          <option value="L4-Analyze">L4-Analyze</option>
+                          <option value="L5-Evaluate">L5-Evaluate</option>
+                          <option value="L6-Create">L6-Create</option>
+                        </select>
+
+                        {/* Course Outcome Selector */}
+                        <select
+                          className="inp"
+                          style={{ padding: '4px 8px', fontSize: 11, width: 'auto', borderColor: 'var(--emerald)', color: 'var(--emerald)' }}
+                          value={q.co_mapping || 'CO1'}
+                          onChange={e => updateQuestion(idx, 'co_mapping', e.target.value)}
+                        >
+                          {coOption === 'custom' && customCos.length > 0 ? (
+                            customCos.map((c, ci) => {
+                              const tag = c.split(':')[0].trim();
+                              return <option key={ci} value={tag}>{tag}</option>;
+                            })
+                          ) : (
+                            ['CO1', 'CO2', 'CO3', 'CO4', 'CO5', 'CO6'].map(c => (
+                              <option key={c} value={c}>{c}</option>
+                            ))
+                          )}
+                        </select>
+
+                        {/* Delete Question */}
+                        <button
+                          className="btn btn-ghost"
+                          style={{ padding: '4px 8px', color: 'var(--pink)', fontSize: 14 }}
+                          onClick={() => deleteQuestion(idx)}
+                          title="Delete question"
+                        >
+                          🗑️
+                        </button>
+                      </div>
+                    </div>
+
+                    <textarea
+                      className="glimpse-textarea"
+                      rows={3}
+                      value={q.content}
+                      onChange={e => updateQuestion(idx, 'content', e.target.value)}
+                      placeholder="Question text..."
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <button
+                className="btn btn-ghost w-full"
+                style={{ border: '1px dashed rgba(255,255,255,0.2)', padding: '10px' }}
+                onClick={addNewQuestion}
+              >
+                + Add Another Question to Examination
+              </button>
+            </div>
+
+            <div className="modal-review-footer">
+              {/* Mandatory Verification Checkbox */}
+              <label className="verify-box">
+                <input
+                  type="checkbox"
+                  checked={verifiedChecked}
+                  onChange={e => setVerifiedChecked(e.target.checked)}
+                />
+                <span style={{ fontSize: 13, fontWeight: 600, color: verifiedChecked ? 'var(--emerald)' : 'var(--text-primary)' }}>
+                  I have reviewed, verified, and approved all questions, marks distribution, and CO mappings for zero-knowledge vault encryption.
+                </span>
+              </label>
+
+              <div style={{ display: 'flex', gap: 12 }}>
+                <button
+                  className="btn btn-ghost"
+                  onClick={() => setPreviewModalOpen(false)}
+                >
+                  ✕ Return & Edit
+                </button>
+                <button
+                  className={`btn btn-primary ${!verifiedChecked ? 'btn-disabled' : ''}`}
+                  disabled={!verifiedChecked}
+                  onClick={handleConfirmAndVault}
+                >
+                  🔒 Confirm & Encrypt into Vault
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── LEFT CARD: INGESTION CONTROLS ── */}
       <div className="glass-card">
         <div className="section-header">
-          <h2 className="section-title"><span className="icon">📷</span> Multi-Format Ingestion & Translation</h2>
-          {running && <span className="badge badge-amber"><span style={{ display:'inline-block', animation:'spin 1s linear infinite' }}>↻</span> RUNNING</span>}
+          <h2 className="section-title"><span className="icon">👩‍🏫</span> Faculty Question Authoring & Ingestion</h2>
+          {previewLoading && <span className="badge badge-amber"><span style={{ display:'inline-block', animation:'spin 1s linear infinite' }}>↻</span> ANALYZING</span>}
+          {running && <span className="badge badge-cyan"><span style={{ display:'inline-block', animation:'spin 1s linear infinite' }}>↻</span> ENCRYPTING</span>}
         </div>
 
-        {/* Mode Selector */}
+        {/* Input Mode Selector */}
         <div style={{ display: 'flex', gap: 10, marginBottom: 16 }}>
           <button
             type="button"
@@ -402,7 +834,6 @@ function IngestionTab({ addLog, refreshVault, serverOnline }) {
 
         {inputMode === 'file' ? (
           <>
-            {/* Drag and Drop File Upload Area */}
             <input
               type="file"
               ref={fileInputRef}
@@ -414,7 +845,7 @@ function IngestionTab({ addLog, refreshVault, serverOnline }) {
             <div
               className="drop-zone"
               onClick={() => fileInputRef.current?.click()}
-              style={{ cursor: running ? 'not-allowed' : 'pointer' }}
+              style={{ cursor: running || previewLoading ? 'not-allowed' : 'pointer' }}
             >
               <div style={{ fontSize: 44, marginBottom: 12 }}>
                 {getFileIcon(selectedFile)}
@@ -425,7 +856,7 @@ function IngestionTab({ addLog, refreshVault, serverOnline }) {
               <p style={{ color: 'var(--text-muted)', fontSize: 13 }}>
                 {selectedFile
                   ? `${(selectedFile.size / 1024).toFixed(1)} KB · Click to change file`
-                  : 'Fast spatial OCR & DOCX parser · Auto-translates foreign/Indic languages'}
+                  : 'Fast spatial OCR & DOCX parser · Auto-translates foreign languages · Auto-Spellcheck active'}
               </p>
               {selectedFile && (
                 <button
@@ -445,13 +876,13 @@ function IngestionTab({ addLog, refreshVault, serverOnline }) {
               <input
                 type="text"
                 className="inp"
-                placeholder="e.g. Computer Science, Physics, Mathematics"
+                placeholder="e.g. Computer Science, Cryptography, Data Mining"
                 value={typedSubject}
                 onChange={e => setTypedSubject(e.target.value)}
               />
             </div>
             <div className="form-group">
-              <label className="input-label">Questions (Supports English, Hindi, CO [CO1..CO6] & Bloom [L1..L6])</label>
+              <label className="input-label">Questions (Supports Auto-Spellcheck, Translation, CO & Bloom)</label>
               <textarea
                 className="inp"
                 rows={7}
@@ -459,27 +890,107 @@ function IngestionTab({ addLog, refreshVault, serverOnline }) {
                 placeholder={`Type or paste questions here. Example:
 1. (5 marks) [CO1, L1] Define asymmetric cryptography.
 2. (10 marks) [CO2, L6] Design a fault-tolerant distributed consensus protocol.
-3. (5 अंक) [CO3, L2] कंप्यूटर नेटवर्क में OSI मॉडल की सात परतें कौन-सी हैं?`}
+3. (5 marks) [CO3, L2] Explain how os.urandom memory shredding prevents forensic recovery.`}
                 value={typedContent}
                 onChange={e => setTypedContent(e.target.value)}
               />
             </div>
             <div style={{ fontSize: 11, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span>🌐</span> Auto-detects foreign languages, extracts [CO1..CO6], maps Bloom taxonomy, and formats thermal rolls.
+              <span>✨</span> Intelligent Spellcheck automatically catches and corrects typos like "quetions" → "questions" before review.
             </div>
           </div>
         )}
 
-        {/* NLP Intelligence, CO & Translation Badge */}
+        {/* ── COURSE OUTCOME (CO) MAPPING SELECTION ── */}
+        <div className="glass-card mt-16" style={{ padding: '14px 18px', background: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.06)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+            <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)' }}>
+              🎯 Course Outcome (CO) System Configuration
+            </span>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                type="button"
+                className={`filter-btn ${coOption === 'default' ? 'active' : ''}`}
+                style={{ padding: '3px 10px', fontSize: 11 }}
+                onClick={() => setCoOption('default')}
+              >
+                Default OBE (CO1-CO6)
+              </button>
+              <button
+                type="button"
+                className={`filter-btn ${coOption === 'custom' ? 'active' : ''}`}
+                style={{ padding: '3px 10px', fontSize: 11 }}
+                onClick={() => setCoOption('custom')}
+              >
+                Custom Course Outcomes
+              </button>
+            </div>
+          </div>
+
+          {coOption === 'custom' ? (
+            <div>
+              <p style={{ fontSize: 11, color: 'var(--text-muted)', marginBottom: 10 }}>
+                Define course-specific outcome definitions for NBA/OBE accreditation attainment:
+              </p>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 10 }}>
+                {customCos.map((c, i) => (
+                  <div key={i} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(16,185,129,0.06)', border: '1px solid rgba(16,185,129,0.2)', padding: '6px 12px', borderRadius: 8, fontSize: 12 }}>
+                    <span style={{ color: 'var(--emerald)', fontWeight: 600 }}>{c}</span>
+                    <button
+                      type="button"
+                      style={{ background: 'none', border: 'none', color: 'var(--pink)', cursor: 'pointer', fontSize: 12 }}
+                      onClick={() => handleRemoveCustomCo(i)}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  type="text"
+                  className="inp"
+                  style={{ flex: 1, fontSize: 12, padding: '6px 10px' }}
+                  placeholder="e.g. CO5: Formulate intrusion detection strategies"
+                  value={newCoText}
+                  onChange={e => setNewCoText(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ fontSize: 12, padding: '6px 12px' }}
+                  onClick={handleAddCustomCo}
+                >
+                  + Add CO
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {['CO1', 'CO2', 'CO3', 'CO4', 'CO5', 'CO6'].map(c => (
+                <span key={c} className="tag tag-co">🎯 {c}</span>
+              ))}
+              <span style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 6, alignSelf: 'center' }}>
+                Standard Mumbai University / Autonomous OBE Outcomes
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* NLP, Translation & Spellcheck Badge */}
         <div className="proof-card mt-16" style={{ borderColor: 'rgba(139,92,246,0.3)', background: 'rgba(139,92,246,0.06)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, width: '100%' }}>
             <span style={{ fontSize: 24 }}>🧠</span>
             <div style={{ textAlign: 'left', flex: 1 }}>
-              <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--violet)' }}>CO Mapping & Bloom Taxonomy Engine Active</div>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Classifies Course Outcomes (CO1..CO6), Bloom Levels (L1-L6), Difficulty, & Translates non-English questions</div>
+              <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--violet)' }}>
+                Intelligent NLP & Auto-Spellcheck Active
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                Corrects OCR typos, classifies Bloom (L1-L6), maps Course Outcomes, and prepares questions for verification.
+              </div>
             </div>
             <div style={{ display: 'flex', gap: 4 }}>
-              <span className="tag tag-co">CO MAPPED</span>
+              <span className="tag tag-co">OBE CO</span>
               <span className="tag tag-bloom">BLOOM L1-L6</span>
             </div>
           </div>
@@ -493,10 +1004,10 @@ function IngestionTab({ addLog, refreshVault, serverOnline }) {
                 <span style={{ fontSize: 26 }}>📄</span>
                 <div style={{ textAlign: 'left' }}>
                   <div style={{ fontWeight: 800, fontSize: 13, color: 'var(--emerald)' }}>
-                    Active Vaulted Paper: {uploadedMeta.subject}
+                    Active Vaulted Exam: {uploadedMeta.subject}
                   </div>
                   <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                    {uploadedMeta.count} Questions Vaulted · Total {uploadedMeta.marks} Marks ({uploadedMeta.filename})
+                    {uploadedMeta.count} Verified Questions · {uploadedMeta.marks} Total Marks ({uploadedMeta.filename})
                   </div>
                 </div>
               </div>
@@ -516,21 +1027,19 @@ function IngestionTab({ addLog, refreshVault, serverOnline }) {
           />
         </div>
 
+        {/* PRIMARY BUTTON: LAUNCH 'LAST GLIMPSE' REVIEW MODAL */}
         <button
-          className={`btn btn-primary w-full mt-16 ${running ? 'btn-disabled' : ''}`}
-          onClick={runIngestion}
-          disabled={running}
+          className={`btn btn-primary w-full mt-16 ${previewLoading || running ? 'btn-disabled' : ''}`}
+          onClick={openLastGlimpsePreview}
+          disabled={previewLoading || running}
         >
-          {running
-            ? '↻  Processing Paper...'
-            : inputMode === 'text'
-            ? '🚀  Encrypt & Vault Typed Questions'
-            : selectedFile
-            ? `🚀  Encrypt & Vault '${selectedFile.name}'`
-            : '🚀  Launch Ingestion Pipeline'}
+          {previewLoading
+            ? '↻  Extracting & Checking Spelling...'
+            : '👁️  Preview & Verify Questions ("Last Glimpse")'}
         </button>
       </div>
 
+      {/* ── RIGHT CARD: ENCRYPTION & STAGES MONITOR ── */}
       <div className="glass-card">
         <div className="section-header">
           <h2 className="section-title"><span className="icon">🔒</span> Encryption & NLP Stages</h2>
@@ -555,6 +1064,263 @@ function IngestionTab({ addLog, refreshVault, serverOnline }) {
             <div className="cipher-stream">{cipherPreview}</div>
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+// ── BLUEPRINT TAB (SECTIONS & DIFFICULTY BALANCE) ──────────────────────────────
+function BlueprintTab({ addLog, serverOnline, vaultStats }) {
+  const [subject, setSubject] = useState(vaultStats?.subjects?.[0] || 'Computer Science');
+  const [saving, setSaving] = useState(false);
+  const [difficultyMix, setDifficultyMix] = useState({ Easy: 2, Medium: 4, Hard: 2 });
+  const [sections, setSections] = useState([
+    {
+      section_id: 'sec_1',
+      name: 'Q.1',
+      title: 'COMPULSORY SHORT QUESTIONS',
+      instructions: 'All sub-questions are compulsory (Attempt All).',
+      marks_per_question: 2,
+      total_questions: 5,
+      compulsory: true
+    },
+    {
+      section_id: 'sec_2',
+      name: 'Q.2',
+      title: 'ANALYTICAL QUESTIONS',
+      instructions: 'Attempt any TWO questions from this section.',
+      marks_per_question: 5,
+      total_questions: 3,
+      compulsory: false
+    },
+    {
+      section_id: 'sec_3',
+      name: 'Q.3',
+      title: 'DESIGN & IMPLEMENTATION PROBLEMS',
+      instructions: 'Attempt any ONE question from this section.',
+      marks_per_question: 10,
+      total_questions: 2,
+      compulsory: false
+    }
+  ]);
+
+  useEffect(() => {
+    if (serverOnline && subject) {
+      api.getBlueprint(subject)
+        .then(res => {
+          if (res.blueprint) {
+            if (res.blueprint.sections) setSections(res.blueprint.sections);
+            if (res.blueprint.difficulty_mix) setDifficultyMix(res.blueprint.difficulty_mix);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [serverOnline, subject]);
+
+  const updateSection = (idx, field, val) => {
+    setSections(prev => prev.map((s, i) => i === idx ? { ...s, [field]: val } : s));
+  };
+
+  const removeSection = (idx) => {
+    setSections(prev => prev.filter((_, i) => i !== idx));
+  };
+
+  const addSection = () => {
+    const nextNum = sections.length + 1;
+    setSections(prev => [
+      ...prev,
+      {
+        section_id: `sec_${nextNum}`,
+        name: `Q.${nextNum}`,
+        title: `SECTION ${nextNum}`,
+        instructions: 'Attempt questions from this section.',
+        marks_per_question: 5,
+        total_questions: 2,
+        compulsory: false
+      }
+    ]);
+  };
+
+  const saveBlueprint = async () => {
+    if (!serverOnline) { toast.error('Server offline'); return; }
+    setSaving(true);
+    try {
+      const bp = {
+        subject,
+        difficulty_mix: difficultyMix,
+        sections
+      };
+      await api.saveBlueprint(subject, bp);
+      toast.success(`Blueprint saved for ${subject}!`);
+      addLog('SYSTEM', `Examination blueprint saved for '${subject}' (${sections.length} sections defined).`);
+    } catch (e) {
+      toast.error(`Failed to save blueprint: ${e.message}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const totalCalculatedMarks = sections.reduce((sum, s) => sum + (s.marks_per_question * s.total_questions), 0);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {/* Subject & Difficulty Balance Card */}
+      <div className="glass-card">
+        <div className="section-header">
+          <h2 className="section-title"><span className="icon">📐</span> Examination Paper Blueprint & Pattern</h2>
+          <button className="btn btn-primary" onClick={saveBlueprint} disabled={saving}>
+            {saving ? '↻ Saving...' : '💾 Save Blueprint Pattern'}
+          </button>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 16 }}>
+          <div className="form-group">
+            <label className="input-label">Subject</label>
+            <input
+              className="inp"
+              value={subject}
+              onChange={e => setSubject(e.target.value)}
+              placeholder="e.g. Cryptography & Network Security"
+            />
+          </div>
+
+          <div className="form-group">
+            <label className="input-label">Cognitive Difficulty Balance Target</label>
+            <div style={{ display: 'flex', gap: 10 }}>
+              <div style={{ flex: 1, background: 'rgba(16,185,129,0.08)', padding: '8px 12px', borderRadius: 10, border: '1px solid rgba(16,185,129,0.2)' }}>
+                <div style={{ fontSize: 11, color: 'var(--emerald)', fontWeight: 700 }}>🟢 Easy Questions</div>
+                <input
+                  type="number"
+                  className="inp mt-4"
+                  style={{ textAlign: 'center', padding: '4px', fontWeight: 800 }}
+                  value={difficultyMix.Easy}
+                  onChange={e => setDifficultyMix({ ...difficultyMix, Easy: Math.max(0, parseInt(e.target.value) || 0) })}
+                  min={0}
+                />
+              </div>
+              <div style={{ flex: 1, background: 'rgba(245,158,11,0.08)', padding: '8px 12px', borderRadius: 10, border: '1px solid rgba(245,158,11,0.2)' }}>
+                <div style={{ fontSize: 11, color: 'var(--amber)', fontWeight: 700 }}>🟡 Medium Questions</div>
+                <input
+                  type="number"
+                  className="inp mt-4"
+                  style={{ textAlign: 'center', padding: '4px', fontWeight: 800 }}
+                  value={difficultyMix.Medium}
+                  onChange={e => setDifficultyMix({ ...difficultyMix, Medium: Math.max(0, parseInt(e.target.value) || 0) })}
+                  min={0}
+                />
+              </div>
+              <div style={{ flex: 1, background: 'rgba(244,63,94,0.08)', padding: '8px 12px', borderRadius: 10, border: '1px solid rgba(244,63,94,0.2)' }}>
+                <div style={{ fontSize: 11, color: 'var(--pink)', fontWeight: 700 }}>🔴 Hard Questions</div>
+                <input
+                  type="number"
+                  className="inp mt-4"
+                  style={{ textAlign: 'center', padding: '4px', fontWeight: 800 }}
+                  value={difficultyMix.Hard}
+                  onChange={e => setDifficultyMix({ ...difficultyMix, Hard: Math.max(0, parseInt(e.target.value) || 0) })}
+                  min={0}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Sections Division Builder */}
+      <div className="glass-card">
+        <div className="section-header">
+          <div>
+            <h2 className="section-title"><span className="icon">📑</span> Section Division (Compulsory vs Choice Rules)</h2>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
+              Define exam sections (e.g. Q.1 Compulsory 5 sub-questions, Q.2 Attempt any 2 of 3). Total configured: {totalCalculatedMarks} Marks.
+            </div>
+          </div>
+          <button className="btn btn-ghost" onClick={addSection}>
+            + Add Section
+          </button>
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {sections.map((sec, idx) => (
+            <div key={idx} className="glimpse-card" style={{ borderColor: sec.compulsory ? 'rgba(0,242,254,0.3)' : 'rgba(255,255,255,0.08)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <input
+                    type="text"
+                    className="inp"
+                    style={{ width: 80, padding: '4px 8px', fontWeight: 800, color: 'var(--cyan)' }}
+                    value={sec.name}
+                    onChange={e => updateSection(idx, 'name', e.target.value)}
+                  />
+                  <input
+                    type="text"
+                    className="inp"
+                    style={{ width: 260, padding: '4px 8px', fontWeight: 700 }}
+                    value={sec.title}
+                    onChange={e => updateSection(idx, 'title', e.target.value)}
+                  />
+                  <span className={`badge ${sec.compulsory ? 'badge-online' : 'badge-violet'}`}>
+                    {sec.compulsory ? 'COMPULSORY (ATTEMPT ALL)' : 'CHOICE SECTION'}
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={sec.compulsory}
+                      onChange={e => updateSection(idx, 'compulsory', e.target.checked)}
+                    />
+                    <span>Compulsory?</span>
+                  </label>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Questions:</span>
+                    <input
+                      type="number"
+                      className="inp"
+                      style={{ width: 60, textAlign: 'center', padding: '4px 8px' }}
+                      value={sec.total_questions}
+                      onChange={e => updateSection(idx, 'total_questions', Math.max(1, parseInt(e.target.value) || 1))}
+                      min={1}
+                    />
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Marks/Q:</span>
+                    <input
+                      type="number"
+                      className="inp"
+                      style={{ width: 60, textAlign: 'center', padding: '4px 8px', color: 'var(--amber)', fontWeight: 800 }}
+                      value={sec.marks_per_question}
+                      onChange={e => updateSection(idx, 'marks_per_question', Math.max(1, parseInt(e.target.value) || 1))}
+                      min={1}
+                    />
+                  </div>
+
+                  <button
+                    className="btn btn-ghost"
+                    style={{ color: 'var(--pink)', padding: '4px 8px' }}
+                    onClick={() => removeSection(idx)}
+                    title="Remove section"
+                  >
+                    🗑️
+                  </button>
+                </div>
+              </div>
+
+              <div className="mt-8">
+                <input
+                  type="text"
+                  className="inp"
+                  style={{ width: '100%', fontSize: 12, padding: '6px 12px', color: 'var(--text-secondary)' }}
+                  value={sec.instructions}
+                  onChange={e => updateSection(idx, 'instructions', e.target.value)}
+                  placeholder="Section instructions for students..."
+                />
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );
@@ -1030,6 +1796,19 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
   const [selectedDifficulty, setSelectedDifficulty] = useState('All');
   const [selectedCo, setSelectedCo] = useState('All');
 
+  // College Header and Print Permissions State
+  const [includeCollegeHeader, setIncludeCollegeHeader] = useState(true);
+  const [showHeaderConfig, setShowHeaderConfig] = useState(false);
+  const [instituteName, setInstituteName] = useState("Vasantdada Patil Pratishthan's College of Engineering and Visual Arts");
+  const [autonomousStatus, setAutonomousStatus] = useState("An Autonomous Institute | Approved by AICTE, New Delhi | NBA Accredited");
+  const [departmentName, setDepartmentName] = useState("Department of Information Technology");
+  const [examTitle, setExamTitle] = useState("END SEMESTER EXAMINATION 2026");
+  const [branchName, setBranchName] = useState("Information Technology");
+  const [semesterName, setSemesterName] = useState("Semester VI");
+  const [durationStr, setDurationStr] = useState("2 Hours");
+  const [includeInstructions, setIncludeInstructions] = useState(true);
+  const [customInstructions, setCustomInstructions] = useState("1. All questions are compulsory unless specified.\n2. Figures to the right indicate full marks.\n3. Assume suitable data if necessary.");
+
   const addEdgeLog = (tag, msg) => {
     setEdgeLogs(prev => [...prev, { id: Date.now() + Math.random(), time: now(), tag, msg }]);
     addLog(tag, msg);
@@ -1099,12 +1878,38 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
 
     try {
       addEdgeLog('SERVER', `Fetching blind encrypted payload for '${activeSubject}' (${selectedMarks} Marks, Level: ${selectedDifficulty}, CO: ${selectedCo}) from vault server...`);
+      
+      let activeBlueprint = null;
+      try {
+        const bpRes = await api.getBlueprint(activeSubject);
+        if (bpRes && bpRes.blueprint) {
+          activeBlueprint = bpRes.blueprint;
+        }
+      } catch (err) {
+        // blueprint optional
+      }
+
+      const header_info = {
+        include_header: includeCollegeHeader,
+        institute: instituteName,
+        autonomous_status: autonomousStatus,
+        department: departmentName,
+        exam_title: examTitle,
+        branch: branchName,
+        semester: semesterName,
+        duration: durationStr,
+        include_instructions: includeInstructions,
+        instructions: customInstructions
+      };
+
       const result = await api.edgePrint({
         subject: activeSubject,
         total_marks: Number(selectedMarks) || 20,
         difficulty: selectedDifficulty === 'All' ? null : selectedDifficulty,
         co: selectedCo === 'All' ? null : selectedCo,
-        pin: '1234'
+        pin: '1234',
+        header_info,
+        blueprint: activeBlueprint
       });
 
       if (result.status !== 'SUCCESS') {
@@ -1332,6 +2137,136 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
         </div>
       </div>
 
+      {/* College Header & Print Permissions Card */}
+      <div className="glass-card" style={{ border: '1px solid rgba(139, 92, 246, 0.3)', background: 'rgba(139, 92, 246, 0.04)' }}>
+        <div className="section-header" style={{ marginBottom: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span style={{ fontSize: 22 }}>🎓</span>
+            <div>
+              <h2 className="section-title" style={{ fontSize: 15, margin: 0 }}>
+                College Header & Print Permissions
+              </h2>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                Official Institute banner, accreditation badges, and exam instructions for thermal roll
+              </div>
+            </div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer', fontWeight: 600, color: 'var(--cyan)' }}>
+              <input
+                type="checkbox"
+                checked={includeCollegeHeader}
+                onChange={e => setIncludeCollegeHeader(e.target.checked)}
+                style={{ width: 16, height: 16, cursor: 'pointer' }}
+              />
+              Enable College Header
+            </label>
+            <button
+              className="btn btn-ghost"
+              style={{ fontSize: 12, padding: '4px 10px' }}
+              onClick={() => setShowHeaderConfig(!showHeaderConfig)}
+            >
+              {showHeaderConfig ? '▲ Hide Header Config' : '⚙️ Customize Header'}
+            </button>
+          </div>
+        </div>
+
+        {showHeaderConfig && (
+          <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid rgba(255,255,255,0.08)', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12 }}>
+            <div>
+              <label className="input-label" style={{ fontSize: 11 }}>College / Institute Name</label>
+              <input
+                className="inp"
+                style={{ width: '100%', fontSize: 12 }}
+                value={instituteName}
+                onChange={e => setInstituteName(e.target.value)}
+                placeholder="College name"
+              />
+            </div>
+            <div>
+              <label className="input-label" style={{ fontSize: 11 }}>Department</label>
+              <input
+                className="inp"
+                style={{ width: '100%', fontSize: 12 }}
+                value={departmentName}
+                onChange={e => setDepartmentName(e.target.value)}
+                placeholder="Department"
+              />
+            </div>
+            <div>
+              <label className="input-label" style={{ fontSize: 11 }}>Autonomous / Accreditation Status</label>
+              <input
+                className="inp"
+                style={{ width: '100%', fontSize: 12 }}
+                value={autonomousStatus}
+                onChange={e => setAutonomousStatus(e.target.value)}
+                placeholder="Accreditation status"
+              />
+            </div>
+            <div>
+              <label className="input-label" style={{ fontSize: 11 }}>Examination Title</label>
+              <input
+                className="inp"
+                style={{ width: '100%', fontSize: 12 }}
+                value={examTitle}
+                onChange={e => setExamTitle(e.target.value)}
+                placeholder="Exam title"
+              />
+            </div>
+            <div>
+              <label className="input-label" style={{ fontSize: 11 }}>Duration</label>
+              <input
+                className="inp"
+                style={{ width: '100%', fontSize: 12 }}
+                value={durationStr}
+                onChange={e => setDurationStr(e.target.value)}
+                placeholder="e.g. 2 Hours"
+              />
+            </div>
+            <div>
+              <label className="input-label" style={{ fontSize: 11 }}>Branch & Semester</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  className="inp"
+                  style={{ flex: 1, fontSize: 12 }}
+                  value={branchName}
+                  onChange={e => setBranchName(e.target.value)}
+                  placeholder="Branch"
+                />
+                <input
+                  className="inp"
+                  style={{ flex: 1, fontSize: 12 }}
+                  value={semesterName}
+                  onChange={e => setSemesterName(e.target.value)}
+                  placeholder="Semester"
+                />
+              </div>
+            </div>
+            <div style={{ gridColumn: '1 / -1' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                <label className="input-label" style={{ fontSize: 11 }}>Student Exam Instructions</label>
+                <label style={{ fontSize: 11, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={includeInstructions}
+                    onChange={e => setIncludeInstructions(e.target.checked)}
+                  />
+                  Print instructions block
+                </label>
+              </div>
+              <textarea
+                className="inp"
+                rows={3}
+                style={{ width: '100%', fontSize: 12, resize: 'vertical' }}
+                value={customInstructions}
+                onChange={e => setCustomInstructions(e.target.value)}
+                placeholder="Enter instructions to print on the receipt roll..."
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
       <div className="grid-2">
         {/* Left column: Controls */}
         <div style={{ display:'flex', flexDirection:'column', gap:16 }}>
@@ -1431,11 +2366,32 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
                   {printing ? '⟳ Printing...' : 'No paper loaded. Press Thermal Print to begin.'}
                 </div>
               ) : (
-                paperLines.map((line, i) => (
-                  <div key={i} className="paper-line" style={{ animationDelay:`${i * 0.02}s` }}>
-                    {line || ' '}
-                  </div>
-                ))
+                <>
+                  {includeCollegeHeader && (
+                    <div style={{ textAlign: 'center', marginBottom: 12, paddingBottom: 10, borderBottom: '2px dashed #444' }}>
+                      <img
+                        src="/college_header_logo.png"
+                        alt="College Logo"
+                        className="thermal-banner-img"
+                        onError={(e) => { e.target.style.display = 'none'; }}
+                      />
+                      <div style={{ fontSize: 10.5, fontWeight: 800, color: '#111', marginTop: 4, textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                        {instituteName}
+                      </div>
+                      <div style={{ fontSize: 9.5, color: '#333', fontWeight: 600 }}>
+                        {departmentName}
+                      </div>
+                      <div style={{ fontSize: 9, color: '#555', marginTop: 2 }}>
+                        {examTitle} • {durationStr}
+                      </div>
+                    </div>
+                  )}
+                  {paperLines.map((line, i) => (
+                    <div key={i} className="paper-line" style={{ animationDelay:`${i * 0.02}s` }}>
+                      {line || ' '}
+                    </div>
+                  ))}
+                </>
               )}
             </div>
             <div className="printer-bottom">
