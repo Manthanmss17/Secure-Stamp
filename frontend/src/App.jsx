@@ -815,7 +815,7 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
           subject: result.subject,
           count: result.questions_count,
           marks: result.total_marks,
-          filename: inputMode === 'text' ? 'Direct System Typed' : (selectedFile ? selectedFile.name : 'sample_exam.png')
+          filename: inputMode === 'text' ? 'Direct System Typed' : (selectedFiles && selectedFiles.length > 0 ? selectedFiles.map(f => f.name).join(', ') : 'sample_exam.png')
         });
       }
 

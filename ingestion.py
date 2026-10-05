@@ -352,21 +352,50 @@ def extract_docx_lines(file_path: str) -> List[str]:
         return []
 
 
+def is_readable_pdf_text(text: str, num_pages: int = 1) -> bool:
+    """
+    Verifies that extracted text consists of real readable examination questions,
+    rather than garbled CID/Type-3 font glyph indices (common in Mumbai University / state university papers).
+    """
+    if not text or len(text.strip()) < 40:
+        return False
+        
+    clean = text.lower()
+    
+    # 1. Detect sequential alphabet glyph dumping (e.g. 'opqrstu', 'vwxsty', 'rstuv', 'uvwxy')
+    garbage_sequences = ['opqrst', 'vwxst', 'uvwxy', 'rstuv', 'cdefg', 'bcdef', 'ijklmn', 'vwxsty', 'opqrstu']
+    if any(seq in clean for seq in garbage_sequences):
+        return False
+        
+    # 2. Check for excessive font encoding symbols (; < = > ? @ [ \ ] ^ _ ` ~)
+    punct_count = sum(1 for c in text if c in ';<=>?@[\\]^_`{|}~')
+    if punct_count / max(1, len(text)) > 0.06:
+        return False
+
+    # 3. Check for presence of inquiry / examination keywords
+    words = re.findall(r'\b[a-zA-Z]{3,}\b', clean)
+    if len(words) < max(15, num_pages * 18):
+        return False
+        
+    EXAM_KEYWORDS = {
+        'question', 'questions', 'marks', 'attempt', 'explain', 'write', 'define',
+        'describe', 'state', 'following', 'what', 'how', 'between', 'difference',
+        'diagram', 'diagrams', 'algorithm', 'system', 'data', 'module', 'scheme',
+        'paper', 'total', 'hours', 'time', 'solve', 'show', 'calculate', 'compare',
+        'short', 'notes', 'university', 'examination', 'semester', 'compulsory',
+        'code', 'model', 'network', 'security', 'database', 'engineering'
+    }
+    
+    found_keywords = [w for w in words if w in EXAM_KEYWORDS]
+    return len(found_keywords) >= 2
+
+
 def is_readable_extracted_lines(lines: List[str]) -> bool:
     """Verifies that extracted lines contain coherent readable exam questions."""
     if not lines or len(lines) < 2:
         return False
     text = " ".join(lines)
-    if len(text.strip()) < 40:
-        return False
-    printable = sum(1 for c in text if c.isprintable() or c in '\n\r\t')
-    if printable / max(1, len(text)) < 0.75:
-        return False
-    words = text.split()
-    if len(words) < 8:
-        return False
-    alpha_words = sum(1 for w in words if any(c.isalpha() for c in w))
-    return (alpha_words / len(words)) >= 0.35
+    return is_readable_pdf_text(text, 1)
 
 
 _EASYOCR_READER = None
@@ -387,8 +416,8 @@ def extract_text_from_file(file_path: str) -> str:
     """
     Light OCR & Multi-Format Ingestion:
     - Word (.docx): Instant extraction (<10ms)
-    - PDF: Direct text extraction (<10ms) with spatial vector clustering and fast OCR fallback for scans
-    - Images: High-speed scaled OCR (<1.5s)
+    - PDF: Direct text extraction if font mapping is valid (<10ms), or visual OCR if font glyphs are garbled
+    - Images: High-speed scaled OCR
     - Plain text: Instant reading
     """
     print(f"  [📷 LIGHT OCR] Reading document from: {file_path}")
@@ -404,40 +433,35 @@ def extract_text_from_file(file_path: str) -> str:
             if raw_lines:
                 print(f"  [📷 LIGHT OCR] Extracted {len(raw_lines)} lines from Word document.")
 
-        # 2. PDF Documents (Direct text first -> vector layout -> cached OCR fallback)
+        # 2. PDF Documents (Direct text if valid -> visual OCR fallback for corrupted/scanned fonts)
         elif ext == '.pdf' and fitz is not None:
             try:
                 doc = fitz.open(file_path)
-                # First check direct text extraction (<10ms)
                 pages_text = []
                 for page in doc:
                     txt = page.get_text()
                     if txt and txt.strip():
                         pages_text.append(txt.strip())
 
-                if pages_text and sum(len(p) for p in pages_text) >= 30:
-                    raw_lines = "\n".join(pages_text).split("\n")
-                    raw_lines = [l.strip() for l in raw_lines if l.strip()]
+                all_text = "\n".join(pages_text) if pages_text else ""
+
+                if is_readable_pdf_text(all_text, len(doc)):
+                    raw_lines = [l.strip() for l in all_text.split("\n") if l.strip()]
                     print(f"  [⚡ LIGHT OCR] Instant direct PDF extraction ({len(raw_lines)} lines in <10ms).")
                 else:
-                    # Fallback to PyMuPDF spatial line clustering
-                    fast_lines = extract_pdf_spatial_lines(doc)
-                    if is_readable_extracted_lines(fast_lines):
-                        raw_lines = fast_lines
-                        print(f"  [⚡ LIGHT OCR] Instant PDF vector layout extracted ({len(raw_lines)} lines in <50ms).")
-                    else:
-                        # Scanned PDF without digital text: engage cached OCR engine
-                        print(f"  [📷 LIGHT OCR] Scanned PDF detected. Engaging cached OCR on pages...")
-                        reader = get_easyocr_reader()
-                        if reader is not None:
-                            for page in doc:
-                                pix = page.get_pixmap(dpi=120)
-                                img_np = np.frombuffer(pix.samples, dtype=np.uint8).reshape((pix.height, pix.width, pix.n))
-                                if pix.n == 4:
-                                    img_np = img_np[:, :, :3]
-                                results = reader.readtext(img_np)
-                                page_lines = cluster_easyocr_boxes_to_lines(results, y_threshold=14.0)
-                                raw_lines.extend(page_lines)
+                    # Encoded font glyph mismatch or scanned PDF: engage visual OCR
+                    print(f"  [📷 LIGHT OCR] Font encoding mismatch or scanned PDF detected. Running visual OCR on pages...")
+                    reader = get_easyocr_reader()
+                    if reader is not None:
+                        for page in doc[:3]:  # Process up to 3 question pages
+                            pix = page.get_pixmap(dpi=110)
+                            img_np = np.frombuffer(pix.samples, dtype=np.uint8).reshape((pix.height, pix.width, pix.n))
+                            if pix.n == 4:
+                                img_np = img_np[:, :, :3]
+                            results = reader.readtext(img_np)
+                            page_lines = cluster_easyocr_boxes_to_lines(results, y_threshold=14.0)
+                            raw_lines.extend(page_lines)
+                    print(f"  [📷 LIGHT OCR] Visual OCR completed: extracted {len(raw_lines)} readable lines.")
             except Exception as e:
                 print(f"  [📷 LIGHT OCR] PDF processing note: {e}")
 
