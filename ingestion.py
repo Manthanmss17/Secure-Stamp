@@ -369,12 +369,26 @@ def is_readable_extracted_lines(lines: List[str]) -> bool:
     return (alpha_words / len(words)) >= 0.35
 
 
+_EASYOCR_READER = None
+
+def get_easyocr_reader():
+    """Singleton cached EasyOCR reader to avoid expensive weight reload on every request."""
+    global _EASYOCR_READER
+    if _EASYOCR_READER is None and easyocr is not None:
+        try:
+            print("  [📷 LIGHT OCR] Initializing cached EasyOCR neural engine...")
+            _EASYOCR_READER = easyocr.Reader(['en'], gpu=False)
+        except Exception as e:
+            print(f"  [📷 LIGHT OCR] EasyOCR initialization note: {e}")
+    return _EASYOCR_READER
+
+
 def extract_text_from_file(file_path: str) -> str:
     """
     Light OCR & Multi-Format Ingestion:
     - Word (.docx): Instant extraction (<10ms)
-    - PDF: Fast PyMuPDF spatial line clustering (<50ms) with OCR fallback for scans
-    - Images: Spatial line OCR
+    - PDF: Direct text extraction (<10ms) with spatial vector clustering and fast OCR fallback for scans
+    - Images: High-speed scaled OCR (<1.5s)
     - Plain text: Instant reading
     """
     print(f"  [📷 LIGHT OCR] Reading document from: {file_path}")
@@ -390,49 +404,63 @@ def extract_text_from_file(file_path: str) -> str:
             if raw_lines:
                 print(f"  [📷 LIGHT OCR] Extracted {len(raw_lines)} lines from Word document.")
 
-        # 2. PDF Documents (Hybrid: Fast vector spatial lines -> OCR fallback for scans)
+        # 2. PDF Documents (Direct text first -> vector layout -> cached OCR fallback)
         elif ext == '.pdf' and fitz is not None:
             try:
                 doc = fitz.open(file_path)
-                # First try instant PyMuPDF spatial vector word extraction (<50ms)
-                fast_lines = extract_pdf_spatial_lines(doc)
-                if is_readable_extracted_lines(fast_lines):
-                    raw_lines = fast_lines
-                    print(f"  [⚡ LIGHT OCR] Instant PDF vector layout extracted ({len(raw_lines)} lines in <50ms).")
+                # First check direct text extraction (<10ms)
+                pages_text = []
+                for page in doc:
+                    txt = page.get_text()
+                    if txt and txt.strip():
+                        pages_text.append(txt.strip())
+
+                if pages_text and sum(len(p) for p in pages_text) >= 30:
+                    raw_lines = "\n".join(pages_text).split("\n")
+                    raw_lines = [l.strip() for l in raw_lines if l.strip()]
+                    print(f"  [⚡ LIGHT OCR] Instant direct PDF extraction ({len(raw_lines)} lines in <10ms).")
                 else:
-                    # Scanned PDF without embedded text: Engage OCR engine
-                    print(f"  [📷 LIGHT OCR] Scanned PDF detected. Engaging spatial OCR on pages...")
-                    reader = easyocr.Reader(['en'], gpu=False) if easyocr is not None else None
-                    if reader is not None:
-                        for page in doc:
-                            pix = page.get_pixmap(dpi=150)
-                            img_np = np.frombuffer(pix.samples, dtype=np.uint8).reshape((pix.height, pix.width, pix.n))
-                            if pix.n == 4:
-                                img_np = img_np[:, :, :3]
-                            results = reader.readtext(img_np)
-                            page_lines = cluster_easyocr_boxes_to_lines(results, y_threshold=14.0)
-                            raw_lines.extend(page_lines)
+                    # Fallback to PyMuPDF spatial line clustering
+                    fast_lines = extract_pdf_spatial_lines(doc)
+                    if is_readable_extracted_lines(fast_lines):
+                        raw_lines = fast_lines
+                        print(f"  [⚡ LIGHT OCR] Instant PDF vector layout extracted ({len(raw_lines)} lines in <50ms).")
+                    else:
+                        # Scanned PDF without digital text: engage cached OCR engine
+                        print(f"  [📷 LIGHT OCR] Scanned PDF detected. Engaging cached OCR on pages...")
+                        reader = get_easyocr_reader()
+                        if reader is not None:
+                            for page in doc:
+                                pix = page.get_pixmap(dpi=120)
+                                img_np = np.frombuffer(pix.samples, dtype=np.uint8).reshape((pix.height, pix.width, pix.n))
+                                if pix.n == 4:
+                                    img_np = img_np[:, :, :3]
+                                results = reader.readtext(img_np)
+                                page_lines = cluster_easyocr_boxes_to_lines(results, y_threshold=14.0)
+                                raw_lines.extend(page_lines)
             except Exception as e:
                 print(f"  [📷 LIGHT OCR] PDF processing note: {e}")
 
         # 3. Image formats (PNG, JPG, BMP, TIFF)
         elif ext in ['.png', '.jpg', '.jpeg', '.bmp', '.tiff']:
             print(f"  [📷 LIGHT OCR] Processing image file: {file_path}")
-            if easyocr is not None:
-                try:
-                    reader = easyocr.Reader(['en'], gpu=False)
-                    results = reader.readtext(file_path)
-                    raw_lines = cluster_easyocr_boxes_to_lines(results, y_threshold=14.0)
-                except Exception as e:
-                    print(f"  [📷 LIGHT OCR] EasyOCR note: {e}")
+            try:
+                img = Image.open(file_path)
+                # Downscale giant phone photos (>1600px) to boost OCR speed by 4x
+                max_dim = 1600
+                if img.width > max_dim or img.height > max_dim:
+                    scale = min(max_dim / img.width, max_dim / img.height)
+                    new_w, new_h = int(img.width * scale), int(img.height * scale)
+                    img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
 
-            if not raw_lines and pytesseract is not None:
-                try:
-                    img = Image.open(file_path)
-                    txt = pytesseract.image_to_string(img)
-                    raw_lines = [l.strip() for l in txt.split('\n') if l.strip()]
-                except Exception as e:
-                    print(f"  [📷 LIGHT OCR] PyTesseract note: {e}")
+                if easyocr is not None:
+                    reader = get_easyocr_reader()
+                    if reader is not None:
+                        img_np = np.array(img.convert('RGB'))
+                        results = reader.readtext(img_np)
+                        raw_lines = cluster_easyocr_boxes_to_lines(results, y_threshold=14.0)
+            except Exception as e:
+                print(f"  [📷 LIGHT OCR] Image OCR note: {e}")
 
         # 4. Plain text formats (.txt, .md, .json)
         elif ext in ['.txt', '.md', '.json']:

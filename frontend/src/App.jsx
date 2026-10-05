@@ -449,6 +449,7 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewData, setPreviewData] = useState(null);
   const [reviewedQuestions, setReviewedQuestions] = useState([]);
+  const [spellingCorrections, setSpellingCorrections] = useState([]);
   const [verifiedChecked, setVerifiedChecked] = useState(false);
 
   const [stages, setStages] = useState([
@@ -630,12 +631,24 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
       setPreviewData(data);
       setReviewedQuestions(data.questions || []);
       setVerifiedChecked(false);
+
+      const rawCorrections = data.spelling_corrections || [];
+      const uniqueMap = new Map();
+      rawCorrections.forEach(c => {
+        if (!c.original || !c.corrected) return;
+        const key = `${c.original.toLowerCase()}->${c.corrected.toLowerCase()}`;
+        if (!uniqueMap.has(key)) {
+          uniqueMap.set(key, { original: c.original, corrected: c.corrected, reverted: false });
+        }
+      });
+      const uniqueCorrections = Array.from(uniqueMap.values());
+      setSpellingCorrections(uniqueCorrections);
       setPreviewModalOpen(true);
 
-      const fixesCount = data.spelling_corrections?.length || 0;
+      const fixesCount = uniqueCorrections.length;
       if (fixesCount > 0) {
         toast.success(`Preview ready! ${fixesCount} spelling typo${fixesCount > 1 ? 's' : ''} auto-corrected.`);
-        addLog('SYSTEM', `Spell Corrector fixed ${fixesCount} typos: ${data.spelling_corrections.map(c => `${c.original} → ${c.corrected}`).join(', ')}`);
+        addLog('SYSTEM', `Spell Corrector detected ${fixesCount} typos: ${uniqueCorrections.map(c => `${c.original} → ${c.corrected}`).join(', ')}`);
       } else {
         toast.success('Preview ready! Review your question pool before vaulting.');
       }
@@ -645,6 +658,70 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
     } finally {
       setPreviewLoading(false);
     }
+  };
+
+  const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  // Toggle / Revert an individual spelling correction across all questions
+  const handleRevertCorrection = (idx) => {
+    const item = spellingCorrections[idx];
+    if (!item) return;
+
+    const willRevert = !item.reverted;
+    const fromWord = willRevert ? item.corrected : item.original;
+    const toWord = willRevert ? item.original : item.corrected;
+
+    setReviewedQuestions(prev => prev.map(q => {
+      const reg = new RegExp(`\\b${escapeRegex(fromWord)}\\b`, 'gi');
+      return {
+        ...q,
+        content: q.content.replace(reg, toWord)
+      };
+    }));
+
+    setSpellingCorrections(prev => prev.map((c, i) => i === idx ? { ...c, reverted: willRevert } : c));
+
+    if (willRevert) {
+      toast.success(`Restored original word: "${item.original}"`);
+      addLog('SPELLCHECK', `Teacher rejected AI change: restored original "${item.original}".`);
+    } else {
+      toast.success(`Applied AI correction: "${item.original}" → "${item.corrected}"`);
+    }
+  };
+
+  // Revert all AI corrections back to original teacher text
+  const handleRevertAllCorrections = () => {
+    let updated = [...reviewedQuestions];
+    spellingCorrections.forEach(item => {
+      if (!item.reverted) {
+        const reg = new RegExp(`\\b${escapeRegex(item.corrected)}\\b`, 'gi');
+        updated = updated.map(q => ({
+          ...q,
+          content: q.content.replace(reg, item.original)
+        }));
+      }
+    });
+    setReviewedQuestions(updated);
+    setSpellingCorrections(prev => prev.map(c => ({ ...c, reverted: true })));
+    toast('All AI corrections reverted to original teacher wording.', { icon: '↩️' });
+    addLog('SPELLCHECK', 'Teacher clicked Revert All: restored original question wording.');
+  };
+
+  // Accept all AI corrections
+  const handleAcceptAllCorrections = () => {
+    let updated = [...reviewedQuestions];
+    spellingCorrections.forEach(item => {
+      if (item.reverted) {
+        const reg = new RegExp(`\\b${escapeRegex(item.original)}\\b`, 'gi');
+        updated = updated.map(q => ({
+          ...q,
+          content: q.content.replace(reg, item.corrected)
+        }));
+      }
+    });
+    setReviewedQuestions(updated);
+    setSpellingCorrections(prev => prev.map(c => ({ ...c, reverted: false })));
+    toast.success('All AI corrections accepted.');
   };
 
   // Update question field inside Last Glimpse modal
@@ -782,21 +859,110 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
             </div>
 
             <div className="modal-review-body">
-              {/* Auto-Spellcheck Banner */}
-              {previewData?.spelling_corrections && previewData.spelling_corrections.length > 0 && (
-                <div className="spell-banner">
-                  <span style={{ fontSize: 18 }}>✨</span>
-                  <div style={{ flex: 1 }}>
-                    <span style={{ fontWeight: 700, color: '#FBBF24' }}>
-                      Auto-Spellcheck Corrected {previewData.spelling_corrections.length} Typo{previewData.spelling_corrections.length > 1 ? 's' : ''}:
-                    </span>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
-                      {previewData.spelling_corrections.map((c, i) => (
-                        <span key={i} className="spell-chip">
-                          <span style={{ textDecoration: 'line-through', opacity: 0.7 }}>{c.original}</span> → <strong>{c.corrected}</strong>
-                        </span>
-                      ))}
+              {/* Auto-Spellcheck Banner with Delete / Revert Controls */}
+              {spellingCorrections.length > 0 && (
+                <div className="spell-banner" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontSize: 20 }}>✨</span>
+                      <div>
+                        <div style={{ fontWeight: 800, color: 'var(--amber)', fontSize: 13.5 }}>
+                          Auto-Spellcheck Suggestions ({spellingCorrections.filter(c => !c.reverted).length} Active, {spellingCorrections.filter(c => c.reverted).length} Reverted):
+                        </div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                          If the AI made an incorrect change, click <strong>"✕ Keep Original"</strong> to delete that change and restore the teacher's original word.
+                        </div>
+                      </div>
                     </div>
+
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ fontSize: 11, padding: '4px 10px', color: 'var(--pink)' }}
+                        onClick={handleRevertAllCorrections}
+                        title="Discard all AI corrections and restore original teacher text"
+                      >
+                        ↩️ Revert All to Original
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ fontSize: 11, padding: '4px 10px', color: 'var(--emerald)' }}
+                        onClick={handleAcceptAllCorrections}
+                        title="Accept all AI corrections"
+                      >
+                        ✓ Accept All AI Fixes
+                      </button>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    {spellingCorrections.map((c, i) => (
+                      <div
+                        key={i}
+                        className="spell-chip"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: '5px 10px',
+                          borderRadius: 8,
+                          background: c.reverted ? 'rgba(100, 116, 139, 0.15)' : 'rgba(245, 158, 11, 0.12)',
+                          border: `1px solid ${c.reverted ? 'rgba(100, 116, 139, 0.3)' : 'rgba(245, 158, 11, 0.35)'}`,
+                          fontSize: 12
+                        }}
+                      >
+                        {c.reverted ? (
+                          <>
+                            <span style={{ color: 'var(--text-muted)' }}>Kept Original:</span>
+                            <strong style={{ color: 'var(--text-primary)' }}>{c.original}</strong>
+                            <button
+                              type="button"
+                              onClick={() => handleRevertCorrection(i)}
+                              title={`Apply AI fix: "${c.original}" → "${c.corrected}"`}
+                              style={{
+                                background: 'rgba(16, 185, 129, 0.2)',
+                                border: '1px solid rgba(16, 185, 129, 0.4)',
+                                color: 'var(--emerald)',
+                                borderRadius: 4,
+                                padding: '2px 6px',
+                                fontSize: 10,
+                                cursor: 'pointer',
+                                fontWeight: 700,
+                                marginLeft: 4
+                              }}
+                            >
+                              ↺ Use AI "{c.corrected}"
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <span style={{ textDecoration: 'line-through', opacity: 0.65, color: 'var(--text-muted)' }}>{c.original}</span>
+                            <span>→</span>
+                            <strong style={{ color: 'var(--amber)' }}>{c.corrected}</strong>
+                            <button
+                              type="button"
+                              onClick={() => handleRevertCorrection(i)}
+                              title={`Revert this word and keep original "${c.original}"`}
+                              style={{
+                                background: 'rgba(239, 68, 68, 0.15)',
+                                border: '1px solid rgba(239, 68, 68, 0.35)',
+                                color: 'var(--pink)',
+                                borderRadius: 4,
+                                padding: '2px 6px',
+                                fontSize: 10,
+                                cursor: 'pointer',
+                                fontWeight: 700,
+                                marginLeft: 4
+                              }}
+                            >
+                              ✕ Keep "{c.original}"
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    ))}
                   </div>
                 </div>
               )}
