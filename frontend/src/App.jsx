@@ -130,9 +130,10 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
             onChange={e => setTheme(e.target.value)}
             title="Interface Color Theme"
           >
+            <option value="bento">🌾 Warm Bento Cream (Templates)</option>
             <option value="light">☀️ Academic Light</option>
-            <option value="indigo">🌙 Velvet Indigo</option>
             <option value="emerald">🌿 Campus Emerald</option>
+            <option value="indigo">🌙 Velvet Indigo</option>
             <option value="dark">🌌 Cyber Dark</option>
           </select>
         </div>
@@ -497,8 +498,12 @@ export default function App() {
   const [entropy, setEntropy] = useState('');
   const [clock, setClock] = useState(now());
 
-  // Modern Interface Theme State: 'light' (Academic) | 'indigo' (Velvet) | 'emerald' | 'dark'
-  const [theme, setTheme] = useState(() => localStorage.getItem('securestamp_theme') || 'light');
+  // Modern Interface Theme State: 'bento' (Warm EdTech) | 'light' | 'emerald' | 'indigo' | 'dark'
+  const [theme, setTheme] = useState(() => {
+    const saved = localStorage.getItem('securestamp_theme');
+    if (!saved || saved === 'dark') return 'bento';
+    return saved;
+  });
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -626,9 +631,10 @@ export default function App() {
                 onChange={e => setTheme(e.target.value)}
                 title="Interface Color Theme"
               >
+                <option value="bento">🌾 Warm Bento Cream (Templates)</option>
                 <option value="light">☀️ Academic Light</option>
-                <option value="indigo">🌙 Velvet Indigo</option>
                 <option value="emerald">🌿 Campus Emerald</option>
+                <option value="indigo">🌙 Velvet Indigo</option>
                 <option value="dark">🌌 Cyber Dark</option>
               </select>
             </div>
@@ -762,9 +768,10 @@ export default function App() {
               onChange={e => setTheme(e.target.value)}
               title="Interface Color Theme"
             >
+              <option value="bento">🌾 Warm Bento Cream (Templates)</option>
               <option value="light">☀️ Academic Light</option>
-              <option value="indigo">🌙 Velvet Indigo</option>
               <option value="emerald">🌿 Campus Emerald</option>
+              <option value="indigo">🌙 Velvet Indigo</option>
               <option value="dark">🌌 Cyber Dark</option>
             </select>
           </div>
