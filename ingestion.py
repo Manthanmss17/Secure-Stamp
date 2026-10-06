@@ -364,27 +364,22 @@ def extract_docx_lines(file_path: str) -> List[str]:
 def is_readable_pdf_text(text: str, num_pages: int = 1) -> bool:
     """
     Verifies that extracted text consists of real readable examination questions,
-    rather than garbled CID/Type-3 font glyph indices (common in Mumbai University / state university papers).
+    rather than garbled CID/Type-3 font glyph indices.
     """
-    if not text or len(text.strip()) < 40:
+    if not text or len(text.strip()) < 15:
         return False
         
     clean = text.lower()
     
-    # 1. Detect sequential alphabet glyph dumping (e.g. 'opqrstu', 'vwxsty', 'rstuv', 'uvwxy')
-    garbage_sequences = ['opqrst', 'vwxst', 'uvwxy', 'rstuv', 'cdefg', 'bcdef', 'ijklmn', 'vwxsty', 'opqrstu']
+    # 1. Detect sequential alphabet glyph dumping
+    garbage_sequences = ['opqrstu', 'vwxsty', 'uvwxy', 'rstuv', 'cdefg', 'bcdef', 'ijklmn']
     if any(seq in clean for seq in garbage_sequences):
         return False
-        
-    # 2. Check for excessive font encoding symbols (; < = > ? @ [ \ ] ^ _ ` ~)
-    punct_count = sum(1 for c in text if c in ';<=>?@[\\]^_`{|}~')
-    if punct_count / max(1, len(text)) > 0.06:
-        return False
 
-    # 3. Check for presence of inquiry / examination keywords
+    # 2. Check for real words extracted by PyMuPDF
     words = re.findall(r'\b[a-zA-Z]{3,}\b', clean)
-    if len(words) < max(15, num_pages * 18):
-        return False
+    if len(words) >= 12:
+        return True
         
     EXAM_KEYWORDS = {
         'question', 'questions', 'marks', 'attempt', 'explain', 'write', 'define',
@@ -392,11 +387,12 @@ def is_readable_pdf_text(text: str, num_pages: int = 1) -> bool:
         'diagram', 'diagrams', 'algorithm', 'system', 'data', 'module', 'scheme',
         'paper', 'total', 'hours', 'time', 'solve', 'show', 'calculate', 'compare',
         'short', 'notes', 'university', 'examination', 'semester', 'compulsory',
-        'code', 'model', 'network', 'security', 'database', 'engineering'
+        'code', 'model', 'network', 'security', 'database', 'engineering',
+        'computing', 'analytics', 'mining', 'intelligence', 'methods'
     }
     
     found_keywords = [w for w in words if w in EXAM_KEYWORDS]
-    return len(found_keywords) >= 2
+    return len(found_keywords) >= 1 or len(words) >= 8
 
 
 def is_readable_extracted_lines(lines: List[str]) -> bool:
@@ -801,97 +797,117 @@ def parse_and_classify_questions(
                 q_meta["topic"] = topic
             questions.append(q_meta)
 
-    # 2. Standard exam paper line-by-line question segmentation
+    # 2. Intelligent exam paper question segmentation & noise cleanup
     else:
         all_lines = raw_text.split("\n")
         clean_lines = []
         started = False
-        
-        q_start_pattern = r'(?i)^(?:Q[\.\:\=\s\-\?\_]*[0-9]+|Question\s*[0-9]+|[0-9]+[\.\)\:\-\s]|\[[0-9]+\]|[०-९]+[\.\)\:\-\s]|0[0-9]\b|Q\=)'
-        
+
         for l in all_lines:
             s = l.strip()
             if not s:
                 continue
-            if re.search(q_start_pattern, s):
-                started = True
+
+            # Start collecting once first question marker or exam question is seen
             if not started:
+                if re.search(r'(?i)^(?:Q(?:ue(?:stion)?)?[\.\:\s\-_]*\d+|Question\s*\d+|\[\d+\]|\d+[\.\)]\s+[A-Za-z])', s):
+                    started = True
+                else:
+                    # Skip top metadata / university header lines
+                    continue
+
+            # Discard standalone boilerplate / instruction noise lines
+            if re.search(r'(?i)^(?:N\.B\.|Note|Instructions?|Page\s*\d+|Duration\s*:|Max(?:\.|\s*)Marks\s*:|Total\s*Marks\s*:|Subject\s*Code\s*:|Paper\s*Code\s*:)[\s\:\.\-]*', s):
                 continue
-            if re.search(r'(?i)(page\s*\d+|semvi|duration:|max\s*marks:|question\s*no.*compulsory|answer\s*any|assume\s*suitable|figures\s*to\s*the\s*right|\*{3,}|vjofvc|subject\s*code|paper\s*code|95206)', s):
+            if re.search(r'(?i)^(?:each|\(?\d+\s*marks\s*(?:each)?\)?|compulsory|attempt\s*any|answer\s*any|solve\s*any|assume\s*suitable|figures\s*to\s*the\s*right|\*{3,}|vjofvc|95206)[\s\:\.\-]*$', s):
                 continue
-            if len(s) < 2:
-                continue
+
+            # Strip trailing margin table noise (e.g. '_ 1 3 0' or trailing single digits)
+            s = re.sub(r'[\_\s]+[0-9]+(?:\s+[0-9]+)*\s*$', '', s)
             clean_lines.append(s)
 
-        # Fallback if no header/marker triggered 'started'
         if not clean_lines:
-            clean_lines = [l.strip() for l in all_lines if len(l.strip()) > 3 and not re.search(r'(?i)(page\s*\d+|duration:|max\s*marks:)', l)]
+            clean_lines = [l.strip() for l in all_lines if len(l.strip()) > 5 and not re.search(r'(?i)(page\s*\d+|duration:|max\s*marks:)', l)]
 
-        q_blocks = []
-        curr_q = {'id': '', 'lines': [], 'marks': 10}
+        joined = "\n".join(clean_lines)
 
-        for l in clean_lines:
-            m = re.match(q_start_pattern, l)
-            if m:
-                if curr_q['lines']:
-                    q_blocks.append(curr_q)
-                q_num_match = re.search(r'[0-9]+|[०-९]+', l)
-                q_num = q_num_match.group(0) if q_num_match else str(len(q_blocks)+1)
-                if q_num.startswith('0') and len(q_num) > 1:
-                    q_num = q_num[1:]
-                
-                content_part = re.sub(q_start_pattern, '', l).strip()
-                
-                # Check for marks like (5 marks), (10 marks), (5 अंक), [10] in content
-                marks_match = re.search(r'[\(\[]\s*(\d+)\s*(?:marks?|अंक|pts?|points?|m)?\s*[\)\]]', content_part, re.IGNORECASE)
-                if not marks_match:
-                    marks_match = re.search(r'\b(20|15|10|5|2)\s*(?:marks?|अंक|pts?|points?|m)\b', content_part, re.IGNORECASE)
-                if not marks_match:
-                    marks_match = re.search(r'\b(20|10)\s*$', content_part)
-                
-                marks = int(marks_match.group(1)) if marks_match else 10
-                
-                content_part = re.sub(r'^\s*[\(\[]?\d+\s*(?:marks?|अंक|pts?|points?|m)?[\)\]]?[\s\:\-]*', '', content_part, flags=re.IGNORECASE).strip()
-                content_part = re.sub(r'\b(20|10)\s*$', '', content_part).strip()
-                
-                curr_q = {
-                    'id': f'Q{q_num}',
-                    'lines': [content_part] if content_part else [],
-                    'marks': marks
-                }
+        # Question boundary regex:
+        # Matches main questions (Q.1, Question 1, 1.), sub-questions ((a), (b), a), b)), and roman ((i), (ii))
+        q_marker_pattern = r'(?im)^(?:(?:Q(?:ue(?:stion)?)?[\.\:\s\-_]*\d+[\.\:\s\-_]*)|(?:\[\d+\][\.\:\s\-_]*)|(?:\d+[\.\)]\s+(?=[A-Za-z]))|(?:\(?[a-hA-H]\)[\.\:\s\-_]*)|(?:\(?[ivxIVX]{1,4}\)[\.\:\s\-_]*))'
+
+        matches = list(re.finditer(q_marker_pattern, joined))
+        indices = [m.start() for m in matches]
+        if not indices:
+            indices = [0]
+        elif indices[0] != 0:
+            indices.insert(0, 0)
+        indices.append(len(joined))
+
+        raw_blocks = []
+        for i in range(len(indices) - 1):
+            chunk = joined[indices[i]:indices[i+1]].strip()
+            if not chunk or len(chunk) < 6:
+                continue
+
+            # Extract explicit marks if indicated e.g. [10], (5 Marks), 10M
+            marks_match = re.search(r'[\(\[]\s*(\d+)\s*(?:marks?|m|pts?|अंक)?\s*[\)\]]', chunk, re.IGNORECASE)
+            if not marks_match:
+                marks_match = re.search(r'\b(20|15|10|5|2)\s*(?:marks?|m)\b', chunk, re.IGNORECASE)
+            assigned_m = int(marks_match.group(1)) if marks_match else 10
+
+            # Strip question markers and subpart prefixes
+            c = re.sub(r'^(?:(?:Q(?:ue(?:stion)?)?[\.\:\s\-_]*\d+[\.\:\s\-_]*)|(?:\[\d+\][\.\:\s\-_]*)|(?:\d+[\.\)]\s+)|(?:\(?[a-hA-H]\)[\.\:\s\-_]*)|(?:\(?[ivxIVX]{1,4}\)[\.\:\s\-_]*))\s*', '', chunk)
+            c = re.sub(r'^\(?[a-hA-H]\)[\.\:\s\-_]*\s*', '', c)
+            c = re.sub(r'^\d+\s+(?=[A-Za-z])', '', c)
+            c = re.sub(r'(?i)^(?:solve|attempt|answer)\s+any\s+(?:two|three|four|five|all)(?:\s+of\s+the\s+following)?[\s\:\.\-]*', '', c).strip()
+            c = re.sub(r'[\(\[]\s*\d+\s*(?:marks?|m|pts?|अंक)?\s*[\)\]]', '', c, flags=re.IGNORECASE)
+
+            # Clean OCR artifacts: table column margin numbers, underscores, etc.
+            c = re.sub(r'[\_\s]+\d+(?:\s+\d+)*\s+(?=[A-Z])', '. ', c)
+            c = re.sub(r'\bneat\s+\d+\s+diagram\b', 'neat diagram', c, flags=re.IGNORECASE)
+            c = re.sub(r'[\_\s]+[0-9]+(?:\s+[0-9]+)*\s*$', '', c)
+            c = re.sub(r'^\s*each\s+', '', c, flags=re.IGNORECASE)
+            c = c.strip()
+
+            # Ignore chunks that were purely group instructions (e.g. 'Solve any four (5 marks each)') without question content
+            meaningful_words = re.findall(r'\b[a-zA-Z]{3,}\b', c)
+            if len(meaningful_words) < 2:
+                continue
+
+            # Check if chunk contains an embedded unseparated sub-question (e.g. '... (b) Define ...')
+            embedded_sub = re.split(r'(?:\n|\s{2,})\(?([b-hB-H])\)\s+', c)
+            if len(embedded_sub) >= 3:
+                # Part 1
+                part1 = embedded_sub[0].strip()
+                if len(part1) > 6:
+                    raw_blocks.append({'content': part1, 'marks': assigned_m})
+                # Subsequent subparts
+                for s_i in range(1, len(embedded_sub), 2):
+                    sub_label = embedded_sub[s_i]
+                    sub_text = embedded_sub[s_i+1].strip() if s_i+1 < len(embedded_sub) else ""
+                    sub_text = re.sub(r'^\d+\s+(?=[A-Za-z])', '', sub_text)
+                    if len(sub_text) > 6:
+                        raw_blocks.append({'content': sub_text, 'marks': assigned_m})
             else:
-                if not curr_q['id']:
-                    curr_q['id'] = 'Q1'
-                clean_l = re.sub(r'\b(10|20)\s*$', '', l).strip()
-                if clean_l:
-                    curr_q['lines'].append(clean_l)
+                raw_blocks.append({'content': c, 'marks': assigned_m})
 
-        if curr_q['lines']:
-            q_blocks.append(curr_q)
-
-        # Fallback if no question markers detected
-        if not q_blocks:
+        # Fallback if no questions parsed
+        if not raw_blocks:
             chunks = [p.strip() for p in raw_text.split('\n\n') if len(p.strip()) > 30]
-            for idx, c in enumerate(chunks[:10], 1):
-                q_blocks.append({
-                    'id': f'Q{idx}',
-                    'lines': [c],
-                    'marks': 10
-                })
+            for idx, ch in enumerate(chunks[:12], 1):
+                raw_blocks.append({'content': ch, 'marks': 10})
 
-        for idx, q in enumerate(q_blocks, 1):
-            content_lines = [l for l in q['lines'] if l.strip()]
-            content_text = '\n'.join(content_lines).strip()
+        for idx, q_b in enumerate(raw_blocks, 1):
+            content_text = q_b['content']
             if not content_text or len(content_text) < 5:
                 continue
 
-            # Auto-translate non-English questions to English
             translated_text, src_lang = detect_and_translate_text(content_text)
 
             co, b_lvl, diff, clean_content, marks_calc, topic, corrections = extract_co_and_bloom(
                 translated_text, default_idx=idx, custom_cos=custom_cos
             )
-            assigned_marks = q['marks'] if q.get('marks') else marks_calc
+            final_marks = q_b['marks'] if q_b.get('marks') else marks_calc
 
             q_meta = {
                 "question_id": f"Q-PAPER-{idx+100}",
@@ -901,7 +917,7 @@ def parse_and_classify_questions(
                 "bloom_level": b_lvl,
                 "co_mapping": co,
                 "source_lang": src_lang,
-                "marks": assigned_marks,
+                "marks": final_marks,
                 "valid_from": valid_from,
                 "valid_until": valid_until,
                 "content": clean_content,

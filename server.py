@@ -63,6 +63,10 @@ class PaperFetchRequest(BaseModel):
 class EncryptedQuestionBlock(BaseModel):
     question_id: str
     marks: int
+    difficulty: Optional[str] = "Medium"
+    bloom_level: Optional[str] = "L2-Understand"
+    co_mapping: Optional[str] = "CO1"
+    topic: Optional[str] = "General"
     enc_key_blob: str      # Base64 encoded
     ciphertext_blob: str   # Base64 encoded
 
@@ -117,17 +121,30 @@ def fetch_paper(request: PaperFetchRequest):
     conn = sqlite3.connect(VAULT_DB_PATH)
     cursor = conn.cursor()
 
-    # Dynamic fallback: find matching subject in vault
+    # Dynamic fallback: find matching subject in vault (case-insensitive)
     cursor.execute("SELECT DISTINCT subject FROM encrypted_questions")
     avail = [r[0] for r in cursor.fetchall()]
     active_subject = request.subject
-    if avail and active_subject not in avail:
+    matched = None
+    for s in avail:
+        if s.strip().lower() == request.subject.strip().lower():
+            matched = s
+            break
+    if matched:
+        active_subject = matched
+    elif avail:
         active_subject = avail[0]
 
     # Query matching encrypted blocks for the subject and optional difficulty & CO filter
     active_diff = request.difficulty or "All"
     active_co = request.co or "All"
-    query = "SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob FROM encrypted_questions WHERE subject = ?"
+    query = """
+        SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob,
+               COALESCE(difficulty, 'Medium'), COALESCE(bloom_level, 'L2-Understand'),
+               COALESCE(co_mapping, 'CO1'), COALESCE(topic, 'General')
+        FROM encrypted_questions
+        WHERE LOWER(subject) = LOWER(?)
+    """
     params = [active_subject]
 
     if request.difficulty and request.difficulty.lower() not in ["all", "any", ""]:
@@ -142,7 +159,13 @@ def fetch_paper(request: PaperFetchRequest):
     rows = cursor.fetchall()
     if not rows:
         # Fallback to all questions for the subject if specific filter has no rows
-        cursor.execute("SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob FROM encrypted_questions WHERE subject = ?", (active_subject,))
+        cursor.execute("""
+            SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob,
+                   COALESCE(difficulty, 'Medium'), COALESCE(bloom_level, 'L2-Understand'),
+                   COALESCE(co_mapping, 'CO1'), COALESCE(topic, 'General')
+            FROM encrypted_questions
+            WHERE LOWER(subject) = LOWER(?)
+        """, (active_subject,))
         rows = cursor.fetchall()
         active_diff = "All (Fallback)"
         active_co = "All (Fallback)"
@@ -152,7 +175,7 @@ def fetch_paper(request: PaperFetchRequest):
     if not rows:
         raise HTTPException(
             status_code=404, 
-            detail=f"No encrypted questions found in vault.db. Run AI Ingestion or upload a paper first."
+            detail=f"No encrypted questions found in vault.db for subject '{active_subject}'. Run AI Ingestion or upload a paper first."
         )
 
     # Generate physical entropy seed
@@ -165,34 +188,37 @@ def fetch_paper(request: PaperFetchRequest):
     shuffled_rows = list(rows)
     rng.shuffle(shuffled_rows)
 
-    # Exact non-deterministic subset-sum selection
-    def find_exact_subset(items, target):
-        n = len(items)
-        def backtrack(idx, current_sum, current_items):
-            if current_sum == target:
-                return current_items
-            if idx >= n or current_sum > target:
-                return None
-            with_item = backtrack(idx + 1, current_sum + items[idx][1], current_items + [items[idx]])
-            if with_item is not None:
-                return with_item
-            without_item = backtrack(idx + 1, current_sum, current_items)
-            return without_item
-        return backtrack(0, 0, [])
-
-    chosen_rows = find_exact_subset(shuffled_rows, request.total_marks)
-    
-    # Fallback if no exact subset exists
-    if not chosen_rows:
-        chosen_rows = []
-        accum = 0
-        for r in shuffled_rows:
-            if accum + r[1] <= request.total_marks:
-                chosen_rows.append(r)
-                accum += r[1]
-            if accum == request.total_marks:
+    # Fast non-deterministic subset selection matching requested marks (<1ms)
+    total_avail = sum(r[1] for r in shuffled_rows)
+    if request.total_marks >= total_avail:
+        chosen_rows = shuffled_rows
+    else:
+        best_rows = []
+        best_sum = 0
+        for _ in range(50):
+            trial = list(shuffled_rows)
+            rng.shuffle(trial)
+            curr = []
+            curr_sum = 0
+            for r in trial:
+                if curr_sum + r[1] <= request.total_marks:
+                    curr.append(r)
+                    curr_sum += r[1]
+                if curr_sum == request.total_marks:
+                    best_rows = curr
+                    best_sum = curr_sum
+                    break
+            if curr_sum > best_sum:
+                best_sum = curr_sum
+                best_rows = curr
+            if best_sum == request.total_marks:
                 break
-        if not chosen_rows:
+
+        if best_rows and best_sum > 0:
+            chosen_rows = best_rows
+        else:
+            accum = 0
+            chosen_rows = []
             for r in shuffled_rows:
                 chosen_rows.append(r)
                 accum += r[1]
@@ -205,11 +231,15 @@ def fetch_paper(request: PaperFetchRequest):
     max_valid_until = None
 
     for row in chosen_rows:
-        q_id, marks, v_from, v_until, enc_key_blob, ciphertext_blob = row
+        q_id, marks, v_from, v_until, enc_key_blob, ciphertext_blob, q_diff, q_bloom, q_co, q_top = row
         
         selected_blocks.append(EncryptedQuestionBlock(
             question_id=q_id,
             marks=marks,
+            difficulty=q_diff,
+            bloom_level=q_bloom,
+            co_mapping=q_co,
+            topic=q_top,
             enc_key_blob=base64.b64encode(enc_key_blob).decode('utf-8'),
             ciphertext_blob=base64.b64encode(ciphertext_blob).decode('utf-8')
         ))

@@ -681,6 +681,12 @@ export default function App() {
             📝 Set Exam Questions & Pool
           </button>
           <button
+            className={`tab-btn ${teacherTab === 'blueprint' ? 'active' : ''}`}
+            onClick={() => setTeacherTab('blueprint')}
+          >
+            📐 Blueprint & Pattern
+          </button>
+          <button
             className={`tab-btn ${teacherTab === 'submissions' ? 'active' : ''}`}
             onClick={() => setTeacherTab('submissions')}
           >
@@ -697,7 +703,18 @@ export default function App() {
                 refreshVault={refreshVault}
                 serverOnline={serverOnline}
                 teacherUser={currentUser}
-                onVaultSuccess={() => setTeacherTab('submissions')}
+                onGoToBlueprint={() => setTeacherTab('blueprint')}
+                onVaultSuccess={(subj) => {
+                  setTeacherTab('blueprint');
+                  toast.success(`Questions vaulted! Now configure Blueprint pattern for ${subj || 'your exam'}.`, { duration: 4500, icon: '📐' });
+                }}
+              />
+            )}
+            {teacherTab === 'blueprint' && (
+              <BlueprintTab
+                addLog={addLog}
+                serverOnline={serverOnline}
+                vaultStats={vaultStats}
               />
             )}
             {teacherTab === 'submissions' && (
@@ -896,7 +913,7 @@ function SecurityFlow() {
 }
 
 // ── INGESTION TAB (TEACHER QUESTION PORTAL) ──────────────────────────────────
-function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVaultSuccess }) {
+function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVaultSuccess, onGoToBlueprint }) {
   const [pin, setPin] = useState('1234');
   const [inputMode, setInputMode] = useState('builder'); // 'builder' (Interactive) | 'files' (Multi-Page Upload) | 'text' (Quick Paste)
   const [typedSubject, setTypedSubject] = useState('Computer Science');
@@ -1628,7 +1645,7 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
                   disabled={!verifiedChecked}
                   onClick={handleConfirmAndVault}
                 >
-                  🔒 Confirm & Encrypt into Vault
+                  🔒 Confirm & Submit to Examination Pattern →
                 </button>
               </div>
             </div>
@@ -2056,7 +2073,7 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
         {/* Active Uploaded Paper Confirmation Badge */}
         {uploadedMeta && (
           <div className="proof-card mt-16" style={{ borderColor: 'rgba(16,185,129,0.4)', background: 'rgba(16,185,129,0.08)' }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', flexWrap: 'wrap', gap: 10 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <span style={{ fontSize: 26 }}>📄</span>
                 <div style={{ textAlign: 'left' }}>
@@ -2068,7 +2085,17 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
                   </div>
                 </div>
               </div>
-              <span className="badge badge-online">READY TO PRINT</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span className="badge badge-online">VAULT LOCKED</span>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ fontSize: 12, padding: '8px 16px' }}
+                  onClick={() => onGoToBlueprint ? onGoToBlueprint() : onVaultSuccess && onVaultSuccess(uploadedMeta.subject)}
+                >
+                  📐 Configure Examination Blueprint & Pattern →
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -2823,10 +2850,53 @@ function EntropyTab({ addLog, entropy, setEntropy, serverOnline, vaultStats }) {
             <div className="result-row"><span className="result-key">Total Marks Selected</span><span className="result-val text-amber font-bold">{paperResult.total_marks} Marks</span></div>
             <div className="result-row"><span className="result-key">Difficulty Level</span><span className="result-val text-violet font-bold">{paperResult.difficulty || 'All'}</span></div>
             <div className="result-row"><span className="result-key">Course Outcome (CO)</span><span className="result-val text-emerald font-bold">{paperResult.co || 'All COs'}</span></div>
-            <div className="result-row"><span className="result-key">Question Blocks</span><span className="result-val text-emerald">{paperResult.blocks?.length} Questions</span></div>
+            <div className="result-row"><span className="result-key">Question Blocks</span><span className="result-val text-emerald font-bold">{paperResult.blocks?.length} Questions Fetched</span></div>
             <div className="result-row"><span className="result-key">Entropy</span><span className="result-val mono text-violet" style={{ fontSize:10 }}>{paperResult.entropy_seed?.slice(0,24)}...</span></div>
             <div className="result-row"><span className="result-key">Signature</span><span className="result-val mono text-muted" style={{ fontSize:10 }}>{paperResult.server_signature?.slice(0,24)}...</span></div>
-            <div className="result-row"><span className="result-key">Decryptable?</span><span className="result-val" style={{ color:'#F43F5E', fontWeight:700 }}>❌ NOT BY SERVER</span></div>
+            <div className="result-row"><span className="result-key">Decryptable?</span><span className="result-val" style={{ color:'#F43F5E', fontWeight:700 }}>❌ ZERO-KNOWLEDGE (Only at Edge Node)</span></div>
+
+            {/* Showcase of Fetched Question Blocks */}
+            {paperResult.blocks && paperResult.blocks.length > 0 && (
+              <div style={{ marginTop: 16, borderTop: '1px solid var(--border)', paddingTop: 14 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
+                  <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)' }}>
+                    📦 Fetched Encrypted Question Blocks ({paperResult.blocks.length})
+                  </span>
+                  <span className="badge badge-cyan" style={{ fontSize: 10 }}>
+                    MATCHED {paperResult.total_marks} MARKS
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 320, overflowY: 'auto', paddingRight: 4 }}>
+                  {paperResult.blocks.map((b, bIdx) => (
+                    <div key={bIdx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 14px', background: 'var(--bg-card)', borderRadius: 10, border: '1px solid var(--border)', flexWrap: 'wrap', gap: 8 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--cyan)', fontFamily: 'monospace' }}>
+                          {b.question_id}
+                        </span>
+                        <span className="badge badge-amber" style={{ fontSize: 10 }}>
+                          {b.marks} Marks
+                        </span>
+                        <span className="badge badge-emerald" style={{ fontSize: 10 }}>
+                          {b.difficulty || 'Medium'}
+                        </span>
+                        <span className="badge badge-violet" style={{ fontSize: 10 }}>
+                          {b.co_mapping || 'CO1'}
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <span style={{ fontSize: 10, color: 'var(--text-muted)', fontFamily: 'monospace' }}>
+                          AES-256 [blob: {b.ciphertext_blob?.slice(0, 10)}...]
+                        </span>
+                        <span className="badge badge-online" style={{ fontSize: 9 }}>
+                          ✓ READY
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
