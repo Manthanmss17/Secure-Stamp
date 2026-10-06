@@ -957,7 +957,9 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
   ]);
   const [newCoText, setNewCoText] = useState('');
 
-  // 'Last Glimpse' Pre-submission Review Modal State
+  // Streamlined 3-Step Wizard & View Mode State
+  const [wizardStep, setWizardStep] = useState(1); // 1: Input | 2: Review & Verify | 3: Vaulted & Done
+  const [reviewViewMode, setReviewViewMode] = useState('cards'); // 'cards' | 'table'
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewData, setPreviewData] = useState(null);
@@ -1156,7 +1158,8 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
       });
       const uniqueCorrections = Array.from(uniqueMap.values());
       setSpellingCorrections(uniqueCorrections);
-      setPreviewModalOpen(true);
+      setWizardStep(2);
+      setPreviewModalOpen(false);
 
       const fixesCount = uniqueCorrections.length;
       if (fixesCount > 0) {
@@ -1373,9 +1376,9 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
         });
       }
 
+      setWizardStep(3);
       toast.success(`Exam questions verified & locked in Zero-Knowledge Vault!`);
       await refreshVault();
-      if (onVaultSuccess) onVaultSuccess();
     } catch (e) {
       toast.error(`Vaulting failed: ${e.message}`);
       addLog('ERROR', e.message);
@@ -1391,347 +1394,38 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      {/* ── 'LAST GLIMPSE' PRE-SUBMISSION VERIFICATION MODAL ── */}
-      {previewModalOpen && (
-        <div className="modal-review-overlay" onClick={() => setPreviewModalOpen(false)}>
-          <div className="modal-review-content" onClick={e => e.stopPropagation()}>
-            <div className="modal-review-header">
-              <div>
-                <h2 style={{ fontSize: 18, fontWeight: 800, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <span>👁️</span> Last Glimpse — Question Verification & Approval
-                </h2>
-                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
-                  Review parsed questions, spellcheck fixes, difficulty, and Course Outcomes before encrypting into the vault.
-                </div>
-              </div>
-              <button
-                className="btn btn-ghost"
-                style={{ fontSize: 18, padding: '4px 10px' }}
-                onClick={() => setPreviewModalOpen(false)}
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="modal-review-body">
-              {/* Auto-Spellcheck Banner with Delete / Revert Controls */}
-              {spellingCorrections.length > 0 && (
-                <div className="spell-banner" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span style={{ fontSize: 20 }}>✨</span>
-                      <div>
-                        <div style={{ fontWeight: 800, color: 'var(--amber)', fontSize: 13.5 }}>
-                          Auto-Spellcheck Suggestions ({spellingCorrections.filter(c => !c.reverted).length} Active, {spellingCorrections.filter(c => c.reverted).length} Reverted):
-                        </div>
-                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                          If the AI made an incorrect change, click <strong>"✕ Keep Original"</strong> to delete that change and restore the teacher's original word.
-                        </div>
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
-                        style={{ fontSize: 11, padding: '4px 10px', color: 'var(--pink)' }}
-                        onClick={handleRevertAllCorrections}
-                        title="Discard all AI corrections and restore original teacher text"
-                      >
-                        ↩️ Revert All to Original
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
-                        style={{ fontSize: 11, padding: '4px 10px', color: 'var(--emerald)' }}
-                        onClick={handleAcceptAllCorrections}
-                        title="Accept all AI corrections"
-                      >
-                        ✓ Accept All AI Fixes
-                      </button>
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    {spellingCorrections.map((c, i) => (
-                      <div
-                        key={i}
-                        className="spell-chip"
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 6,
-                          padding: '5px 10px',
-                          borderRadius: 8,
-                          background: c.reverted ? 'rgba(100, 116, 139, 0.15)' : 'rgba(245, 158, 11, 0.12)',
-                          border: `1px solid ${c.reverted ? 'rgba(100, 116, 139, 0.3)' : 'rgba(245, 158, 11, 0.35)'}`,
-                          fontSize: 12
-                        }}
-                      >
-                        {c.reverted ? (
-                          <>
-                            <span style={{ color: 'var(--text-muted)' }}>Kept Original:</span>
-                            <strong style={{ color: 'var(--text-primary)' }}>{c.original}</strong>
-                            <button
-                              type="button"
-                              onClick={() => handleRevertCorrection(i)}
-                              title={`Apply AI fix: "${c.original}" → "${c.corrected}"`}
-                              style={{
-                                background: 'rgba(16, 185, 129, 0.2)',
-                                border: '1px solid rgba(16, 185, 129, 0.4)',
-                                color: 'var(--emerald)',
-                                borderRadius: 4,
-                                padding: '2px 6px',
-                                fontSize: 10,
-                                cursor: 'pointer',
-                                fontWeight: 700,
-                                marginLeft: 4
-                              }}
-                            >
-                              ↺ Use AI "{c.corrected}"
-                            </button>
-                          </>
-                        ) : (
-                          <>
-                            <span style={{ textDecoration: 'line-through', opacity: 0.65, color: 'var(--text-muted)' }}>{c.original}</span>
-                            <span>→</span>
-                            <strong style={{ color: 'var(--amber)' }}>{c.corrected}</strong>
-                            <button
-                              type="button"
-                              onClick={() => handleRevertCorrection(i)}
-                              title={`Revert this word and keep original "${c.original}"`}
-                              style={{
-                                background: 'rgba(239, 68, 68, 0.15)',
-                                border: '1px solid rgba(239, 68, 68, 0.35)',
-                                color: 'var(--pink)',
-                                borderRadius: 4,
-                                padding: '2px 6px',
-                                fontSize: 10,
-                                cursor: 'pointer',
-                                fontWeight: 700,
-                                marginLeft: 4
-                              }}
-                            >
-                              ✕ Keep "{c.original}"
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Summary Metrics Bar */}
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(255,255,255,0.03)', padding: '12px 18px', borderRadius: 12, border: '1px solid rgba(255,255,255,0.06)', flexWrap: 'wrap', gap: 12 }}>
-                <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
-                  <div>
-                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Subject: </span>
-                    <strong style={{ color: 'var(--cyan)' }}>{typedSubject}</strong>
-                  </div>
-                  <div>
-                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Total Questions: </span>
-                    <strong style={{ color: 'var(--emerald)' }}>{reviewedQuestions.length}</strong>
-                  </div>
-                  <div>
-                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Total Marks: </span>
-                    <strong style={{ color: 'var(--amber)' }}>{totalPreviewMarks}M</strong>
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <span className="tag tag-easy">🟢 {easyCount} Easy</span>
-                  <span className="tag tag-medium">🟡 {medCount} Medium</span>
-                  <span className="tag tag-hard">🔴 {hardCount} Hard</span>
-                </div>
-              </div>
-
-              {/* Editable Question Cards */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                {reviewedQuestions.map((q, idx) => {
-                  const lineCount = (q.content || '').split('\n').map(l => l.trim()).filter(l => l.length > 5).length;
-                  return (
-                    <div key={idx} className="glimpse-card">
-                      <div className="glimpse-header">
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                          <span style={{ fontWeight: 800, color: 'var(--cyan)', fontSize: 14 }}>
-                            Question {idx + 1} [{q.question_id || `Q-${idx+1}`}]
-                          </span>
-                          <span className="tag tag-lang">{q.source_lang || 'English'}</span>
-                          {lineCount >= 2 && (
-                            <button
-                              type="button"
-                              className="btn btn-ghost"
-                              style={{
-                                padding: '3px 8px',
-                                fontSize: 11,
-                                fontWeight: 700,
-                                color: 'var(--cyan)',
-                                border: '1px solid rgba(0,242,254,0.4)',
-                                background: 'rgba(0,242,254,0.08)',
-                                borderRadius: 6
-                              }}
-                              onClick={() => handleSplitQuestion(idx)}
-                              title="Split each line into a separate question card"
-                            >
-                              ✂️ Split ({lineCount} Questions)
-                            </button>
-                          )}
-                        </div>
-
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                          {/* Marks selector */}
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Marks:</span>
-                            <input
-                              type="number"
-                              className="inp"
-                              style={{ width: 60, padding: '4px 8px', fontSize: 12, textAlign: 'center', fontWeight: 700, color: 'var(--amber)' }}
-                              value={q.marks}
-                              onChange={e => updateQuestion(idx, 'marks', Math.max(1, parseInt(e.target.value) || 1))}
-                              min={1}
-                            />
-                          </div>
-
-                          {/* Difficulty Selector */}
-                          <select
-                            className="inp"
-                            style={{ padding: '4px 8px', fontSize: 11, width: 'auto' }}
-                            value={q.difficulty || 'Medium'}
-                            onChange={e => updateQuestion(idx, 'difficulty', e.target.value)}
-                          >
-                            <option value="Easy">🟢 Easy</option>
-                            <option value="Medium">🟡 Medium</option>
-                            <option value="Hard">🔴 Hard</option>
-                          </select>
-
-                          {/* Bloom Level Selector */}
-                          <select
-                            className="inp"
-                            style={{ padding: '4px 8px', fontSize: 11, width: 'auto' }}
-                            value={q.bloom_level || 'L2-Understand'}
-                            onChange={e => updateQuestion(idx, 'bloom_level', e.target.value)}
-                          >
-                            <option value="L1-Remember">L1-Remember</option>
-                            <option value="L2-Understand">L2-Understand</option>
-                            <option value="L3-Apply">L3-Apply</option>
-                            <option value="L4-Analyze">L4-Analyze</option>
-                            <option value="L5-Evaluate">L5-Evaluate</option>
-                            <option value="L6-Create">L6-Create</option>
-                          </select>
-
-                          {/* Course Outcome Selector */}
-                          <select
-                            className="inp"
-                            style={{ padding: '4px 8px', fontSize: 11, width: 'auto', borderColor: 'var(--emerald)', color: 'var(--emerald)' }}
-                            value={q.co_mapping || 'CO1'}
-                            onChange={e => updateQuestion(idx, 'co_mapping', e.target.value)}
-                          >
-                            {coOption === 'custom' && customCos.length > 0 ? (
-                              customCos.map((c, ci) => {
-                                const tag = c.split(':')[0].trim();
-                                return <option key={ci} value={tag}>{tag}</option>;
-                              })
-                            ) : (
-                              ['CO1', 'CO2', 'CO3', 'CO4', 'CO5', 'CO6'].map(c => (
-                                <option key={c} value={c}>{c}</option>
-                              ))
-                            )}
-                          </select>
-
-                          {/* Delete Question */}
-                          <button
-                            className="btn btn-ghost"
-                            style={{ padding: '4px 8px', color: 'var(--pink)', fontSize: 14 }}
-                            onClick={() => deleteQuestion(idx)}
-                            title="Delete question"
-                          >
-                            🗑️
-                          </button>
-                        </div>
-                      </div>
-
-                      <textarea
-                        className="glimpse-textarea"
-                        rows={lineCount >= 3 ? Math.min(8, lineCount + 1) : 3}
-                        value={q.content}
-                        onChange={e => updateQuestion(idx, 'content', e.target.value)}
-                        placeholder="Question text..."
-                      />
-
-                      {lineCount >= 2 && (
-                        <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(0,242,254,0.06)', border: '1px dashed rgba(0,242,254,0.25)', borderRadius: 8, padding: '6px 12px', fontSize: 11.5, color: 'var(--cyan)' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <span>💡</span>
-                            <span><strong>{lineCount} question statements</strong> detected in this card.</span>
-                          </div>
-                          <button
-                            type="button"
-                            style={{
-                              background: 'rgba(0,242,254,0.15)',
-                              border: '1px solid rgba(0,242,254,0.4)',
-                              color: 'var(--cyan)',
-                              padding: '3px 10px',
-                              borderRadius: 6,
-                              fontSize: 11,
-                              fontWeight: 700,
-                              cursor: 'pointer'
-                            }}
-                            onClick={() => handleSplitQuestion(idx)}
-                          >
-                            ✂️ Separate into {lineCount} Individual Question Cards →
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-
-              <button
-                className="btn btn-ghost w-full"
-                style={{ border: '1px dashed rgba(255,255,255,0.2)', padding: '10px' }}
-                onClick={addNewQuestion}
-              >
-                + Add Another Question to Examination
-              </button>
-            </div>
-
-            <div className="modal-review-footer">
-              {/* Mandatory Verification Checkbox */}
-              <label className="verify-box">
-                <input
-                  type="checkbox"
-                  checked={verifiedChecked}
-                  onChange={e => setVerifiedChecked(e.target.checked)}
-                />
-                <span style={{ fontSize: 13, fontWeight: 600, color: verifiedChecked ? 'var(--emerald)' : 'var(--text-primary)' }}>
-                  I have reviewed, verified, and approved all questions, marks distribution, and CO mappings for zero-knowledge vault encryption.
-                </span>
-              </label>
-
-              <div style={{ display: 'flex', gap: 12 }}>
-                <button
-                  className="btn btn-ghost"
-                  onClick={() => setPreviewModalOpen(false)}
-                >
-                  ✕ Return & Edit
-                </button>
-                <button
-                  className={`btn btn-primary ${!verifiedChecked ? 'btn-disabled' : ''}`}
-                  disabled={!verifiedChecked}
-                  onClick={handleConfirmAndVault}
-                >
-                  🔒 Confirm & Submit to Examination Pattern →
-                </button>
-              </div>
-            </div>
-          </div>
+      {/* ── 3-STEP STREAMLINED WIZARD PROGRESS BAR ── */}
+      <div className="wizard-progress">
+        <div 
+          className={`wizard-step-node ${wizardStep === 1 ? 'active' : wizardStep > 1 ? 'completed' : ''}`}
+          onClick={() => { if (!running) setWizardStep(1); }}
+        >
+          <div className="wizard-num">{wizardStep > 1 ? '✓' : '1'}</div>
+          <div className="wizard-step-label">1. Add & Author Questions</div>
         </div>
-      )}
- 
-      {/* ── MAIN FULL-WIDTH CARD: TEACHER QUESTION AUTHORING & POOL ── */}
-      <div className="glass-card">
+
+        <div className={`wizard-connector ${wizardStep >= 2 ? 'active' : ''}`} />
+
+        <div 
+          className={`wizard-step-node ${wizardStep === 2 ? 'active' : wizardStep > 2 ? 'completed' : ''}`}
+          onClick={() => { if (reviewedQuestions.length > 0 && !running) setWizardStep(2); }}
+          title={reviewedQuestions.length === 0 ? 'Extract or add questions first' : 'Review & Verify Question Pool'}
+        >
+          <div className="wizard-num">{wizardStep > 2 ? '✓' : '2'}</div>
+          <div className="wizard-step-label">2. Review & Verify Pool {reviewedQuestions.length > 0 ? `(${reviewedQuestions.length})` : ''}</div>
+        </div>
+
+        <div className={`wizard-connector ${wizardStep >= 3 ? 'active' : ''}`} />
+
+        <div className={`wizard-step-node ${wizardStep === 3 ? 'active' : ''}`}>
+          <div className="wizard-num">3</div>
+          <div className="wizard-step-label">3. Vault Locked & Examination Blueprint</div>
+        </div>
+      </div>
+
+      {/* ── STEP 1: TEACHER QUESTION AUTHORING & POOL ── */}
+      {wizardStep === 1 && (
+        <div className="glass-card">
         <div className="section-header" style={{ marginBottom: 16 }}>
           <div>
             <h2 className="section-title" style={{ fontSize: 20, fontWeight: 800 }}>
@@ -2186,9 +1880,545 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
         >
           {previewLoading
             ? '↻  Extracting Questions & Checking Spelling...'
-            : '👁️  Preview & Verify Question Pool ("Last Glimpse")'}
+            : '⚡ Extract & Review Questions (Proceed to Step 2) →'}
         </button>
       </div>
+      )}
+
+      {/* ── STEP 2: IN-PAGE REVIEW & VERIFY QUESTION POOL (NO POPUP MODAL) ── */}
+      {wizardStep === 2 && (
+        <div className="glass-card" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          {/* Header with Dual View Mode Toggle */}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+            <div>
+              <h2 className="section-title" style={{ fontSize: 20, fontWeight: 800, display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span>👁️</span> Step 2: Review & Verify Question Pool
+              </h2>
+              <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>
+                Review extracted questions, edit marks/difficulty/COs, revert auto-spellchecks, or split composite questions.
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              {/* Dual View Mode Toggle: Cards vs Excel Grid */}
+              <div className="view-mode-toggle">
+                <button
+                  type="button"
+                  className={`view-mode-btn ${reviewViewMode === 'cards' ? 'active' : ''}`}
+                  onClick={() => setReviewViewMode('cards')}
+                  title="Visual question cards layout"
+                >
+                  <span>🗂️</span> Cards View
+                </button>
+                <button
+                  type="button"
+                  className={`view-mode-btn ${reviewViewMode === 'table' ? 'active' : ''}`}
+                  onClick={() => setReviewViewMode('table')}
+                  title="Compact Excel spreadsheet grid layout"
+                >
+                  <span>📊</span> Excel Grid View
+                </button>
+              </div>
+
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ fontSize: 12, padding: '6px 12px' }}
+                onClick={() => setWizardStep(1)}
+              >
+                ← Back to Step 1
+              </button>
+            </div>
+          </div>
+
+          {/* Auto-Spellcheck Banner with Delete / Revert Controls */}
+          {spellingCorrections.length > 0 && (
+            <div className="spell-banner" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span style={{ fontSize: 20 }}>✨</span>
+                  <div>
+                    <div style={{ fontWeight: 800, color: 'var(--amber)', fontSize: 13.5 }}>
+                      Auto-Spellcheck Suggestions ({spellingCorrections.filter(c => !c.reverted).length} Active, {spellingCorrections.filter(c => c.reverted).length} Reverted):
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                      If the AI made an incorrect change, click <strong>"✕ Keep Original"</strong> to delete that change and restore the teacher's original word.
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ fontSize: 11, padding: '4px 10px', color: 'var(--pink)' }}
+                    onClick={handleRevertAllCorrections}
+                    title="Discard all AI corrections and restore original teacher text"
+                  >
+                    ↩️ Revert All to Original
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ fontSize: 11, padding: '4px 10px', color: 'var(--emerald)' }}
+                    onClick={handleAcceptAllCorrections}
+                    title="Accept all AI corrections"
+                  >
+                    ✓ Accept All AI Fixes
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                {spellingCorrections.map((c, i) => (
+                  <div
+                    key={i}
+                    className="spell-chip"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      padding: '5px 10px',
+                      borderRadius: 8,
+                      background: c.reverted ? 'rgba(100, 116, 139, 0.15)' : 'rgba(245, 158, 11, 0.12)',
+                      border: `1px solid ${c.reverted ? 'rgba(100, 116, 139, 0.3)' : 'rgba(245, 158, 11, 0.35)'}`,
+                      fontSize: 12
+                    }}
+                  >
+                    {c.reverted ? (
+                      <>
+                        <span style={{ color: 'var(--text-muted)' }}>Kept Original:</span>
+                        <strong style={{ color: 'var(--text-primary)' }}>{c.original}</strong>
+                        <button
+                          type="button"
+                          onClick={() => handleRevertCorrection(i)}
+                          title={`Apply AI fix: "${c.original}" → "${c.corrected}"`}
+                          style={{
+                            background: 'rgba(16, 185, 129, 0.2)',
+                            border: '1px solid rgba(16, 185, 129, 0.4)',
+                            color: 'var(--emerald)',
+                            borderRadius: 4,
+                            padding: '2px 6px',
+                            fontSize: 10,
+                            cursor: 'pointer',
+                            fontWeight: 700,
+                            marginLeft: 4
+                          }}
+                        >
+                          ↺ Use AI "{c.corrected}"
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span style={{ textDecoration: 'line-through', opacity: 0.65, color: 'var(--text-muted)' }}>{c.original}</span>
+                        <span>→</span>
+                        <strong style={{ color: 'var(--amber)' }}>{c.corrected}</strong>
+                        <button
+                          type="button"
+                          onClick={() => handleRevertCorrection(i)}
+                          title={`Revert this word and keep original "${c.original}"`}
+                          style={{
+                            background: 'rgba(239, 68, 68, 0.15)',
+                            border: '1px solid rgba(239, 68, 68, 0.35)',
+                            color: 'var(--pink)',
+                            borderRadius: 4,
+                            padding: '2px 6px',
+                            fontSize: 10,
+                            cursor: 'pointer',
+                            fontWeight: 700,
+                            marginLeft: 4
+                          }}
+                        >
+                          ✕ Keep "{c.original}"
+                        </button>
+                      </>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Summary Metrics Bar */}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'var(--bg-panel)', padding: '12px 18px', borderRadius: 12, border: '1px solid var(--border)', flexWrap: 'wrap', gap: 12 }}>
+            <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
+              <div>
+                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Subject: </span>
+                <strong style={{ color: 'var(--cyan)' }}>{typedSubject}</strong>
+              </div>
+              <div>
+                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Total Questions: </span>
+                <strong style={{ color: 'var(--emerald)' }}>{reviewedQuestions.length}</strong>
+              </div>
+              <div>
+                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Total Marks: </span>
+                <strong style={{ color: 'var(--amber)' }}>{totalPreviewMarks}M</strong>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <span className="tag tag-easy">🟢 {easyCount} Easy</span>
+              <span className="tag tag-medium">🟡 {medCount} Medium</span>
+              <span className="tag tag-hard">🔴 {hardCount} Hard</span>
+            </div>
+          </div>
+
+          {/* VIEW MODE 1: CARDS VIEW */}
+          {reviewViewMode === 'cards' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {reviewedQuestions.map((q, idx) => {
+                const lineCount = (q.content || '').split('\n').map(l => l.trim()).filter(l => l.length > 5).length;
+                return (
+                  <div key={idx} className="glimpse-card">
+                    <div className="glimpse-header">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <span style={{ fontWeight: 800, color: 'var(--cyan)', fontSize: 14 }}>
+                          Question {idx + 1} [{q.question_id || `Q-${idx+1}`}]
+                        </span>
+                        <span className="tag tag-lang">{q.source_lang || 'English'}</span>
+                        {lineCount >= 2 && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            style={{
+                              padding: '3px 8px',
+                              fontSize: 11,
+                              fontWeight: 700,
+                              color: 'var(--cyan)',
+                              border: '1px solid rgba(0,242,254,0.4)',
+                              background: 'rgba(0,242,254,0.08)',
+                              borderRadius: 6
+                            }}
+                            onClick={() => handleSplitQuestion(idx)}
+                            title="Split each line into a separate question card"
+                          >
+                            ✂️ Split ({lineCount} Questions)
+                          </button>
+                        )}
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                        {/* Marks selector */}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Marks:</span>
+                          <input
+                            type="number"
+                            className="inp"
+                            style={{ width: 60, padding: '4px 8px', fontSize: 12, textAlign: 'center', fontWeight: 700, color: 'var(--amber)' }}
+                            value={q.marks}
+                            onChange={e => updateQuestion(idx, 'marks', Math.max(1, parseInt(e.target.value) || 1))}
+                            min={1}
+                          />
+                        </div>
+
+                        {/* Difficulty Selector */}
+                        <select
+                          className="inp"
+                          style={{ padding: '4px 8px', fontSize: 11, width: 'auto' }}
+                          value={q.difficulty || 'Medium'}
+                          onChange={e => updateQuestion(idx, 'difficulty', e.target.value)}
+                        >
+                          <option value="Easy">🟢 Easy</option>
+                          <option value="Medium">🟡 Medium</option>
+                          <option value="Hard">🔴 Hard</option>
+                        </select>
+
+                        {/* Bloom Level Selector */}
+                        <select
+                          className="inp"
+                          style={{ padding: '4px 8px', fontSize: 11, width: 'auto' }}
+                          value={q.bloom_level || 'L2-Understand'}
+                          onChange={e => updateQuestion(idx, 'bloom_level', e.target.value)}
+                        >
+                          <option value="L1-Remember">L1-Remember</option>
+                          <option value="L2-Understand">L2-Understand</option>
+                          <option value="L3-Apply">L3-Apply</option>
+                          <option value="L4-Analyze">L4-Analyze</option>
+                          <option value="L5-Evaluate">L5-Evaluate</option>
+                          <option value="L6-Create">L6-Create</option>
+                        </select>
+
+                        {/* Course Outcome Selector */}
+                        <select
+                          className="inp"
+                          style={{ padding: '4px 8px', fontSize: 11, width: 'auto', borderColor: 'var(--emerald)', color: 'var(--emerald)' }}
+                          value={q.co_mapping || 'CO1'}
+                          onChange={e => updateQuestion(idx, 'co_mapping', e.target.value)}
+                        >
+                          {coOption === 'custom' && customCos.length > 0 ? (
+                            customCos.map((c, ci) => {
+                              const tag = c.split(':')[0].trim();
+                              return <option key={ci} value={tag}>{tag}</option>;
+                            })
+                          ) : (
+                            ['CO1', 'CO2', 'CO3', 'CO4', 'CO5', 'CO6'].map(c => (
+                              <option key={c} value={c}>{c}</option>
+                            ))
+                          )}
+                        </select>
+
+                        {/* Delete Question */}
+                        <button
+                          className="btn btn-ghost"
+                          style={{ padding: '4px 8px', color: 'var(--pink)', fontSize: 14 }}
+                          onClick={() => deleteQuestion(idx)}
+                          title="Delete question"
+                        >
+                          🗑️
+                        </button>
+                      </div>
+                    </div>
+
+                    <textarea
+                      className="glimpse-textarea"
+                      rows={lineCount >= 3 ? Math.min(8, lineCount + 1) : 3}
+                      value={q.content}
+                      onChange={e => updateQuestion(idx, 'content', e.target.value)}
+                      placeholder="Question text..."
+                    />
+
+                    {lineCount >= 2 && (
+                      <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(0,242,254,0.06)', border: '1px dashed rgba(0,242,254,0.25)', borderRadius: 8, padding: '6px 12px', fontSize: 11.5, color: 'var(--cyan)' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span>💡</span>
+                          <span><strong>{lineCount} question statements</strong> detected in this card.</span>
+                        </div>
+                        <button
+                          type="button"
+                          style={{
+                            background: 'rgba(0,242,254,0.15)',
+                            border: '1px solid rgba(0,242,254,0.4)',
+                            color: 'var(--cyan)',
+                            padding: '3px 10px',
+                            borderRadius: 6,
+                            fontSize: 11,
+                            fontWeight: 700,
+                            cursor: 'pointer'
+                          }}
+                          onClick={() => handleSplitQuestion(idx)}
+                        >
+                          ✂️ Separate into {lineCount} Individual Question Cards →
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* VIEW MODE 2: EXCEL SPREADSHEET GRID VIEW */}
+          {reviewViewMode === 'table' && (
+            <div className="excel-table-wrap">
+              <table className="excel-grid-table">
+                <thead>
+                  <tr>
+                    <th style={{ width: 45, textAlign: 'center' }}>#</th>
+                    <th style={{ minWidth: 280 }}>Question Statement / Text</th>
+                    <th style={{ width: 80, textAlign: 'center' }}>Marks</th>
+                    <th style={{ width: 110 }}>Difficulty</th>
+                    <th style={{ width: 130 }}>Bloom Level</th>
+                    <th style={{ width: 100 }}>Outcome (CO)</th>
+                    <th style={{ width: 90, textAlign: 'center' }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {reviewedQuestions.map((q, idx) => {
+                    const lineCount = (q.content || '').split('\n').map(l => l.trim()).filter(l => l.length > 5).length;
+                    return (
+                      <tr key={idx}>
+                        <td style={{ textAlign: 'center', fontWeight: 700, color: 'var(--text-muted)' }}>
+                          {idx + 1}
+                        </td>
+                        <td>
+                          <textarea
+                            className="excel-cell-input"
+                            rows={lineCount >= 2 ? Math.min(5, lineCount) : 2}
+                            value={q.content}
+                            onChange={e => updateQuestion(idx, 'content', e.target.value)}
+                            placeholder="Enter question statement..."
+                            style={{ resize: 'vertical' }}
+                          />
+                          {lineCount >= 2 && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost"
+                              style={{ padding: '2px 6px', fontSize: 10, color: 'var(--cyan)', marginTop: 2 }}
+                              onClick={() => handleSplitQuestion(idx)}
+                            >
+                              ✂️ Split ({lineCount})
+                            </button>
+                          )}
+                        </td>
+                        <td style={{ textAlign: 'center' }}>
+                          <input
+                            type="number"
+                            className="excel-cell-input excel-marks-input"
+                            value={q.marks}
+                            onChange={e => updateQuestion(idx, 'marks', Math.max(1, parseInt(e.target.value) || 1))}
+                            min={1}
+                          />
+                        </td>
+                        <td>
+                          <select
+                            className="excel-cell-input"
+                            value={q.difficulty || 'Medium'}
+                            onChange={e => updateQuestion(idx, 'difficulty', e.target.value)}
+                          >
+                            <option value="Easy">🟢 Easy</option>
+                            <option value="Medium">🟡 Medium</option>
+                            <option value="Hard">🔴 Hard</option>
+                          </select>
+                        </td>
+                        <td>
+                          <select
+                            className="excel-cell-input"
+                            value={q.bloom_level || 'L2-Understand'}
+                            onChange={e => updateQuestion(idx, 'bloom_level', e.target.value)}
+                          >
+                            <option value="L1-Remember">L1-Remember</option>
+                            <option value="L2-Understand">L2-Understand</option>
+                            <option value="L3-Apply">L3-Apply</option>
+                            <option value="L4-Analyze">L4-Analyze</option>
+                            <option value="L5-Evaluate">L5-Evaluate</option>
+                            <option value="L6-Create">L6-Create</option>
+                          </select>
+                        </td>
+                        <td>
+                          <select
+                            className="excel-cell-input"
+                            style={{ color: 'var(--emerald)', fontWeight: 700 }}
+                            value={q.co_mapping || 'CO1'}
+                            onChange={e => updateQuestion(idx, 'co_mapping', e.target.value)}
+                          >
+                            {coOption === 'custom' && customCos.length > 0 ? (
+                              customCos.map((c, ci) => {
+                                const tag = c.split(':')[0].trim();
+                                return <option key={ci} value={tag}>{tag}</option>;
+                              })
+                            ) : (
+                              ['CO1', 'CO2', 'CO3', 'CO4', 'CO5', 'CO6'].map(c => (
+                                <option key={c} value={c}>{c}</option>
+                              ))
+                            )}
+                          </select>
+                        </td>
+                        <td style={{ textAlign: 'center' }}>
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            style={{ padding: '4px 8px', color: 'var(--pink)', fontSize: 13 }}
+                            onClick={() => deleteQuestion(idx)}
+                            title="Delete this row"
+                          >
+                            🗑️
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* Add Another Question Button */}
+          <button
+            type="button"
+            className="btn btn-ghost w-full"
+            style={{ border: '1px dashed var(--border)', padding: '10px' }}
+            onClick={addNewQuestion}
+          >
+            + Add Another Question to Pool
+          </button>
+
+          {/* Verification Bar and Confirm Action */}
+          <div style={{ background: 'var(--bg-panel)', border: '1px solid var(--border)', borderRadius: 14, padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <label className="verify-box">
+              <input
+                type="checkbox"
+                checked={verifiedChecked}
+                onChange={e => setVerifiedChecked(e.target.checked)}
+              />
+              <span style={{ fontSize: 13, fontWeight: 600, color: verifiedChecked ? 'var(--emerald)' : 'var(--text-primary)' }}>
+                I have reviewed, verified, and approved all questions, marks distribution, and CO mappings for zero-knowledge vault encryption.
+              </span>
+            </label>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => setWizardStep(1)}
+              >
+                ← Return to Step 1 & Edit
+              </button>
+              <button
+                type="button"
+                className={`btn btn-primary ${!verifiedChecked || running ? 'btn-disabled' : ''}`}
+                disabled={!verifiedChecked || running}
+                onClick={handleConfirmAndVault}
+                style={{ padding: '12px 24px', fontSize: 14, fontWeight: 800 }}
+              >
+                {running ? '🔒 Encrypting into Blind Vault...' : '🔒 Confirm & Vault Questions (Zero-Knowledge) →'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── STEP 3: VAULT LOCKED CONFIRMATION & BLUEPRINT SHORTCUT ── */}
+      {wizardStep === 3 && (
+        <div className="glass-card" style={{ textAlign: 'center', padding: '36px 24px' }}>
+          <div style={{ fontSize: 52, marginBottom: 12 }}>🔒</div>
+          <h2 style={{ fontSize: 22, fontWeight: 800, color: 'var(--emerald)', marginBottom: 8 }}>
+            Questions Successfully Encrypted & Locked in Blind Vault!
+          </h2>
+          <p style={{ fontSize: 14, color: 'var(--text-secondary)', maxWidth: 540, margin: '0 auto 24px auto', lineHeight: 1.6 }}>
+            {uploadedMeta?.count || reviewedQuestions.length} questions for <strong>{uploadedMeta?.subject || typedSubject}</strong> have been encrypted using AES-256-GCM and wrapped with RSA-2048 keys. Plaintext has been completely wiped from system memory.
+          </p>
+
+          <div style={{ display: 'inline-flex', gap: 16, background: 'var(--bg-panel)', padding: '12px 24px', borderRadius: 12, border: '1px solid var(--border)', marginBottom: 28, flexWrap: 'wrap', justifyContent: 'center' }}>
+            <div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Subject</div>
+              <div style={{ fontWeight: 800, color: 'var(--cyan)', fontSize: 14 }}>{uploadedMeta?.subject || typedSubject}</div>
+            </div>
+            <div style={{ width: 1, background: 'var(--border)' }} />
+            <div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Verified Questions</div>
+              <div style={{ fontWeight: 800, color: 'var(--emerald)', fontSize: 14 }}>{uploadedMeta?.count || reviewedQuestions.length}</div>
+            </div>
+            <div style={{ width: 1, background: 'var(--border)' }} />
+            <div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>Total Pool Marks</div>
+              <div style={{ fontWeight: 800, color: 'var(--amber)', fontSize: 14 }}>{uploadedMeta?.marks || totalPreviewMarks}M</div>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ padding: '14px 28px', fontSize: 14, fontWeight: 800 }}
+              onClick={() => onGoToBlueprint ? onGoToBlueprint() : onVaultSuccess && onVaultSuccess(uploadedMeta?.subject || typedSubject)}
+            >
+              📐 Configure Examination Blueprint & Pattern →
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ padding: '14px 20px', fontSize: 13 }}
+              onClick={() => {
+                setWizardStep(1);
+                setReviewedQuestions([]);
+                setVerifiedChecked(false);
+              }}
+            >
+              ➕ Add Another Question Pool
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* ── MINIMIZED ZERO-KNOWLEDGE SECURITY PIPELINE DRAWER ── */}
       <div className="mini-security-strip">
