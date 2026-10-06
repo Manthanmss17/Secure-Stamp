@@ -1266,6 +1266,39 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
     ]);
   };
 
+  // Split composite question block (e.g. multiple questions on separate lines) into individual cards
+  const handleSplitQuestion = (idx) => {
+    const targetQ = reviewedQuestions[idx];
+    if (!targetQ) return;
+    const rawLines = (targetQ.content || '')
+      .split('\n')
+      .map(l => l.trim())
+      .filter(l => l.length > 5);
+
+    if (rawLines.length <= 1) {
+      toast('This question only has one line. Add lines or separate statements to split.', { icon: 'ℹ️' });
+      return;
+    }
+
+    const marksPer = Math.max(2, Math.round((Number(targetQ.marks) || 10) / rawLines.length));
+    const newQuestions = rawLines.map((line, lIdx) => {
+      const cleanContent = line.replace(/^(?:(?:\(?\d+[\.\)]|\(?[a-zA-Z]\)|\(?[ivxIVX]{1,4}\)|[•\-\*])\s*)/, '').trim();
+      return {
+        ...targetQ,
+        question_id: `${targetQ.question_id || 'Q'}-${lIdx + 1}`,
+        content: cleanContent || line,
+        marks: marksPer,
+      };
+    });
+
+    setReviewedQuestions(prev => [
+      ...prev.slice(0, idx),
+      ...newQuestions,
+      ...prev.slice(idx + 1)
+    ]);
+    toast.success(`Split Question into ${newQuestions.length} separate question cards!`, { icon: '✂️' });
+  };
+
   // Confirm and Encrypt into Zero-Knowledge Vault
   const handleConfirmAndVault = async () => {
     if (!verifiedChecked) {
@@ -1515,97 +1548,144 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
 
               {/* Editable Question Cards */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                {reviewedQuestions.map((q, idx) => (
-                  <div key={idx} className="glimpse-card">
-                    <div className="glimpse-header">
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        <span style={{ fontWeight: 800, color: 'var(--cyan)', fontSize: 14 }}>
-                          Question {idx + 1} [{q.question_id || `Q-${idx+1}`}]
-                        </span>
-                        <span className="tag tag-lang">{q.source_lang || 'English'}</span>
-                      </div>
-
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                        {/* Marks selector */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Marks:</span>
-                          <input
-                            type="number"
-                            className="inp"
-                            style={{ width: 60, padding: '4px 8px', fontSize: 12, textAlign: 'center', fontWeight: 700, color: 'var(--amber)' }}
-                            value={q.marks}
-                            onChange={e => updateQuestion(idx, 'marks', Math.max(1, parseInt(e.target.value) || 1))}
-                            min={1}
-                          />
+                {reviewedQuestions.map((q, idx) => {
+                  const lineCount = (q.content || '').split('\n').map(l => l.trim()).filter(l => l.length > 5).length;
+                  return (
+                    <div key={idx} className="glimpse-card">
+                      <div className="glimpse-header">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span style={{ fontWeight: 800, color: 'var(--cyan)', fontSize: 14 }}>
+                            Question {idx + 1} [{q.question_id || `Q-${idx+1}`}]
+                          </span>
+                          <span className="tag tag-lang">{q.source_lang || 'English'}</span>
+                          {lineCount >= 2 && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost"
+                              style={{
+                                padding: '3px 8px',
+                                fontSize: 11,
+                                fontWeight: 700,
+                                color: 'var(--cyan)',
+                                border: '1px solid rgba(0,242,254,0.4)',
+                                background: 'rgba(0,242,254,0.08)',
+                                borderRadius: 6
+                              }}
+                              onClick={() => handleSplitQuestion(idx)}
+                              title="Split each line into a separate question card"
+                            >
+                              ✂️ Split ({lineCount} Questions)
+                            </button>
+                          )}
                         </div>
 
-                        {/* Difficulty Selector */}
-                        <select
-                          className="inp"
-                          style={{ padding: '4px 8px', fontSize: 11, width: 'auto' }}
-                          value={q.difficulty || 'Medium'}
-                          onChange={e => updateQuestion(idx, 'difficulty', e.target.value)}
-                        >
-                          <option value="Easy">🟢 Easy</option>
-                          <option value="Medium">🟡 Medium</option>
-                          <option value="Hard">🔴 Hard</option>
-                        </select>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                          {/* Marks selector */}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Marks:</span>
+                            <input
+                              type="number"
+                              className="inp"
+                              style={{ width: 60, padding: '4px 8px', fontSize: 12, textAlign: 'center', fontWeight: 700, color: 'var(--amber)' }}
+                              value={q.marks}
+                              onChange={e => updateQuestion(idx, 'marks', Math.max(1, parseInt(e.target.value) || 1))}
+                              min={1}
+                            />
+                          </div>
 
-                        {/* Bloom Level Selector */}
-                        <select
-                          className="inp"
-                          style={{ padding: '4px 8px', fontSize: 11, width: 'auto' }}
-                          value={q.bloom_level || 'L2-Understand'}
-                          onChange={e => updateQuestion(idx, 'bloom_level', e.target.value)}
-                        >
-                          <option value="L1-Remember">L1-Remember</option>
-                          <option value="L2-Understand">L2-Understand</option>
-                          <option value="L3-Apply">L3-Apply</option>
-                          <option value="L4-Analyze">L4-Analyze</option>
-                          <option value="L5-Evaluate">L5-Evaluate</option>
-                          <option value="L6-Create">L6-Create</option>
-                        </select>
+                          {/* Difficulty Selector */}
+                          <select
+                            className="inp"
+                            style={{ padding: '4px 8px', fontSize: 11, width: 'auto' }}
+                            value={q.difficulty || 'Medium'}
+                            onChange={e => updateQuestion(idx, 'difficulty', e.target.value)}
+                          >
+                            <option value="Easy">🟢 Easy</option>
+                            <option value="Medium">🟡 Medium</option>
+                            <option value="Hard">🔴 Hard</option>
+                          </select>
 
-                        {/* Course Outcome Selector */}
-                        <select
-                          className="inp"
-                          style={{ padding: '4px 8px', fontSize: 11, width: 'auto', borderColor: 'var(--emerald)', color: 'var(--emerald)' }}
-                          value={q.co_mapping || 'CO1'}
-                          onChange={e => updateQuestion(idx, 'co_mapping', e.target.value)}
-                        >
-                          {coOption === 'custom' && customCos.length > 0 ? (
-                            customCos.map((c, ci) => {
-                              const tag = c.split(':')[0].trim();
-                              return <option key={ci} value={tag}>{tag}</option>;
-                            })
-                          ) : (
-                            ['CO1', 'CO2', 'CO3', 'CO4', 'CO5', 'CO6'].map(c => (
-                              <option key={c} value={c}>{c}</option>
-                            ))
-                          )}
-                        </select>
+                          {/* Bloom Level Selector */}
+                          <select
+                            className="inp"
+                            style={{ padding: '4px 8px', fontSize: 11, width: 'auto' }}
+                            value={q.bloom_level || 'L2-Understand'}
+                            onChange={e => updateQuestion(idx, 'bloom_level', e.target.value)}
+                          >
+                            <option value="L1-Remember">L1-Remember</option>
+                            <option value="L2-Understand">L2-Understand</option>
+                            <option value="L3-Apply">L3-Apply</option>
+                            <option value="L4-Analyze">L4-Analyze</option>
+                            <option value="L5-Evaluate">L5-Evaluate</option>
+                            <option value="L6-Create">L6-Create</option>
+                          </select>
 
-                        {/* Delete Question */}
-                        <button
-                          className="btn btn-ghost"
-                          style={{ padding: '4px 8px', color: 'var(--pink)', fontSize: 14 }}
-                          onClick={() => deleteQuestion(idx)}
-                          title="Delete question"
-                        >
-                          🗑️
-                        </button>
+                          {/* Course Outcome Selector */}
+                          <select
+                            className="inp"
+                            style={{ padding: '4px 8px', fontSize: 11, width: 'auto', borderColor: 'var(--emerald)', color: 'var(--emerald)' }}
+                            value={q.co_mapping || 'CO1'}
+                            onChange={e => updateQuestion(idx, 'co_mapping', e.target.value)}
+                          >
+                            {coOption === 'custom' && customCos.length > 0 ? (
+                              customCos.map((c, ci) => {
+                                const tag = c.split(':')[0].trim();
+                                return <option key={ci} value={tag}>{tag}</option>;
+                              })
+                            ) : (
+                              ['CO1', 'CO2', 'CO3', 'CO4', 'CO5', 'CO6'].map(c => (
+                                <option key={c} value={c}>{c}</option>
+                              ))
+                            )}
+                          </select>
+
+                          {/* Delete Question */}
+                          <button
+                            className="btn btn-ghost"
+                            style={{ padding: '4px 8px', color: 'var(--pink)', fontSize: 14 }}
+                            onClick={() => deleteQuestion(idx)}
+                            title="Delete question"
+                          >
+                            🗑️
+                          </button>
+                        </div>
                       </div>
-                    </div>
 
-                    <textarea
-                      className="glimpse-textarea"
-                      rows={3}
-                      value={q.content}
-                      onChange={e => updateQuestion(idx, 'content', e.target.value)}
-                      placeholder="Question text..."
-                    />
-                  </div>
-                ))}
+                      <textarea
+                        className="glimpse-textarea"
+                        rows={lineCount >= 3 ? Math.min(8, lineCount + 1) : 3}
+                        value={q.content}
+                        onChange={e => updateQuestion(idx, 'content', e.target.value)}
+                        placeholder="Question text..."
+                      />
+
+                      {lineCount >= 2 && (
+                        <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(0,242,254,0.06)', border: '1px dashed rgba(0,242,254,0.25)', borderRadius: 8, padding: '6px 12px', fontSize: 11.5, color: 'var(--cyan)' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <span>💡</span>
+                            <span><strong>{lineCount} question statements</strong> detected in this card.</span>
+                          </div>
+                          <button
+                            type="button"
+                            style={{
+                              background: 'rgba(0,242,254,0.15)',
+                              border: '1px solid rgba(0,242,254,0.4)',
+                              color: 'var(--cyan)',
+                              padding: '3px 10px',
+                              borderRadius: 6,
+                              fontSize: 11,
+                              fontWeight: 700,
+                              cursor: 'pointer'
+                            }}
+                            onClick={() => handleSplitQuestion(idx)}
+                          >
+                            ✂️ Separate into {lineCount} Individual Question Cards →
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
 
               <button

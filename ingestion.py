@@ -877,7 +877,63 @@ def parse_and_classify_questions(
             indices.insert(0, 0)
         indices.append(len(joined))
 
-        ACTION_VERBS = {'explain', 'describe', 'define', 'what', 'state', 'differentiate', 'compare', 'discuss', 'calculate', 'design', 'write', 'illustrate', 'solve'}
+        ACTION_VERBS = {
+            'explain', 'describe', 'define', 'what', 'state', 'differentiate', 'compare',
+            'discuss', 'calculate', 'design', 'write', 'illustrate', 'solve', 'distinguish',
+            'show', 'list', 'elaborate', 'derive', 'prove', 'formulate', 'analyze', 'evaluate'
+        }
+
+        def split_composite_lines_if_multiple_questions(chunk: str, assigned_m: int) -> List[Dict[str, Any]]:
+            """
+            Detects if a single candidate question chunk contains multiple separate questions stacked together.
+            e.g.
+            Describe the role of utility and expected utility in decision theory with example
+            Differentiate between Fuzzyness and Probability
+            Explain the component of ANN architecture
+            Explain the role of representing knowledge in taxonomies and ontologies and how
+            Splits them into individual clean question blocks.
+            """
+            lines = [l.strip() for l in chunk.split('\n') if l.strip()]
+            if len(lines) >= 2:
+                action_count = 0
+                cleaned_lines = []
+                for l in lines:
+                    clean_l = re.sub(r'^(?:(?:\(?\d+[\.\)]|\(?[a-zA-Z]\)|\(?[ivxIVX]{1,4}\)|[•\-\*])\s*)', '', l).strip()
+                    first_word_match = re.match(r'^[a-zA-Z]+', clean_l)
+                    first_word = first_word_match.group(0).lower() if first_word_match else ''
+                    is_action = (first_word in ACTION_VERBS) or bool(
+                        re.match(r'^(?:what|why|how|when|where|which|state|define|explain|describe|differentiate|compare|discuss|calculate|design|write|illustrate|solve|distinguish|list|show|derive)\b', clean_l, re.I)
+                    )
+                    if is_action and len(clean_l) >= 15:
+                        action_count += 1
+                    cleaned_lines.append((clean_l, is_action))
+
+                if action_count >= 2:
+                    blocks = []
+                    curr_q = ""
+                    for clean_l, is_action in cleaned_lines:
+                        if is_action and curr_q:
+                            if is_valid_question_block(curr_q):
+                                m_match = re.search(r'[\(\[]\s*(\d+)\s*(?:marks?|m|pts?|अंक)?\s*[\)\]]', curr_q, re.I)
+                                m_val = int(m_match.group(1)) if m_match else max(5, assigned_m // action_count)
+                                clean_q = re.sub(r'[\(\[]\s*\d+\s*(?:marks?|m|pts?|अंक)?\s*[\)\]]', '', curr_q).strip()
+                                blocks.append({'content': clean_q, 'marks': m_val})
+                            curr_q = clean_l
+                        elif is_action and not curr_q:
+                            curr_q = clean_l
+                        else:
+                            curr_q = (curr_q + " " + clean_l).strip()
+
+                    if curr_q and is_valid_question_block(curr_q):
+                        m_match = re.search(r'[\(\[]\s*(\d+)\s*(?:marks?|m|pts?|अंक)?\s*[\)\]]', curr_q, re.I)
+                        m_val = int(m_match.group(1)) if m_match else max(5, assigned_m // action_count)
+                        clean_q = re.sub(r'[\(\[]\s*\d+\s*(?:marks?|m|pts?|अंक)?\s*[\)\]]', '', curr_q).strip()
+                        blocks.append({'content': clean_q, 'marks': m_val})
+
+                    if len(blocks) >= 2:
+                        return blocks
+
+            return [{'content': chunk, 'marks': assigned_m}]
 
         raw_blocks = []
         for i in range(len(indices) - 1):
@@ -933,14 +989,17 @@ def parse_and_classify_questions(
                     sub_m = max(2, assigned_m // len(candidate_subs))
                     for s_txt in candidate_subs:
                         s_cleaned = re.sub(r'^\d+\s+(?=[A-Za-z])', '', s_txt)
-                        if is_valid_question_block(s_cleaned):
-                            raw_blocks.append({'content': s_cleaned, 'marks': sub_m})
+                        for sp_b in split_composite_lines_if_multiple_questions(s_cleaned, sub_m):
+                            if is_valid_question_block(sp_b['content']):
+                                raw_blocks.append(sp_b)
                 else:
-                    if is_valid_question_block(c):
-                        raw_blocks.append({'content': c, 'marks': assigned_m})
+                    for sp_b in split_composite_lines_if_multiple_questions(c, assigned_m):
+                        if is_valid_question_block(sp_b['content']):
+                            raw_blocks.append(sp_b)
             else:
-                if is_valid_question_block(c):
-                    raw_blocks.append({'content': c, 'marks': assigned_m})
+                for sp_b in split_composite_lines_if_multiple_questions(c, assigned_m):
+                    if is_valid_question_block(sp_b['content']):
+                        raw_blocks.append(sp_b)
 
         # Fallback if no questions parsed
         if not raw_blocks:
