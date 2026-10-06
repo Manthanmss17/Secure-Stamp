@@ -52,6 +52,9 @@
   --shadow-glow: 0 0 25px rgba(234, 88, 12, 0.12);
   --transition:  all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
 
+  --pill-active-bg:    #1C1917;
+  --pill-active-color: #FFFFFF;
+
   --radius-sm: 10px;
   --radius-md: 16px;
   --radius-lg: 24px;
@@ -78,6 +81,9 @@
   --text-primary:   #F8FAFC;
   --text-secondary: #CBD5E1;
   --text-muted:     #94A3B8;
+
+  --pill-active-bg:    #FFFFFF;
+  --pill-active-color: #0C1028;
 
   --border:      rgba(148, 163, 184, 0.2);
   --border-glow: rgba(99, 102, 241, 0.4);
@@ -106,6 +112,9 @@
   --text-secondary: #A7F3D0;
   --text-muted:     #6EE7B7;
 
+  --pill-active-bg:    #FFFFFF;
+  --pill-active-color: #042F2E;
+
   --border:      rgba(45, 212, 191, 0.25);
   --border-glow: rgba(16, 185, 129, 0.4);
   --shadow-card: 0 16px 40px rgba(3, 18, 16, 0.6);
@@ -132,6 +141,9 @@
   --text-primary:   #F3F4F6;
   --text-secondary: #9CA3AF;
   --text-muted:     #6B7280;
+
+  --pill-active-bg:    #FFFFFF;
+  --pill-active-color: #090D1A;
 
   --border:      rgba(255, 255, 255, 0.1);
   --border-glow: rgba(0, 242, 254, 0.2);

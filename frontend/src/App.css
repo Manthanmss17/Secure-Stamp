@@ -324,9 +324,10 @@
 }
 
 .tab-btn.active {
-  background: var(--text-primary); /* Bold Dark Stone active pill from Image 4! */
-  color: #FFFFFF;
-  box-shadow: 0 4px 14px rgba(28, 25, 23, 0.18);
+  background: var(--pill-active-bg, #1C1917);
+  color: var(--pill-active-color, #FFFFFF) !important;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  font-weight: 800;
 }
 
 /* ── BENTO GLASS CARDS & LAYOUT GRIDS ────────────────────────── */
@@ -707,10 +708,11 @@
 }
 
 .filter-btn.active {
-  background: var(--text-primary); /* Bold Dark Stone active pill from Image 4! */
-  border-color: var(--text-primary);
-  color: #FFFFFF;
-  box-shadow: 0 4px 12px rgba(28, 25, 23, 0.15);
+  background: var(--pill-active-bg, #1C1917);
+  border-color: var(--pill-active-bg, #1C1917);
+  color: var(--pill-active-color, #FFFFFF) !important;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+  font-weight: 800;
 }
 
 /* ── ENTROPY TAB & PAPER RESULT ──────────────────────────────── */
@@ -1838,9 +1840,10 @@
 }
 
 .view-mode-btn.active {
-  background: var(--bg-card);
-  color: var(--cyan);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+  background: var(--pill-active-bg, #1C1917);
+  color: var(--pill-active-color, #FFFFFF) !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  font-weight: 800;
 }
 
 
