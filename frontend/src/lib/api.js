@@ -60,8 +60,10 @@ export const api = {
     }
     return res.json();
   },
-  confirmVault: (questions, subject = 'Computer Science', pin = '1234', verified = true) =>
-    req('POST', '/api/v1/confirm-vault', { questions, subject, pin, verified }),
+  confirmVault: (questions, subject = 'Computer Science', pin = '1234', verified = true, author_id = 'TR-101', author_name = 'Faculty', department = '') =>
+    req('POST', '/api/v1/confirm-vault', { questions, subject, pin, verified, author_id, author_name, department }),
+  getMySubmissions: (teacher_id) =>
+    req('GET', `/api/v1/teacher/my-submissions?teacher_id=${encodeURIComponent(teacher_id)}`),
   saveBlueprint: (subject, blueprint) =>
     req('POST', '/api/v1/save-blueprint', { subject, blueprint }),
   getBlueprint: (subject = 'Computer Science') =>

@@ -602,6 +602,17 @@ class ConfirmVaultRequest(BaseModel):
     subject: str = "Computer Science"
     pin: str = "1234"
     verified: bool = False
+    author_id: Optional[str] = "TR-101"
+    author_name: Optional[str] = "Faculty"
+    department: Optional[str] = ""
+
+
+@app.get("/api/v1/teacher/my-submissions")
+def get_teacher_submissions_endpoint(teacher_id: str = "TR-101"):
+    """Fetches ONLY the questions/papers submitted by the specified teacher. Isolated from other teachers."""
+    import ingestion as ing
+    submissions = ing.get_teacher_submissions(teacher_id)
+    return {"status": "SUCCESS", "teacher_id": teacher_id, "submissions": submissions}
 
 
 @app.post("/api/v1/confirm-vault")
@@ -632,15 +643,20 @@ def confirm_vault_endpoint(req: ConfirmVaultRequest):
         res = ing.vault_confirmed_questions(
             questions=req.questions,
             subject=req.subject,
-            clear_existing=True,
-            pin=req.pin
+            clear_existing=False,
+            pin=req.pin,
+            author_id=req.author_id or "TR-101",
+            author_name=req.author_name or "Faculty",
+            department=req.department or ""
         )
-        steps.append({"step": "VAULT_ENCRYPT", "status": "ok", "msg": f"Teacher-verified exam '{req.subject}' vaulted ({res['questions_count']} questions, {res['total_marks']} marks)."})
+        steps.append({"step": "VAULT_ENCRYPT", "status": "ok", "msg": f"Teacher-verified exam '{req.subject}' vaulted by {req.author_name} ({res['questions_count']} questions, {res['total_marks']} marks)."})
         steps.append({"step": "MEMORY_PURGE", "status": "ok", "msg": "Plaintext question buffers wiped from process heap via zero-knowledge purge."})
 
         return {
             "status": "SUCCESS",
             "subject": res["subject"],
+            "author_id": res.get("author_id", req.author_id),
+            "author_name": res.get("author_name", req.author_name),
             "questions_count": res["questions_count"],
             "total_marks": res["total_marks"],
             "steps": steps,

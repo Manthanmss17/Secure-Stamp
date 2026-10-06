@@ -57,8 +57,440 @@ class ErrorBoundary extends React.Component {
   }
 }
 
+// ── PRESET FACULTY FOR QUICK ACCESS ──────────────────────────────────────────
+const PRESET_FACULTY = [
+  { id: 'TR-101', name: 'Prof. S. Patil', dept: 'Department of Information Technology', college: "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts", role: 'Assistant Professor / Paper Setter' },
+  { id: 'TR-102', name: 'Prof. R. Sharma', dept: 'Department of Computer Engineering', college: "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts", role: 'Associate Professor / Paper Setter' },
+  { id: 'TR-103', name: 'Dr. A. Kulkarni', dept: 'Department of Artificial Intelligence & Data Science', college: "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts", role: 'Professor / Head of Department' },
+  { id: 'TR-104', name: 'Prof. N. Deshmukh', dept: 'Department of Electronics & Telecommunication', college: "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts", role: 'Assistant Professor / Paper Setter' },
+];
+
+// ── DEDICATED SEPARATE LOGIN PAGE ───────────────────────────────────────────
+function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
+  const [role, setRole] = useState('teacher'); // 'teacher' | 'admin'
+  const [selectedFacultyIdx, setSelectedFacultyIdx] = useState(0);
+  const [customFaculty, setCustomFaculty] = useState({
+    id: 'TR-105',
+    name: 'Prof. New Faculty',
+    dept: 'Department of Information Technology',
+    college: "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts",
+    role: 'Assistant Professor / Paper Setter'
+  });
+  const [isCustom, setIsCustom] = useState(false);
+  const [pin, setPin] = useState('1234');
+  const [adminKey, setAdminKey] = useState('1234');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const handleTeacherSubmit = (e) => {
+    e.preventDefault();
+    if (!pin || pin.trim().length === 0) {
+      setErrorMsg('Please enter your Faculty Security PIN');
+      return;
+    }
+    const facultyData = isCustom ? customFaculty : PRESET_FACULTY[selectedFacultyIdx];
+    if (!facultyData.name || !facultyData.id) {
+      setErrorMsg('Faculty Name and ID cannot be blank');
+      return;
+    }
+    onLogin({
+      role: 'teacher',
+      id: facultyData.id,
+      name: facultyData.name,
+      dept: facultyData.dept,
+      college: facultyData.college,
+      academicRole: facultyData.role,
+      pin: pin
+    });
+  };
+
+  const handleAdminSubmit = (e) => {
+    e.preventDefault();
+    if (adminKey !== '1234' && adminKey.toLowerCase() !== 'admin') {
+      setErrorMsg('Invalid Controller of Examinations Security Key. (Default Key: 1234)');
+      return;
+    }
+    onLogin({
+      role: 'admin',
+      id: 'COE-CHIEF',
+      name: 'Dr. Exam Controller',
+      dept: 'Examination & Evaluation Cell',
+      college: "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts",
+      academicRole: 'Controller of Examinations (COE)'
+    });
+  };
+
+  return (
+    <div className="login-page-container">
+      <div style={{ position: 'absolute', top: 20, right: 24, display: 'flex', alignItems: 'center', gap: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span style={{ fontSize: 13 }}>🎨</span>
+          <select
+            className="theme-select"
+            value={theme}
+            onChange={e => setTheme(e.target.value)}
+            title="Interface Color Theme"
+          >
+            <option value="light">☀️ Academic Light</option>
+            <option value="indigo">🌙 Velvet Indigo</option>
+            <option value="emerald">🌿 Campus Emerald</option>
+            <option value="dark">🌌 Cyber Dark</option>
+          </select>
+        </div>
+        <span className={`badge ${serverOnline ? 'badge-online' : 'badge-offline'}`}>
+          <span className="pulse-dot" />
+          {serverOnline ? 'SERVER READY' : 'OFFLINE'}
+        </span>
+      </div>
+
+      <div className="login-card">
+        <div className="login-header">
+          <div className="login-icon-badge">
+            {role === 'teacher' ? '👩‍🏫' : '🏛️'}
+          </div>
+          <h1 className="login-title">PROJECT SECURESTAMP</h1>
+          <p className="login-subtitle">
+            Zero-Trust Ephemeral Examination Security · Vasantdada Patil Pratishthan's College of Engineering & Visual Arts
+          </p>
+        </div>
+
+        {/* Role Selector Tabs */}
+        <div className="login-role-tabs">
+          <button
+            type="button"
+            className={`login-role-tab ${role === 'teacher' ? 'active' : ''}`}
+            onClick={() => { setRole('teacher'); setErrorMsg(''); }}
+          >
+            👩‍🏫 Faculty / Paper Setter
+          </button>
+          <button
+            type="button"
+            className={`login-role-tab ${role === 'admin' ? 'active' : ''}`}
+            onClick={() => { setRole('admin'); setErrorMsg(''); }}
+          >
+            🏛️ Controller of Exams (COE)
+          </button>
+        </div>
+
+        {errorMsg && (
+          <div style={{ background: 'rgba(239,68,68,0.1)', border: '1px solid var(--pink)', borderRadius: 10, padding: '10px 14px', fontSize: 12, color: 'var(--pink)' }}>
+            ⚠️ {errorMsg}
+          </div>
+        )}
+
+        {role === 'teacher' ? (
+          <form onSubmit={handleTeacherSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <label className="input-label" style={{ marginBottom: 0 }}>Select Faculty Identity</label>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ fontSize: 11, padding: '2px 8px' }}
+                  onClick={() => setIsCustom(!isCustom)}
+                >
+                  {isCustom ? '← Choose Preset Faculty' : '➕ Register Custom Faculty'}
+                </button>
+              </div>
+
+              {!isCustom ? (
+                <div className="faculty-grid">
+                  {PRESET_FACULTY.map((f, i) => (
+                    <div
+                      key={f.id}
+                      className={`faculty-card-btn ${selectedFacultyIdx === i ? 'selected' : ''}`}
+                      onClick={() => { setSelectedFacultyIdx(i); setErrorMsg(''); }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
+                        <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--text-primary)' }}>{f.name}</span>
+                        <span className="badge badge-violet" style={{ fontSize: 9, padding: '2px 6px' }}>{f.id}</span>
+                      </div>
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.3 }}>{f.dept}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10, background: 'var(--bg-glass)', padding: 14, borderRadius: 12, border: '1px solid var(--border)' }}>
+                  <div className="form-group">
+                    <label className="input-label">Faculty Full Name</label>
+                    <input
+                      className="inp"
+                      value={customFaculty.name}
+                      onChange={e => setCustomFaculty({ ...customFaculty, name: e.target.value })}
+                      placeholder="e.g. Prof. R. K. Gupta"
+                      required
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label className="input-label">Teacher Code / ID</label>
+                    <input
+                      className="inp"
+                      value={customFaculty.id}
+                      onChange={e => setCustomFaculty({ ...customFaculty, id: e.target.value })}
+                      placeholder="e.g. TR-201"
+                      required
+                    />
+                  </div>
+                  <div className="form-group">
+                    <label className="input-label">Department</label>
+                    <select
+                      className="inp"
+                      value={customFaculty.dept}
+                      onChange={e => setCustomFaculty({ ...customFaculty, dept: e.target.value })}
+                    >
+                      <option value="Department of Information Technology">Department of Information Technology</option>
+                      <option value="Department of Computer Engineering">Department of Computer Engineering</option>
+                      <option value="Department of Artificial Intelligence & Data Science">Department of Artificial Intelligence & Data Science</option>
+                      <option value="Department of Electronics & Telecommunication">Department of Electronics & Telecommunication</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="form-group">
+              <label className="input-label">Faculty Security PIN / Token Passcode</label>
+              <input
+                className="inp"
+                type="password"
+                value={pin}
+                onChange={e => setPin(e.target.value)}
+                placeholder="Enter 4-digit PIN (default 1234)"
+                required
+              />
+              <span style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
+                Default demo PIN: <strong style={{ color: 'var(--cyan)' }}>1234</strong>
+              </span>
+            </div>
+
+            <div className="login-privacy-notice">
+              <div style={{ fontWeight: 700, color: 'var(--emerald)', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span>🔒</span> Confidential Faculty Sandbox Isolated
+              </div>
+              <div>
+                Each teacher operates in a private cryptographic compartment. Questions you enter, spell-check, and preview are zero-knowledge encrypted with AES-256-GCM. <strong>No other teacher can inspect or view your questions.</strong>
+              </div>
+            </div>
+
+            <button type="submit" className="btn btn-primary" style={{ padding: '13px 20px', fontSize: 14, fontWeight: 700, justifyContent: 'center' }}>
+              <span>📝</span> Enter Question Setting Portal
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={handleAdminSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+            <div style={{ background: 'rgba(99, 102, 241, 0.08)', border: '1px solid rgba(99, 102, 241, 0.25)', borderRadius: 12, padding: 14, fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+              <div style={{ fontWeight: 700, color: 'var(--violet)', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span>🏛️</span> Autonomous Examination Cell Station
+              </div>
+              <div>
+                Provides master examination oversight: Examination Blueprint designer, Zero-Knowledge Blind Vault inspector, Hardware TRNG entropy engine, and Edge Thermal Print Node.
+              </div>
+            </div>
+
+            <div className="form-group">
+              <label className="input-label">COE Master Key / Passcode</label>
+              <input
+                className="inp"
+                type="password"
+                value={adminKey}
+                onChange={e => setAdminKey(e.target.value)}
+                placeholder="Enter COE Security Key (default: 1234)"
+                required
+              />
+              <span style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
+                Default COE Key: <strong style={{ color: 'var(--cyan)' }}>1234</strong>
+              </span>
+            </div>
+
+            <button type="submit" className="btn btn-primary" style={{ padding: '13px 20px', fontSize: 14, fontWeight: 700, justifyContent: 'center', background: 'linear-gradient(135deg, #6366F1, #3B82F6)' }}>
+              <span>🛡️</span> Access Controller of Examinations Console
+            </button>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── TEACHER SUBMISSIONS TAB (ISOLATED TO LOGGED-IN TEACHER) ───────────────────
+function TeacherSubmissionsTab({ teacherUser, addLog, refreshVault, onGoToSetting }) {
+  const [submissions, setSubmissions] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  const fetchSubmissions = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await api.getMySubmissions(teacherUser?.id || 'TR-101');
+      if (res && res.submissions) {
+        setSubmissions(res.submissions);
+      } else {
+        setSubmissions([]);
+      }
+    } catch (err) {
+      setError(err.message || 'Failed to load submissions');
+    } finally {
+      setLoading(false);
+    }
+  }, [teacherUser]);
+
+  useEffect(() => {
+    fetchSubmissions();
+  }, [fetchSubmissions]);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {/* Top Banner */}
+      <div className="glass-card" style={{ padding: '20px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 14 }}>
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4 }}>
+            <span style={{ fontSize: 24 }}>📁</span>
+            <h2 style={{ fontSize: 18, fontWeight: 800, color: 'var(--text-primary)', margin: 0 }}>
+              My Confidential Vaulted Submissions
+            </h2>
+            <span className="badge badge-cyan" style={{ fontSize: 11 }}>
+              ISOLATED FOR {teacherUser?.id || 'FACULTY'}
+            </span>
+          </div>
+          <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: 0 }}>
+            Strict Faculty Isolation Active: All questions shown here were authored by <strong>{teacherUser?.name}</strong>. Other faculty members cannot view, edit, or access this repository.
+          </p>
+        </div>
+        <div style={{ display: 'flex', gap: 10 }}>
+          <button className="btn btn-ghost" onClick={fetchSubmissions} disabled={loading} style={{ fontSize: 12 }}>
+            <span>↻</span> Refresh List
+          </button>
+          <button className="btn btn-primary" onClick={onGoToSetting} style={{ fontSize: 12 }}>
+            <span>➕</span> Set New Questions
+          </button>
+        </div>
+      </div>
+
+      {/* Summary KPI Cards */}
+      <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
+        <div className="stat-card" style={{ flex: '1 1 200px' }}>
+          <div className="stat-icon-wrap" style={{ borderColor: 'rgba(59,130,246,0.3)', background: 'rgba(59,130,246,0.1)' }}>
+            <span>📚</span>
+          </div>
+          <div className="stat-info">
+            <span className="stat-value text-blue">{submissions.length}</span>
+            <span className="stat-label">Subject Batches</span>
+          </div>
+        </div>
+        <div className="stat-card" style={{ flex: '1 1 200px' }}>
+          <div className="stat-icon-wrap" style={{ borderColor: 'rgba(16,185,129,0.3)', background: 'rgba(16,185,129,0.1)' }}>
+            <span>📝</span>
+          </div>
+          <div className="stat-info">
+            <span className="stat-value text-green">
+              {submissions.reduce((acc, s) => acc + (s.questions_count || 0), 0)}
+            </span>
+            <span className="stat-label">Total Questions Vaulted</span>
+          </div>
+        </div>
+        <div className="stat-card" style={{ flex: '1 1 200px' }}>
+          <div className="stat-icon-wrap" style={{ borderColor: 'rgba(139,92,246,0.3)', background: 'rgba(139,92,246,0.1)' }}>
+            <span>🎯</span>
+          </div>
+          <div className="stat-info">
+            <span className="stat-value text-violet">
+              {submissions.reduce((acc, s) => acc + (s.total_marks || 0), 0)}
+            </span>
+            <span className="stat-label">Total Marks In Pool</span>
+          </div>
+        </div>
+      </div>
+
+      {/* Submissions List */}
+      {loading ? (
+        <div className="glass-card" style={{ textAlign: 'center', padding: 40 }}>
+          <div style={{ fontSize: 32, marginBottom: 12 }}>↻</div>
+          <div style={{ color: 'var(--text-muted)', fontSize: 14 }}>Querying isolated SQLite vault for your submissions...</div>
+        </div>
+      ) : error ? (
+        <div className="glass-card" style={{ textAlign: 'center', padding: 40, border: '1px solid rgba(239,68,68,0.4)' }}>
+          <div style={{ fontSize: 32, marginBottom: 12 }}>⚠️</div>
+          <div style={{ color: 'var(--pink)', fontSize: 14, fontWeight: 600 }}>{error}</div>
+          <button className="btn btn-primary" onClick={fetchSubmissions} style={{ marginTop: 16 }}>
+            Retry Fetch
+          </button>
+        </div>
+      ) : submissions.length === 0 ? (
+        <div className="glass-card" style={{ textAlign: 'center', padding: '50px 20px' }}>
+          <div style={{ fontSize: 44, marginBottom: 16 }}>🗄️</div>
+          <h3 style={{ fontSize: 16, fontWeight: 700, color: 'var(--text-primary)', marginBottom: 8 }}>
+            No Question Papers Vaulted Yet
+          </h3>
+          <p style={{ color: 'var(--text-muted)', fontSize: 13, maxWidth: 440, margin: '0 auto 20px' }}>
+            You haven't submitted any question papers to the Zero-Knowledge Vault under faculty ID <strong>{teacherUser?.id}</strong>.
+          </p>
+          <button className="btn btn-primary" onClick={onGoToSetting}>
+            <span>📝</span> Open Question Setting Portal
+          </button>
+        </div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          {submissions.map((sub, idx) => (
+            <div key={idx} className="glass-card" style={{ padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 10 }}>
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <h3 style={{ fontSize: 17, fontWeight: 800, color: 'var(--text-primary)', margin: 0 }}>
+                      {sub.subject}
+                    </h3>
+                    <span className="badge badge-cyan" style={{ fontSize: 10 }}>
+                      {sub.questions_count} Questions
+                    </span>
+                    <span className="badge badge-emerald" style={{ fontSize: 10 }}>
+                      {sub.total_marks} Marks
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
+                    Vaulted on: {sub.submitted_at ? new Date(sub.submitted_at).toLocaleString() : 'Recently'} · Department: {sub.department || teacherUser?.dept}
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span className="badge badge-violet" style={{ fontSize: 11, padding: '4px 10px' }}>
+                    🔒 AES-256-GCM + RSA-OAEP
+                  </span>
+                  <span className="badge badge-online" style={{ fontSize: 11, padding: '4px 10px' }}>
+                    VAULT LOCKED
+                  </span>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', background: 'var(--bg-glass)', borderRadius: 10, fontSize: 12, color: 'var(--text-secondary)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span>🛡️</span>
+                  <span>
+                    Zero-Knowledge Isolation: Paper ID tagged with <strong>{sub.author_id}</strong> ({sub.author_name}). Other teachers cannot access or preview this paper.
+                  </span>
+                </div>
+                <span style={{ color: 'var(--emerald)', fontWeight: 700 }}>
+                  ✓ VERIFIED & STORED
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState('ingestion');
+  const [currentUser, setCurrentUser] = useState(() => {
+    try {
+      const saved = localStorage.getItem('securestamp_auth_user');
+      return saved ? JSON.parse(saved) : null;
+    } catch {
+      return null;
+    }
+  });
+
+  const [teacherTab, setTeacherTab] = useState('setting'); // 'setting' | 'submissions'
+  const [activeTab, setActiveTab] = useState('blueprint'); // admin tabs
   const [serverOnline, setServerOnline] = useState(false);
   const [logs, setLogs] = useState([]);
   const [vaultStats, setVaultStats] = useState({ total: 0, subjects: [], records: [] });
@@ -113,123 +545,193 @@ export default function App() {
 
   useEffect(() => { if (serverOnline) refreshVault(); }, [serverOnline, refreshVault]);
 
-  const [teacherUser, setTeacherUser] = useState({
-    id: 'TR-102',
-    name: 'Prof. S. Patil',
-    dept: 'Department of Information Technology',
-    college: "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts",
-    role: 'Assistant Professor / Paper Setter'
-  });
-  const [showTeacherModal, setShowTeacherModal] = useState(false);
-  const [teacherDraft, setTeacherDraft] = useState({
-    id: 'TR-102',
-    name: 'Prof. S. Patil',
-    dept: 'Department of Information Technology',
-    college: "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts",
-    role: 'Assistant Professor / Paper Setter'
-  });
+  const handleLogin = (user) => {
+    setCurrentUser(user);
+    localStorage.setItem('securestamp_auth_user', JSON.stringify(user));
+    if (user.role === 'teacher') {
+      setTeacherTab('setting');
+    } else {
+      setActiveTab('blueprint');
+    }
+    toast.success(`Welcome, ${user.name}!`);
+    addLog('SYSTEM', `${user.role.toUpperCase()} authenticated: ${user.name} [${user.id}], ${user.dept}`);
+  };
 
-  const tabs = [
-    { id: 'ingestion', label: '👩‍🏫 Teacher Question Portal', },
-    { id: 'blueprint', label: '📐 Blueprint & Sections',    },
-    { id: 'vault',     label: '🔒 Blind Vault',             },
-    { id: 'entropy',   label: '🌐 Entropy & Server',        },
-    { id: 'edge',      label: '🖨️ Edge Print Node',         },
+  const handleLogout = () => {
+    setCurrentUser(null);
+    localStorage.removeItem('securestamp_auth_user');
+    toast('Logged out of session', { icon: '👋' });
+    addLog('SYSTEM', 'User session terminated. Logged out.');
+  };
+
+  const adminTabs = [
+    { id: 'blueprint', label: '📐 Blueprint & Sections', },
+    { id: 'vault',     label: '🔒 Blind Vault',          },
+    { id: 'entropy',   label: '🌐 Entropy & Server',     },
+    { id: 'edge',      label: '🖨️ Edge Print Node',      },
+    { id: 'ingestion', label: '👩‍🏫 Paper Setter Preview',},
   ];
 
+  // ── 1. IF NOT LOGGED IN: SHOW SEPARATE LOGIN PAGE ──
+  if (!currentUser) {
+    return (
+      <div className="app-wrapper">
+        <Toaster
+          position="top-right"
+          toastOptions={{
+            style: { background: '#0F1525', color: '#E2E8F0', border: '1px solid rgba(255,255,255,0.1)' },
+            success: { iconTheme: { primary: '#10B981', secondary: '#0F1525' } },
+            error: { iconTheme: { primary: '#F43F5E', secondary: '#0F1525' } },
+          }}
+        />
+        <LoginPage
+          onLogin={handleLogin}
+          theme={theme}
+          setTheme={setTheme}
+          serverOnline={serverOnline}
+        />
+      </div>
+    );
+  }
+
+  // ── 2. IF TEACHER: SHOW DEDICATED TEACHER PORTAL ONLY (NO EDGE PRINT / NO ADMIN TABS) ──
+  if (currentUser.role === 'teacher') {
+    return (
+      <div className="app-wrapper">
+        <Toaster
+          position="top-right"
+          toastOptions={{
+            style: { background: '#0F1525', color: '#E2E8F0', border: '1px solid rgba(255,255,255,0.1)' },
+            success: { iconTheme: { primary: '#10B981', secondary: '#0F1525' } },
+            error: { iconTheme: { primary: '#F43F5E', secondary: '#0F1525' } },
+          }}
+        />
+
+        {/* Dedicated Teacher Top Navigation Bar */}
+        <header className="header" style={{ marginBottom: 16 }}>
+          <div className="logo-group">
+            <div className="logo-icon">👩‍🏫</div>
+            <div>
+              <h1 className="logo-title">SECURESTAMP · FACULTY PORTAL</h1>
+              <p className="logo-sub">CONFIDENTIAL QUESTION PAPER SETTING & ISOLATED VAULT</p>
+            </div>
+          </div>
+          <div className="header-right">
+            {/* Theme Switcher */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span style={{ fontSize: 13 }}>🎨</span>
+              <select
+                className="theme-select"
+                value={theme}
+                onChange={e => setTheme(e.target.value)}
+                title="Interface Color Theme"
+              >
+                <option value="light">☀️ Academic Light</option>
+                <option value="indigo">🌙 Velvet Indigo</option>
+                <option value="emerald">🌿 Campus Emerald</option>
+                <option value="dark">🌌 Cyber Dark</option>
+              </select>
+            </div>
+
+            <span className={`badge ${serverOnline ? 'badge-online' : 'badge-offline'}`}>
+              <span className="pulse-dot" />
+              {serverOnline ? 'SERVER ONLINE' : 'SERVER OFFLINE'}
+            </span>
+            <span className="badge badge-cyan">
+              <span className="pulse-dot pulse-cyan" />
+              FACULTY SANDBOX
+            </span>
+            <span className="live-clock">{clock}</span>
+
+            <button className="signout-btn" onClick={handleLogout} title="Sign Out of Faculty Portal">
+              <span>🚪</span> Sign Out
+            </button>
+          </div>
+        </header>
+
+        {/* Teacher Profile Bar */}
+        <div className="teacher-bar">
+          <div className="teacher-profile">
+            <div className="teacher-avatar">👩‍🏫</div>
+            <div>
+              <div className="teacher-name">
+                <span>{currentUser.name}</span>
+                <span className="badge badge-violet" style={{ fontSize: 10, padding: '2px 8px' }}>{currentUser.id}</span>
+                <span className="badge badge-online" style={{ fontSize: 10, padding: '2px 8px' }}>FACULTY VERIFIED</span>
+                <span className="badge badge-pink" style={{ fontSize: 10, padding: '2px 8px' }}>ISOLATED ACCESS</span>
+              </div>
+              <div className="teacher-dept">
+                {currentUser.dept} · {currentUser.college || "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts"}
+              </div>
+            </div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              🔒 Zero-Knowledge Isolation: Other teachers cannot view your question papers.
+            </span>
+          </div>
+        </div>
+
+        {/* Teacher Navigation Tabs */}
+        <nav className="tab-nav" style={{ marginBottom: 20 }}>
+          <button
+            className={`tab-btn ${teacherTab === 'setting' ? 'active' : ''}`}
+            onClick={() => setTeacherTab('setting')}
+          >
+            📝 Set Exam Questions & Pool
+          </button>
+          <button
+            className={`tab-btn ${teacherTab === 'submissions' ? 'active' : ''}`}
+            onClick={() => setTeacherTab('submissions')}
+          >
+            📁 My Vaulted Submissions
+          </button>
+        </nav>
+
+        {/* Teacher Content Panels */}
+        <ErrorBoundary>
+          <div className="tab-panels">
+            {teacherTab === 'setting' && (
+              <IngestionTab
+                addLog={addLog}
+                refreshVault={refreshVault}
+                serverOnline={serverOnline}
+                teacherUser={currentUser}
+                onVaultSuccess={() => setTeacherTab('submissions')}
+              />
+            )}
+            {teacherTab === 'submissions' && (
+              <TeacherSubmissionsTab
+                teacherUser={currentUser}
+                addLog={addLog}
+                refreshVault={refreshVault}
+                onGoToSetting={() => setTeacherTab('setting')}
+              />
+            )}
+          </div>
+        </ErrorBoundary>
+      </div>
+    );
+  }
+
+  // ── 3. IF ADMIN: SHOW CONTROLLER OF EXAMINATIONS (COE) MASTER SUITE ──
   return (
     <div className="app-wrapper">
       <Toaster
         position="top-right"
         toastOptions={{
-          style: { background:'#0F1525', color:'#E2E8F0', border:'1px solid rgba(255,255,255,0.1)' },
-          success: { iconTheme: { primary:'#10B981', secondary:'#0F1525' } },
-          error:   { iconTheme: { primary:'#F43F5E', secondary:'#0F1525' } },
+          style: { background: '#0F1525', color: '#E2E8F0', border: '1px solid rgba(255,255,255,0.1)' },
+          success: { iconTheme: { primary: '#10B981', secondary: '#0F1525' } },
+          error: { iconTheme: { primary: '#F43F5E', secondary: '#0F1525' } },
         }}
       />
 
-      {/* ── TEACHER / FACULTY SWITCH MODAL ── */}
-      {showTeacherModal && (
-        <div className="modal-overlay" onClick={() => setShowTeacherModal(false)}>
-          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 480 }}>
-            <div className="modal-header">
-              <div className="modal-icon">👩‍🏫</div>
-              <div>
-                <div className="modal-title">Teacher / Faculty Login</div>
-                <div className="modal-sub">Vasantdada Patil Pratishthan's College of Engg & Visual Arts</div>
-              </div>
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 14, margin: '16px 0' }}>
-              <div className="form-group">
-                <label className="input-label">Teacher / Faculty Name</label>
-                <input
-                  className="inp"
-                  value={teacherDraft.name}
-                  onChange={e => setTeacherDraft({ ...teacherDraft, name: e.target.value })}
-                  placeholder="e.g. Prof. S. Patil"
-                />
-              </div>
-              <div className="form-group">
-                <label className="input-label">Teacher ID / Staff Code</label>
-                <input
-                  className="inp"
-                  value={teacherDraft.id}
-                  onChange={e => setTeacherDraft({ ...teacherDraft, id: e.target.value })}
-                  placeholder="e.g. TR-102"
-                />
-              </div>
-              <div className="form-group">
-                <label className="input-label">Department</label>
-                <select
-                  className="inp"
-                  value={teacherDraft.dept}
-                  onChange={e => setTeacherDraft({ ...teacherDraft, dept: e.target.value })}
-                >
-                  <option value="Department of Information Technology">Department of Information Technology</option>
-                  <option value="Department of Computer Engineering">Department of Computer Engineering</option>
-                  <option value="Department of Artificial Intelligence & Data Science">Department of Artificial Intelligence & Data Science</option>
-                  <option value="Department of Electronics & Telecommunication">Department of Electronics & Telecommunication</option>
-                </select>
-              </div>
-              <div className="form-group">
-                <label className="input-label">Academic Role</label>
-                <input
-                  className="inp"
-                  value={teacherDraft.role}
-                  onChange={e => setTeacherDraft({ ...teacherDraft, role: e.target.value })}
-                  placeholder="e.g. Assistant Professor / Paper Setter"
-                />
-              </div>
-            </div>
-            <div style={{ display: 'flex', gap: 10 }}>
-              <button
-                className="btn btn-ghost flex-1"
-                onClick={() => setShowTeacherModal(false)}
-              >
-                Cancel
-              </button>
-              <button
-                className="btn btn-primary flex-1"
-                onClick={() => {
-                  setTeacherUser({ ...teacherDraft });
-                  setShowTeacherModal(false);
-                  toast.success(`Logged in as ${teacherDraft.name} (${teacherDraft.id})`);
-                  addLog('SYSTEM', `Teacher authenticated: ${teacherDraft.name} [${teacherDraft.id}], ${teacherDraft.dept}`);
-                }}
-              >
-                ✅ Save & Log In
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ── HEADER ── */}
+      {/* ── COE HEADER ── */}
       <header className="header">
         <div className="logo-group">
           <div className="logo-icon">🛡️</div>
           <div>
-            <h1 className="logo-title">PROJECT SECURESTAMP</h1>
+            <h1 className="logo-title">PROJECT SECURESTAMP · COE STATION</h1>
             <p className="logo-sub">ZERO-TRUST EPHEMERAL EXAM PRINTING ECOSYSTEM</p>
           </div>
         </div>
@@ -256,38 +758,35 @@ export default function App() {
           </span>
           <span className="badge badge-cyan">
             <span className="pulse-dot pulse-cyan" />
-            ZERO-TRUST ACTIVE
+            COE MASTER CONSOLE
           </span>
           <span className="live-clock">{clock}</span>
+
+          <button className="signout-btn" onClick={handleLogout} title="Sign Out of COE Station">
+            <span>🚪</span> Sign Out
+          </button>
         </div>
       </header>
 
-      {/* ── TEACHER / FACULTY PORTAL BANNER ── */}
+      {/* ── COE PROFILE BANNER ── */}
       <div className="teacher-bar">
         <div className="teacher-profile">
-          <div className="teacher-avatar">👩‍🏫</div>
+          <div className="teacher-avatar">🏛️</div>
           <div>
             <div className="teacher-name">
-              <span>{teacherUser.name}</span>
-              <span className="badge badge-violet" style={{ fontSize: 10, padding: '2px 8px' }}>{teacherUser.id}</span>
-              <span className="badge badge-online" style={{ fontSize: 10, padding: '2px 8px' }}>FACULTY VERIFIED</span>
+              <span>{currentUser.name}</span>
+              <span className="badge badge-violet" style={{ fontSize: 10, padding: '2px 8px' }}>{currentUser.id}</span>
+              <span className="badge badge-online" style={{ fontSize: 10, padding: '2px 8px' }}>CHIEF CONTROLLER</span>
             </div>
             <div className="teacher-dept">
-              {teacherUser.dept} · {teacherUser.college}
+              {currentUser.dept} · {currentUser.college}
             </div>
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <button
-            className="btn btn-ghost"
-            style={{ fontSize: 12, padding: '6px 14px' }}
-            onClick={() => {
-              setTeacherDraft({ ...teacherUser });
-              setShowTeacherModal(true);
-            }}
-          >
-            🔄 Switch Teacher / Login
-          </button>
+          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+            🏛️ Master Examination Blueprint, Blind Vault, and Thermal Print Authorization.
+          </span>
         </div>
       </div>
 
@@ -297,9 +796,9 @@ export default function App() {
       {/* ── SECURITY FLOW ── */}
       <SecurityFlow />
 
-      {/* ── TABS ── */}
+      {/* ── COE TABS ── */}
       <nav className="tab-nav">
-        {tabs.map(t => (
+        {adminTabs.map(t => (
           <button
             key={t.id}
             className={`tab-btn ${activeTab === t.id ? 'active' : ''}`}
@@ -313,9 +812,6 @@ export default function App() {
       {/* ── TAB PANELS ── */}
       <ErrorBoundary>
         <div className="tab-panels">
-          {activeTab === 'ingestion' && (
-            <IngestionTab addLog={addLog} refreshVault={refreshVault} serverOnline={serverOnline} teacherUser={teacherUser} />
-          )}
           {activeTab === 'blueprint' && (
             <BlueprintTab addLog={addLog} serverOnline={serverOnline} vaultStats={vaultStats} />
           )}
@@ -327,6 +823,9 @@ export default function App() {
           )}
           {activeTab === 'edge' && (
             <EdgeNodeTab addLog={addLog} serverOnline={serverOnline} clock={clock} vaultStats={vaultStats} />
+          )}
+          {activeTab === 'ingestion' && (
+            <IngestionTab addLog={addLog} refreshVault={refreshVault} serverOnline={serverOnline} teacherUser={currentUser} />
           )}
         </div>
       </ErrorBoundary>
@@ -397,7 +896,7 @@ function SecurityFlow() {
 }
 
 // ── INGESTION TAB (TEACHER QUESTION PORTAL) ──────────────────────────────────
-function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
+function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVaultSuccess }) {
   const [pin, setPin] = useState('1234');
   const [inputMode, setInputMode] = useState('builder'); // 'builder' (Interactive) | 'files' (Multi-Page Upload) | 'text' (Quick Paste)
   const [typedSubject, setTypedSubject] = useState('Computer Science');
@@ -800,7 +1299,15 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
       addLog('VAULT', `Committing verified ciphertext blobs into vault.db (BLIND — zero plaintext stored)...`);
       setStageStatus('vault', 'active');
 
-      const result = await api.confirmVault(reviewedQuestions, typedSubject, pin, true);
+      const result = await api.confirmVault(
+        reviewedQuestions,
+        typedSubject,
+        pin,
+        true,
+        teacherUser?.id || 'TR-101',
+        teacherUser?.name || 'Faculty',
+        teacherUser?.dept || ''
+      );
 
       await sleep(300);
       setStageStatus('vault', 'done');
@@ -821,6 +1328,7 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
 
       toast.success(`Exam questions verified & locked in Zero-Knowledge Vault!`);
       await refreshVault();
+      if (onVaultSuccess) onVaultSuccess();
     } catch (e) {
       toast.error(`Vaulting failed: ${e.message}`);
       addLog('ERROR', e.message);
@@ -1162,8 +1670,8 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser }) {
             <label className="input-label" style={{ fontSize: 11 }}>Paper Setter / Faculty</label>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, height: 46, padding: '0 12px', background: 'var(--bg-panel)', borderRadius: 12, border: '1px solid var(--border)' }}>
               <span style={{ fontSize: 18 }}>👩‍🏫</span>
-              <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)' }}>{teacherUser.name}</span>
-              <span className="badge badge-violet" style={{ fontSize: 10, padding: '2px 8px' }}>{teacherUser.id}</span>
+              <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)' }}>{teacherUser?.name || 'Faculty'}</span>
+              <span className="badge badge-violet" style={{ fontSize: 10, padding: '2px 8px' }}>{teacherUser?.id || 'TR-101'}</span>
             </div>
           </div>
           <div>

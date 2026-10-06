@@ -145,7 +145,10 @@ def init_vault_db(clear_existing: bool = False):
             valid_until TEXT NOT NULL,
             enc_key_blob BLOB NOT NULL,
             ciphertext_blob BLOB NOT NULL,
-            created_at TEXT NOT NULL
+            created_at TEXT NOT NULL,
+            author_id TEXT DEFAULT 'TR-101',
+            author_name TEXT DEFAULT 'Faculty',
+            department TEXT DEFAULT ''
         )
     """)
     # Run auto-migrations for existing databases
@@ -157,6 +160,12 @@ def init_vault_db(clear_existing: bool = False):
         cursor.execute("ALTER TABLE encrypted_questions ADD COLUMN co_mapping TEXT DEFAULT 'CO1'")
     if "source_lang" not in cols:
         cursor.execute("ALTER TABLE encrypted_questions ADD COLUMN source_lang TEXT DEFAULT 'English'")
+    if "author_id" not in cols:
+        cursor.execute("ALTER TABLE encrypted_questions ADD COLUMN author_id TEXT DEFAULT 'TR-101'")
+    if "author_name" not in cols:
+        cursor.execute("ALTER TABLE encrypted_questions ADD COLUMN author_name TEXT DEFAULT 'Faculty'")
+    if "department" not in cols:
+        cursor.execute("ALTER TABLE encrypted_questions ADD COLUMN department TEXT DEFAULT ''")
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS paper_blueprints (
@@ -904,10 +913,16 @@ def parse_and_classify_questions(
     return subject, questions
 
 
-def encrypt_and_vault_question(public_key: rsa.RSAPublicKey, q_data: Dict[str, Any]):
+def encrypt_and_vault_question(
+    public_key: rsa.RSAPublicKey,
+    q_data: Dict[str, Any],
+    author_id: str = "TR-101",
+    author_name: str = "Faculty",
+    department: str = ""
+):
     """
     Encrypts question content with AES-256-GCM, wraps AES key with RSA Public Key,
-    and inserts ciphertext blob into vault.db.
+    and inserts ciphertext blob into vault.db tagged with author isolation metadata.
     """
     payload_dict = {
         "question_id": q_data["question_id"],
@@ -918,7 +933,9 @@ def encrypt_and_vault_question(public_key: rsa.RSAPublicKey, q_data: Dict[str, A
         "co_mapping": q_data.get("co_mapping", "CO1"),
         "source_lang": q_data.get("source_lang", "English"),
         "marks": q_data["marks"],
-        "content": q_data["content"]
+        "content": q_data["content"],
+        "author_id": author_id,
+        "author_name": author_name
     }
     payload_bytes = json.dumps(payload_dict).encode('utf-8')
 
@@ -948,8 +965,8 @@ def encrypt_and_vault_question(public_key: rsa.RSAPublicKey, q_data: Dict[str, A
 
     cursor.execute("""
         INSERT OR REPLACE INTO encrypted_questions (
-            question_id, subject, topic, difficulty, bloom_level, co_mapping, source_lang, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            question_id, subject, topic, difficulty, bloom_level, co_mapping, source_lang, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob, created_at, author_id, author_name, department
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
         q_data["question_id"],
         q_data["subject"],
@@ -963,7 +980,10 @@ def encrypt_and_vault_question(public_key: rsa.RSAPublicKey, q_data: Dict[str, A
         q_data["valid_until"],
         enc_key_blob,
         ciphertext_blob,
-        created_at
+        created_at,
+        author_id,
+        author_name,
+        department
     ))
     conn.commit()
     conn.close()
@@ -1106,31 +1126,47 @@ def preview_questions_pipeline(
 def vault_confirmed_questions(
     questions: List[Dict[str, Any]],
     subject: str,
-    clear_existing: bool = True,
-    pin: str = DEFAULT_PIN
+    clear_existing: bool = False,
+    pin: str = DEFAULT_PIN,
+    author_id: str = "TR-101",
+    author_name: str = "Faculty",
+    department: str = ""
 ) -> Dict[str, Any]:
     """
     Final Confirmation & Zero-Knowledge Encryption:
     Teacher has reviewed questions in the 'Last Glimpse' preview modal and checked the verification box.
     Encrypts each verified question with AES-256-GCM, wraps AES key with RSA Station Public Key,
-    inserts into SQLite vault.db, and purges RAM.
+    inserts into SQLite vault.db tagged with author isolation, and purges RAM.
     """
     public_key = load_public_key()
-    init_vault_db(clear_existing=clear_existing)
+    init_vault_db(clear_existing=False)
 
     now = datetime.datetime.now(datetime.timezone.utc)
     valid_from = (now - datetime.timedelta(hours=1)).isoformat()
     valid_until = (now + datetime.timedelta(hours=24)).isoformat()
 
+    if clear_existing:
+        conn = sqlite3.connect(VAULT_DB_PATH)
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM encrypted_questions WHERE subject = ? AND author_id = ?", (subject, author_id))
+        conn.commit()
+        conn.close()
+
     for idx, q in enumerate(questions, 1):
         if not q.get("question_id"):
-            q["question_id"] = f"Q-CONFIRMED-{idx+100}"
+            q["question_id"] = f"Q-{author_id}-{idx+100}"
         q["subject"] = subject
         if "valid_from" not in q:
             q["valid_from"] = valid_from
         if "valid_until" not in q:
             q["valid_until"] = valid_until
-        encrypt_and_vault_question(public_key, q)
+        encrypt_and_vault_question(
+            public_key,
+            q,
+            author_id=author_id,
+            author_name=author_name,
+            department=department
+        )
 
     total_marks = sum(q.get("marks", 0) for q in questions)
     q_summary = [{
@@ -1149,11 +1185,44 @@ def vault_confirmed_questions(
     return {
         "status": "SUCCESS",
         "subject": subject,
+        "author_id": author_id,
+        "author_name": author_name,
         "questions_count": len(q_summary),
         "total_marks": total_marks,
         "questions": q_summary,
         "vault_db": VAULT_DB_PATH
     }
+
+
+def get_teacher_submissions(teacher_id: str) -> List[Dict[str, Any]]:
+    """Returns the list of paper batches vaulted by this specific teacher. Isolated from other teachers."""
+    init_vault_db()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT subject, author_id, author_name, department, COUNT(*) as count, SUM(marks) as total_marks, MIN(created_at) as submitted_at
+        FROM encrypted_questions
+        WHERE author_id = ?
+        GROUP BY subject, author_id
+        ORDER BY submitted_at DESC
+    """, (teacher_id,))
+    rows = cursor.fetchall()
+    conn.close()
+
+    return [
+        {
+            "subject": r[0],
+            "author_id": r[1],
+            "author_name": r[2],
+            "department": r[3] or "",
+            "questions_count": r[4],
+            "total_marks": r[5] or 0,
+            "submitted_at": r[6],
+            "status": "LOCKED_IN_VAULT",
+            "security": "AES-256-GCM + RSA-OAEP Wrapped"
+        }
+        for r in rows
+    ]
 
 
 if __name__ == "__main__":
