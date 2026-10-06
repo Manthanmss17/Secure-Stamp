@@ -361,38 +361,73 @@ def extract_docx_lines(file_path: str) -> List[str]:
         return []
 
 
-def is_readable_pdf_text(text: str, num_pages: int = 1) -> bool:
+def is_readable_page_text(text: str) -> bool:
     """
-    Verifies that extracted text consists of real readable examination questions,
-    rather than garbled CID/Type-3 font glyph indices.
+    Checks if a page's vector text is clean and legible English,
+    or if it contains corrupted CID/Type-3 font glyph codes or scanned garbage.
     """
     if not text or len(text.strip()) < 15:
         return False
         
     clean = text.lower()
     
-    # 1. Detect sequential alphabet glyph dumping
+    # 1. Sequential glyph dumps (e.g. opqrstu, uvwxy)
     garbage_sequences = ['opqrstu', 'vwxsty', 'uvwxy', 'rstuv', 'cdefg', 'bcdef', 'ijklmn']
     if any(seq in clean for seq in garbage_sequences):
         return False
 
-    # 2. Check for real words extracted by PyMuPDF
+    # 2. Check for CID font glyph corruption where characters are dumped as punctuation symbols
+    # e.g. 'Z 5 PM) * 5 $ & # = ! + % * ! % 4 ( 5\' = $ & ! * ! 5 + & $ & 6'
+    weird_symbols = set('!#$%&*+;<=>?@[\\]^_`{|}~')
+    total_len = len(text)
+    symbol_count = sum(1 for c in text if c in weird_symbols)
+    if symbol_count / max(total_len, 1) > 0.04:
+        return False
+
+    # 3. Ratio of standard alphabetic characters
+    alpha_count = sum(1 for c in text if c.isalpha())
+    if alpha_count / max(total_len, 1) < 0.40:
+        return False
+
+    # 4. Check for real words extracted by PyMuPDF
     words = re.findall(r'\b[a-zA-Z]{3,}\b', clean)
-    if len(words) >= 12:
-        return True
-        
-    EXAM_KEYWORDS = {
-        'question', 'questions', 'marks', 'attempt', 'explain', 'write', 'define',
-        'describe', 'state', 'following', 'what', 'how', 'between', 'difference',
-        'diagram', 'diagrams', 'algorithm', 'system', 'data', 'module', 'scheme',
-        'paper', 'total', 'hours', 'time', 'solve', 'show', 'calculate', 'compare',
-        'short', 'notes', 'university', 'examination', 'semester', 'compulsory',
-        'code', 'model', 'network', 'security', 'database', 'engineering',
-        'computing', 'analytics', 'mining', 'intelligence', 'methods'
-    }
-    
-    found_keywords = [w for w in words if w in EXAM_KEYWORDS]
-    return len(found_keywords) >= 1 or len(words) >= 8
+    if len(words) < 6:
+        return False
+
+    return True
+
+
+def is_readable_pdf_text(text: str, num_pages: int = 1) -> bool:
+    """Verifies that extracted text consists of real readable examination questions."""
+    return is_readable_page_text(text)
+
+
+def is_valid_question_block(text: str) -> bool:
+    """
+    Sanity check for parsed question blocks:
+    Rejects any block corrupted with CID glyph symbols, table margins, or non-word artifacts.
+    """
+    if not text or len(text.strip()) < 8:
+        return False
+
+    # Symbol density check
+    weird_symbols = set('!#$%&*+;<=>?@[\\]^_`{|}~')
+    total_len = len(text)
+    sym_count = sum(1 for c in text if c in weird_symbols)
+    if sym_count / max(total_len, 1) > 0.04:
+        return False
+
+    # Alphabetic ratio check
+    alpha_count = sum(1 for c in text if c.isalpha())
+    if alpha_count / max(total_len, 1) < 0.40:
+        return False
+
+    # Meaningful English words check (length >= 3)
+    words = re.findall(r'\b[a-zA-Z]{3,}\b', text)
+    if len(words) < 3:
+        return False
+
+    return True
 
 
 def is_readable_extracted_lines(lines: List[str]) -> bool:
@@ -400,7 +435,7 @@ def is_readable_extracted_lines(lines: List[str]) -> bool:
     if not lines or len(lines) < 2:
         return False
     text = " ".join(lines)
-    return is_readable_pdf_text(text, 1)
+    return is_readable_page_text(text)
 
 
 _EASYOCR_READER = None
@@ -421,7 +456,7 @@ def extract_text_from_file(file_path: str) -> str:
     """
     Light OCR & Multi-Format Ingestion:
     - Word (.docx): Instant extraction (<10ms)
-    - PDF: Direct text extraction if font mapping is valid (<10ms), or visual OCR if font glyphs are garbled
+    - PDF: Page-by-page direct text extraction (<10ms) with OCR fallback for corrupted/scanned pages
     - Images: High-speed scaled OCR
     - Plain text: Instant reading
     """
@@ -438,35 +473,34 @@ def extract_text_from_file(file_path: str) -> str:
             if raw_lines:
                 print(f"  [📷 LIGHT OCR] Extracted {len(raw_lines)} lines from Word document.")
 
-        # 2. PDF Documents (Direct text if valid -> visual OCR fallback for corrupted/scanned fonts)
+        # 2. PDF Documents: Process page-by-page so corrupted font glyph pages get visual OCR
         elif ext == '.pdf' and fitz is not None:
             try:
                 doc = fitz.open(file_path)
-                pages_text = []
-                for page in doc:
-                    txt = page.get_text()
-                    if txt and txt.strip():
-                        pages_text.append(txt.strip())
+                ocr_reader = None
 
-                all_text = "\n".join(pages_text) if pages_text else ""
-
-                if is_readable_pdf_text(all_text, len(doc)):
-                    raw_lines = [l.strip() for l in all_text.split("\n") if l.strip()]
-                    print(f"  [⚡ LIGHT OCR] Instant direct PDF extraction ({len(raw_lines)} lines in <10ms).")
-                else:
-                    # Encoded font glyph mismatch or scanned PDF: engage visual OCR
-                    print(f"  [📷 LIGHT OCR] Font encoding mismatch or scanned PDF detected. Running visual OCR on pages...")
-                    reader = get_easyocr_reader()
-                    if reader is not None:
-                        for page in doc[:3]:  # Process up to 3 question pages
+                for p_idx, page in enumerate(doc):
+                    txt = page.get_text() or ""
+                    if is_readable_page_text(txt):
+                        # Clean direct vector text
+                        page_lines = [l.strip() for l in txt.split("\n") if l.strip()]
+                        raw_lines.extend(page_lines)
+                        print(f"  [⚡ LIGHT OCR] Page {p_idx + 1}: Instant direct extraction ({len(page_lines)} lines).")
+                    else:
+                        # Corrupted CID font glyphs or scanned page: engage visual OCR
+                        print(f"  [📷 LIGHT OCR] Page {p_idx + 1}: Font encoding mismatch or scanned page detected. Running visual OCR...")
+                        if ocr_reader is None:
+                            ocr_reader = get_easyocr_reader()
+                        if ocr_reader is not None:
+                            # Render at lightweight 110 DPI for 4x faster OCR inference
                             pix = page.get_pixmap(dpi=110)
                             img_np = np.frombuffer(pix.samples, dtype=np.uint8).reshape((pix.height, pix.width, pix.n))
                             if pix.n == 4:
                                 img_np = img_np[:, :, :3]
-                            results = reader.readtext(img_np)
+                            results = ocr_reader.readtext(img_np)
                             page_lines = cluster_easyocr_boxes_to_lines(results, y_threshold=14.0)
                             raw_lines.extend(page_lines)
-                    print(f"  [📷 LIGHT OCR] Visual OCR completed: extracted {len(raw_lines)} readable lines.")
+                            print(f"  [📷 LIGHT OCR] Page {p_idx + 1}: Visual OCR completed ({len(page_lines)} lines).")
             except Exception as e:
                 print(f"  [📷 LIGHT OCR] PDF processing note: {e}")
 
@@ -832,8 +866,8 @@ def parse_and_classify_questions(
         joined = "\n".join(clean_lines)
 
         # Question boundary regex:
-        # Matches main questions (Q.1, Question 1, 1.), sub-questions ((a), (b), a), b)), and roman ((i), (ii))
-        q_marker_pattern = r'(?im)^(?:(?:Q(?:ue(?:stion)?)?[\.\:\s\-_]*\d+[\.\:\s\-_]*)|(?:\[\d+\][\.\:\s\-_]*)|(?:\d+[\.\)]\s+(?=[A-Za-z]))|(?:\(?[a-hA-H]\)[\.\:\s\-_]*)|(?:\(?[ivxIVX]{1,4}\)[\.\:\s\-_]*))'
+        # Matches main questions (Q.1, Question 1, 1.), avoiding over-splitting on inner lists/bullets
+        q_marker_pattern = r'(?im)^(?:(?:Q(?:ue(?:stion)?)?[\.\:\s\-_]*\d+[\.\:\s\-_]*)|(?:\[\d+\][\.\:\s\-_]*)|(?:\d+[\.\)]\s+(?=[A-Z][a-z])))'
 
         matches = list(re.finditer(q_marker_pattern, joined))
         indices = [m.start() for m in matches]
@@ -843,10 +877,12 @@ def parse_and_classify_questions(
             indices.insert(0, 0)
         indices.append(len(joined))
 
+        ACTION_VERBS = {'explain', 'describe', 'define', 'what', 'state', 'differentiate', 'compare', 'discuss', 'calculate', 'design', 'write', 'illustrate', 'solve'}
+
         raw_blocks = []
         for i in range(len(indices) - 1):
             chunk = joined[indices[i]:indices[i+1]].strip()
-            if not chunk or len(chunk) < 6:
+            if not chunk or len(chunk) < 8:
                 continue
 
             # Extract explicit marks if indicated e.g. [10], (5 Marks), 10M
@@ -855,10 +891,8 @@ def parse_and_classify_questions(
                 marks_match = re.search(r'\b(20|15|10|5|2)\s*(?:marks?|m)\b', chunk, re.IGNORECASE)
             assigned_m = int(marks_match.group(1)) if marks_match else 10
 
-            # Strip question markers and subpart prefixes
-            c = re.sub(r'^(?:(?:Q(?:ue(?:stion)?)?[\.\:\s\-_]*\d+[\.\:\s\-_]*)|(?:\[\d+\][\.\:\s\-_]*)|(?:\d+[\.\)]\s+)|(?:\(?[a-hA-H]\)[\.\:\s\-_]*)|(?:\(?[ivxIVX]{1,4}\)[\.\:\s\-_]*))\s*', '', chunk)
-            c = re.sub(r'^\(?[a-hA-H]\)[\.\:\s\-_]*\s*', '', c)
-            c = re.sub(r'^\d+\s+(?=[A-Za-z])', '', c)
+            # Strip main question marker prefix (e.g. 'Q.1 ', 'Question 2: ')
+            c = re.sub(r'^(?:(?:Q(?:ue(?:stion)?)?[\.\:\s\-_]*\d+[\.\:\s\-_]*)|(?:\[\d+\][\.\:\s\-_]*)|(?:\d+[\.\)]\s+))\s*', '', chunk)
             c = re.sub(r'(?i)^(?:solve|attempt|answer)\s+any\s+(?:two|three|four|five|all)(?:\s+of\s+the\s+following)?[\s\:\.\-]*', '', c).strip()
             c = re.sub(r'[\(\[]\s*\d+\s*(?:marks?|m|pts?|अंक)?\s*[\)\]]', '', c, flags=re.IGNORECASE)
 
@@ -874,28 +908,46 @@ def parse_and_classify_questions(
             if len(meaningful_words) < 2:
                 continue
 
-            # Check if chunk contains an embedded unseparated sub-question (e.g. '... (b) Define ...')
-            embedded_sub = re.split(r'(?:\n|\s{2,})\(?([b-hB-H])\)\s+', c)
-            if len(embedded_sub) >= 3:
-                # Part 1
-                part1 = embedded_sub[0].strip()
-                if len(part1) > 6:
-                    raw_blocks.append({'content': part1, 'marks': assigned_m})
-                # Subsequent subparts
-                for s_i in range(1, len(embedded_sub), 2):
-                    sub_label = embedded_sub[s_i]
-                    sub_text = embedded_sub[s_i+1].strip() if s_i+1 < len(embedded_sub) else ""
-                    sub_text = re.sub(r'^\d+\s+(?=[A-Za-z])', '', sub_text)
-                    if len(sub_text) > 6:
-                        raw_blocks.append({'content': sub_text, 'marks': assigned_m})
+            # Check if this main question contains two or more substantial sub-questions (e.g. (a) Explain... (b) Describe...)
+            # Only split if the subparts are standalone questions with question verbs and substantial length
+            sub_splits = re.split(r'(?:\n|\s{3,})\(?([a-hA-H])\)\s+', c)
+            if len(sub_splits) >= 3:
+                # Test whether subparts are genuine separate questions rather than options or short list items
+                is_genuine_subquestion = True
+                candidate_subs = []
+
+                # Part before (a) or part 1
+                lead = sub_splits[0].strip()
+                lead_words = set(w.lower() for w in re.findall(r'\b[a-zA-Z]{3,}\b', lead))
+
+                for s_i in range(1, len(sub_splits), 2):
+                    sub_text = sub_splits[s_i+1].strip() if s_i+1 < len(sub_splits) else ""
+                    words_in_sub = set(w.lower() for w in re.findall(r'\b[a-zA-Z]{3,}\b', sub_text))
+                    # If subpart doesn't have an action verb or is too short (< 6 words), keep as one question
+                    if len(words_in_sub) < 6 and not words_in_sub.intersection(ACTION_VERBS):
+                        is_genuine_subquestion = False
+                        break
+                    candidate_subs.append(sub_text)
+
+                if is_genuine_subquestion and len(candidate_subs) >= 2:
+                    sub_m = max(2, assigned_m // len(candidate_subs))
+                    for s_txt in candidate_subs:
+                        s_cleaned = re.sub(r'^\d+\s+(?=[A-Za-z])', '', s_txt)
+                        if is_valid_question_block(s_cleaned):
+                            raw_blocks.append({'content': s_cleaned, 'marks': sub_m})
+                else:
+                    if is_valid_question_block(c):
+                        raw_blocks.append({'content': c, 'marks': assigned_m})
             else:
-                raw_blocks.append({'content': c, 'marks': assigned_m})
+                if is_valid_question_block(c):
+                    raw_blocks.append({'content': c, 'marks': assigned_m})
 
         # Fallback if no questions parsed
         if not raw_blocks:
             chunks = [p.strip() for p in raw_text.split('\n\n') if len(p.strip()) > 30]
             for idx, ch in enumerate(chunks[:12], 1):
-                raw_blocks.append({'content': ch, 'marks': 10})
+                if is_valid_question_block(ch):
+                    raw_blocks.append({'content': ch, 'marks': 10})
 
         for idx, q_b in enumerate(raw_blocks, 1):
             content_text = q_b['content']

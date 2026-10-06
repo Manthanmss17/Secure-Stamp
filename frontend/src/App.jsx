@@ -489,8 +489,8 @@ export default function App() {
     }
   });
 
-  const [teacherTab, setTeacherTab] = useState('setting'); // 'setting' | 'submissions'
-  const [activeTab, setActiveTab] = useState('blueprint'); // admin tabs
+  const [teacherTab, setTeacherTab] = useState('setting'); // 'setting' | 'blueprint' | 'submissions'
+  const [activeTab, setActiveTab] = useState('vault'); // admin tabs: vault | entropy | edge | ingestion
   const [serverOnline, setServerOnline] = useState(false);
   const [logs, setLogs] = useState([]);
   const [vaultStats, setVaultStats] = useState({ total: 0, subjects: [], records: [] });
@@ -551,7 +551,7 @@ export default function App() {
     if (user.role === 'teacher') {
       setTeacherTab('setting');
     } else {
-      setActiveTab('blueprint');
+      setActiveTab('vault');
     }
     toast.success(`Welcome, ${user.name}!`);
     addLog('SYSTEM', `${user.role.toUpperCase()} authenticated: ${user.name} [${user.id}], ${user.dept}`);
@@ -564,8 +564,8 @@ export default function App() {
     addLog('SYSTEM', 'User session terminated. Logged out.');
   };
 
+  // Admin tabs (COE Console: Blueprint is reserved exclusively for the Faculty / Paper Setter)
   const adminTabs = [
-    { id: 'blueprint', label: '📐 Blueprint & Sections', },
     { id: 'vault',     label: '🔒 Blind Vault',          },
     { id: 'entropy',   label: '🌐 Entropy & Server',     },
     { id: 'edge',      label: '🖨️ Edge Print Node',      },
@@ -829,9 +829,6 @@ export default function App() {
       {/* ── TAB PANELS ── */}
       <ErrorBoundary>
         <div className="tab-panels">
-          {activeTab === 'blueprint' && (
-            <BlueprintTab addLog={addLog} serverOnline={serverOnline} vaultStats={vaultStats} />
-          )}
           {activeTab === 'vault' && (
             <VaultTab vaultStats={vaultStats} refreshVault={refreshVault} addLog={addLog} />
           )}
@@ -2163,6 +2160,22 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
   const [subject, setSubject] = useState(vaultStats?.subjects?.[0] || 'Computer Science');
   const [saving, setSaving] = useState(false);
   const [difficultyMix, setDifficultyMix] = useState({ Easy: 2, Medium: 4, Hard: 2 });
+  const [bloomMix, setBloomMix] = useState({
+    'L1-Remember': 2,
+    'L2-Understand': 3,
+    'L3-Apply': 3,
+    'L4-Analyze': 2,
+    'L5-Evaluate': 1,
+    'L6-Create': 1,
+  });
+  const [coMix, setCoMix] = useState({
+    'CO1': 15,
+    'CO2': 15,
+    'CO3': 15,
+    'CO4': 15,
+    'CO5': 10,
+    'CO6': 10,
+  });
   const [sections, setSections] = useState([
     {
       section_id: 'sec_1',
@@ -2200,6 +2213,8 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
           if (res.blueprint) {
             if (res.blueprint.sections) setSections(res.blueprint.sections);
             if (res.blueprint.difficulty_mix) setDifficultyMix(res.blueprint.difficulty_mix);
+            if (res.blueprint.bloom_mix) setBloomMix(res.blueprint.bloom_mix);
+            if (res.blueprint.co_mix) setCoMix(res.blueprint.co_mix);
           }
         })
         .catch(() => {});
@@ -2237,11 +2252,13 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
       const bp = {
         subject,
         difficulty_mix: difficultyMix,
+        bloom_mix: bloomMix,
+        co_mix: coMix,
         sections
       };
       await api.saveBlueprint(subject, bp);
       toast.success(`Blueprint saved for ${subject}!`);
-      addLog('SYSTEM', `Examination blueprint saved for '${subject}' (${sections.length} sections defined).`);
+      addLog('SYSTEM', `Examination blueprint saved for '${subject}' (${sections.length} sections, Bloom L1-L6 & COs configured).`);
     } catch (e) {
       toast.error(`Failed to save blueprint: ${e.message}`);
     } finally {
@@ -2251,12 +2268,26 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
 
   const totalCalculatedMarks = sections.reduce((sum, s) => sum + (s.marks_per_question * s.total_questions), 0);
 
+  const bloomDetails = [
+    { key: 'L1-Remember', icon: '📖', label: 'L1 - Remember', desc: 'Recall & Definitions (define, state, list)', color: 'var(--emerald)' },
+    { key: 'L2-Understand', icon: '💡', label: 'L2 - Understand', desc: 'Explanations & Contrasts (explain, describe)', color: 'var(--cyan)' },
+    { key: 'L3-Apply', icon: '⚙️', label: 'L3 - Apply', desc: 'Calculations & Algorithms (solve, compute, apply)', color: 'var(--amber)' },
+    { key: 'L4-Analyze', icon: '🔍', label: 'L4 - Analyze', desc: 'Deconstruct & Differentiate (analyze, compare)', color: 'var(--violet)' },
+    { key: 'L5-Evaluate', icon: '⚖️', label: 'L5 - Evaluate', desc: 'Critique & Justify (evaluate, assess, defend)', color: 'var(--pink)' },
+    { key: 'L6-Create', icon: '🚀', label: 'L6 - Create', desc: 'Architect & Formulate (design, build, compose)', color: 'var(--rose)' },
+  ];
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       {/* Subject & Difficulty Balance Card */}
       <div className="glass-card">
         <div className="section-header">
-          <h2 className="section-title"><span className="icon">📐</span> Examination Paper Blueprint & Pattern</h2>
+          <div>
+            <h2 className="section-title"><span className="icon">📐</span> Examination Paper Blueprint & Pattern</h2>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
+              Faculty / Paper Setter Portal · Outcome-Based Education (OBE) Cognitive & Outcome Matrix
+            </div>
+          </div>
           <button className="btn btn-primary" onClick={saveBlueprint} disabled={saving}>
             {saving ? '↻ Saving...' : '💾 Save Blueprint Pattern'}
           </button>
@@ -2274,7 +2305,7 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
           </div>
 
           <div className="form-group">
-            <label className="input-label">Cognitive Difficulty Balance Target</label>
+            <label className="input-label">Cognitive Difficulty Balance Target (Questions)</label>
             <div style={{ display: 'flex', gap: 10 }}>
               <div style={{ flex: 1, background: 'rgba(16,185,129,0.08)', padding: '8px 12px', borderRadius: 10, border: '1px solid rgba(16,185,129,0.2)' }}>
                 <div style={{ fontSize: 11, color: 'var(--emerald)', fontWeight: 700 }}>🟢 Easy Questions</div>
@@ -2310,6 +2341,100 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
                 />
               </div>
             </div>
+          </div>
+        </div>
+      </div>
+
+      {/* ── BLOOM'S TAXONOMY & COURSE OUTCOMES (CO) TARGET MATRIX ── */}
+      <div className="glass-card">
+        <div className="section-header">
+          <div>
+            <h2 className="section-title"><span className="icon">🧠</span> Bloom's Taxonomy Cognitive Level Target (L1 – L6)</h2>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
+              Set target question allocations across Revised Bloom's Taxonomy Levels for NBA accreditation.
+            </div>
+          </div>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12, marginTop: 10 }}>
+          {bloomDetails.map(b => (
+            <div
+              key={b.key}
+              style={{
+                background: 'var(--bg-glass)',
+                border: '1px solid var(--border)',
+                borderRadius: 12,
+                padding: '12px 14px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span style={{ fontSize: 16 }}>{b.icon}</span>
+                  <span style={{ fontWeight: 800, fontSize: 12.5, color: b.color }}>{b.label}</span>
+                </div>
+                <input
+                  type="number"
+                  className="inp"
+                  style={{ width: 48, padding: '3px 6px', textAlign: 'center', fontSize: 12, fontWeight: 800 }}
+                  value={bloomMix[b.key] || 0}
+                  onChange={e => setBloomMix({ ...bloomMix, [b.key]: Math.max(0, parseInt(e.target.value) || 0) })}
+                  min={0}
+                />
+              </div>
+              <div style={{ fontSize: 10.5, color: 'var(--text-muted)', lineHeight: 1.3 }}>
+                {b.desc}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* ── COURSE OUTCOMES (CO) ATTAINMENT MARKS DISTRIBUTION ── */}
+        <div style={{ marginTop: 20, paddingTop: 16, borderTop: '1px solid var(--border)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10, flexWrap: 'wrap', gap: 10 }}>
+            <div>
+              <span style={{ fontWeight: 800, fontSize: 13, color: 'var(--text-primary)' }}>
+                🎯 Course Outcomes (CO) Marks Target Distribution
+              </span>
+              <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                Target mark weightage per Course Outcome (CO1 through CO6) for attainment calculations.
+              </div>
+            </div>
+            <span className="badge badge-emerald" style={{ fontSize: 11 }}>
+              Total CO Marks: {Object.values(coMix).reduce((a, b) => a + (Number(b) || 0), 0)}M
+            </span>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 10 }}>
+            {['CO1', 'CO2', 'CO3', 'CO4', 'CO5', 'CO6'].map(co => (
+              <div
+                key={co}
+                style={{
+                  background: 'rgba(16,185,129,0.06)',
+                  border: '1px solid rgba(16,185,129,0.25)',
+                  borderRadius: 10,
+                  padding: '10px 12px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between'
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 800, color: 'var(--emerald)', fontSize: 13 }}>{co}</div>
+                  <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>Target Marks</div>
+                </div>
+                <input
+                  type="number"
+                  className="inp"
+                  style={{ width: 50, padding: '4px 6px', textAlign: 'center', fontSize: 12, fontWeight: 800, color: 'var(--amber)' }}
+                  value={coMix[co] || 0}
+                  onChange={e => setCoMix({ ...coMix, [co]: Math.max(0, parseInt(e.target.value) || 0) })}
+                  min={0}
+                />
+              </div>
+            ))}
           </div>
         </div>
       </div>
@@ -2761,8 +2886,33 @@ function EntropyTab({ addLog, entropy, setEntropy, serverOnline, vaultStats }) {
         </div>
 
         <div className="form-group">
-          <label className="input-label">Subject</label>
-          <input className="inp" value={subject} onChange={e => setSubject(e.target.value)} placeholder="Computer Science" />
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+            <label className="input-label" style={{ margin: 0 }}>Examination Subject</label>
+            {vaultStats?.subjects?.length > 0 && (
+              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                {vaultStats.subjects.length} subject{vaultStats.subjects.length > 1 ? 's' : ''} in vault
+              </span>
+            )}
+          </div>
+          {vaultStats?.subjects?.length > 0 ? (
+            <select
+              className="inp"
+              value={subject}
+              onChange={e => {
+                const s = e.target.value;
+                setSubject(s);
+                const sTotal = vaultStats.records?.filter(r => r.subject === s).reduce((acc, r) => acc + (r.marks || 0), 0);
+                if (sTotal && sTotal > 0) setMarks(sTotal);
+              }}
+            >
+              {vaultStats.subjects.map(s => {
+                const sTotal = vaultStats.records?.filter(r => r.subject === s).reduce((acc, r) => acc + (r.marks || 0), 0) || 0;
+                return <option key={s} value={s}>{s} ({sTotal} Marks in Vault)</option>;
+              })}
+            </select>
+          ) : (
+            <input className="inp" value={subject} onChange={e => setSubject(e.target.value)} placeholder="Computer Science" />
+          )}
         </div>
 
         <div className="form-group mt-12">
@@ -2811,15 +2961,14 @@ function EntropyTab({ addLog, entropy, setEntropy, serverOnline, vaultStats }) {
               className="inp"
               type="number"
               value={marks}
-              onChange={e => setMarks(Math.max(1, +e.target.value))}
+              onChange={e => setMarks(Math.max(1, parseInt(e.target.value) || 1))}
               min={1}
-              max={vaultStats?.records?.reduce((s, r) => s + (r.marks || 0), 0) || 100}
               style={{ flex: 1 }}
             />
           </div>
           {/* Quick Mark Presets */}
           <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
-            {[10, 20, 30, 40, 50, vaultStats?.records?.reduce((s, r) => s + (r.marks || 0), 0) || 60].filter((m, i, arr) => m > 0 && arr.indexOf(m) === i).map(m => (
+            {[10, 20, 30, 40, 50, 60, 80].map(m => (
               <button
                 key={m}
                 type="button"
@@ -2834,7 +2983,7 @@ function EntropyTab({ addLog, entropy, setEntropy, serverOnline, vaultStats }) {
                 }}
                 onClick={() => setMarks(m)}
               >
-                {m === (vaultStats?.records?.reduce((s, r) => s + (r.marks || 0), 0) || 60) ? `Full (${m}M)` : `${m}M`}
+                {m}M
               </button>
             ))}
           </div>

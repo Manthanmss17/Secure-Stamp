@@ -170,12 +170,27 @@ def fetch_paper(request: PaperFetchRequest):
         active_diff = "All (Fallback)"
         active_co = "All (Fallback)"
 
+    if not rows:
+        # Fallback to any questions in the vault if the requested subject doesn't match
+        cursor.execute("""
+            SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob,
+                   COALESCE(difficulty, 'Medium'), COALESCE(bloom_level, 'L2-Understand'),
+                   COALESCE(co_mapping, 'CO1'), COALESCE(topic, 'General'), subject
+            FROM encrypted_questions
+        """)
+        all_vault_rows = cursor.fetchall()
+        if all_vault_rows:
+            active_subject = all_vault_rows[0][10]
+            rows = [r[:10] for r in all_vault_rows]
+            active_diff = "All (Fallback)"
+            active_co = "All (Fallback)"
+
     conn.close()
 
     if not rows:
         raise HTTPException(
             status_code=404, 
-            detail=f"No encrypted questions found in vault.db for subject '{active_subject}'. Run AI Ingestion or upload a paper first."
+            detail=f"No encrypted questions found in vault.db. Run AI Ingestion or upload a paper first."
         )
 
     # Generate physical entropy seed
