@@ -2472,6 +2472,323 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
   );
 }
 
+// ── DYNAMIC EXAM DURATION & OFFICIAL FORMAT HELPER ─────────────────────────────
+export function getAutoExamFormatByMarks(marks) {
+  const m = Number(marks) || 20;
+  if (m <= 20) {
+    return {
+      duration: '1 Hour',
+      durationMinutes: 60,
+      timeSlot: '2:00 PM to 3:00 PM',
+      examTitle: 'INTERNAL ASSESSMENT - I (IA-I) EXAMINATION SH-2026',
+      semester: 'Class / Sem: BE / VII',
+      branch: 'Information Technology',
+      formatLabel: '20M Autonomous IA Format',
+      instructions: [
+        '1. Question No. 1 is compulsory.',
+        '2. Answer any three out of remaining four questions.',
+        '3. Each question carries 05 marks.',
+        '4. Assume suitable data wherever required but justify the same.'
+      ].join('\n')
+    };
+  } else if (m <= 40) {
+    return {
+      duration: '1 Hour 30 Minutes',
+      durationMinutes: 90,
+      timeSlot: '10:30 AM to 12:00 PM',
+      examTitle: 'MID-SEMESTER ASSESSMENT EXAMINATION',
+      semester: 'Class / Sem: BE / VII',
+      branch: 'Information Technology',
+      formatLabel: '40M Mid-Semester Format',
+      instructions: [
+        '1. Question No. 1 is compulsory.',
+        '2. Attempt any TWO questions from Question No. 2, 3 and 4.',
+        '3. Figures to the right indicate full marks.',
+        '4. Assume suitable data wherever necessary and state it clearly.'
+      ].join('\n')
+    };
+  } else if (m <= 60) {
+    return {
+      duration: '2 Hours',
+      durationMinutes: 120,
+      timeSlot: '11:00 AM to 1:00 PM',
+      examTitle: 'SEMESTER ASSESSMENT EXAMINATION',
+      semester: 'Class / Sem: BE / VII',
+      branch: 'Information Technology',
+      formatLabel: '60M Autonomous Exam Format',
+      instructions: [
+        '1. Question No. 1 is compulsory.',
+        '2. Attempt any THREE questions from Question No. 2 to 6.',
+        '3. Figures to the right indicate full marks.',
+        '4. Assume suitable data wherever necessary.'
+      ].join('\n')
+    };
+  } else {
+    return {
+      duration: '3 Hours',
+      durationMinutes: 180,
+      timeSlot: '10:30 AM to 1:30 PM',
+      examTitle: 'END SEMESTER AUTONOMOUS EXAMINATION',
+      semester: 'Class / Sem: BE / VII',
+      branch: 'Information Technology',
+      formatLabel: '80M End-Semester University Format',
+      instructions: [
+        '1. Question No. 1 is compulsory.',
+        '2. Attempt any FOUR questions out of remaining questions.',
+        '3. Figures to the right indicate full marks.',
+        '4. Assume suitable data wherever necessary and state it clearly.'
+      ].join('\n')
+    };
+  }
+}
+
+// ── OFFICIAL AUTONOMOUS QUESTION PAPER (A4 / UNIVERSITY FORMAT) ────────────────
+function AutonomousPaperView({
+  paperResult,
+  paperLines,
+  instituteName,
+  autonomousStatus,
+  departmentName,
+  examTitle,
+  branchName,
+  semesterName,
+  durationStr,
+  selectedMarks,
+  activeSubject,
+  includeInstructions,
+  customInstructions,
+  printing
+}) {
+  if (!paperResult && (!paperLines || paperLines.length === 0)) {
+    return (
+      <div className="autonomous-paper-container" style={{ textAlign: 'center', padding: '60px 20px', color: '#64748B' }}>
+        <span style={{ fontSize: 44, display: 'block', marginBottom: 12 }}>🏛️</span>
+        <div style={{ fontSize: 16, fontWeight: 800, color: '#1E293B', marginBottom: 6 }}>
+          {printing ? '⟳ Decrypting & Spooling Paper in tmpfs_sandbox RAM...' : 'Autonomous Paper Ready for Decryption'}
+        </div>
+        <div style={{ fontSize: 12, maxWidth: 360, margin: '0 auto', color: '#475569' }}>
+          Engage GPIO Pin 17 Key Switch and authenticate physical USB token (PIN 1234), then click <strong>Thermal Print</strong> to spool decrypted questions.
+        </div>
+      </div>
+    );
+  }
+
+  const questions = paperResult?.questions || [];
+  const paperId = paperResult?.paper_id || 'SECURESTAMP-AUTONOMOUS-2026';
+  const entropySeed = paperResult?.entropy_seed || '';
+
+  // Format 5-column table rows matching official photo media_1791312393928.png
+  let tableRows = [];
+  if (questions.length > 0) {
+    const is20M = Number(selectedMarks) <= 25;
+    const shortQs = questions.filter(q => (q.marks || 0) <= 2);
+    const regularQs = questions.filter(q => (q.marks || 0) > 2);
+
+    if (is20M && shortQs.length >= 2) {
+      tableRows.push({
+        isHeaderGroup: true,
+        qLabel: 'Q.1',
+        text: 'Answer the following questions (Compulsory):',
+        marks: '-',
+        co: '',
+        bl: ''
+      });
+      shortQs.slice(0, 3).forEach((sq, idx) => {
+        const subLetter = String.fromCharCode(97 + idx); // a, b, c
+        tableRows.push({
+          isSub: true,
+          qLabel: `${subLetter}.`,
+          text: sq.content || '',
+          marks: sq.marks || 2,
+          co: sq.co_mapping || 'CO1',
+          bl: (sq.bloom_level || 'L2').slice(0, 2)
+        });
+      });
+      const remaining = [...regularQs, ...shortQs.slice(3)];
+      remaining.forEach((rq, idx) => {
+        tableRows.push({
+          qLabel: `Q.${idx + 2}`,
+          text: rq.content || '',
+          marks: rq.marks || 5,
+          co: rq.co_mapping || `CO${(idx % 3) + 1}`,
+          bl: (rq.bloom_level || 'L2').slice(0, 2)
+        });
+      });
+    } else {
+      questions.forEach((q, idx) => {
+        tableRows.push({
+          qLabel: `Q.${idx + 1}`,
+          text: q.content || '',
+          marks: q.marks || 5,
+          co: q.co_mapping || `CO${(idx % 4) + 1}`,
+          bl: (q.bloom_level || 'L2').slice(0, 2)
+        });
+      });
+    }
+  }
+
+  return (
+    <div className="autonomous-paper-container">
+      {/* ── College Crest & Top Header ── */}
+      <div className="autonomous-header">
+        <div className="autonomous-crest-row">
+          <img
+            src="/college_header_logo.png"
+            alt="College Logo"
+            className="autonomous-logo"
+            onError={e => { e.target.style.display = 'none'; }}
+          />
+          <div>
+            <h1 className="autonomous-college-name">
+              {instituteName || "VASANTDADA PATIL PRATISHTHAN'S COLLEGE OF ENGINEERING AND VISUAL ARTS"}
+            </h1>
+            <div className="autonomous-college-badge">
+              {autonomousStatus || "(An Autonomous Institute - Affiliated to University of Mumbai)"}
+            </div>
+            <div className="autonomous-accreditation">
+              NAAC Accredited with 'A' Grade · ISO 9001:2015 Certified
+            </div>
+            <div className="autonomous-nba">
+              NBA Accredited Programs: COMPUTER ENGG. | INFORMATION TECHNOLOGY
+            </div>
+            <div className="autonomous-address">
+              Eastern Express Highway, Near Everard Nagar, Sion, Chunabhatti, Mumbai - 400 022
+            </div>
+          </div>
+        </div>
+
+        <div className="autonomous-dept-title">
+          {departmentName || "Department of Information Technology"}
+        </div>
+
+        <div className="autonomous-exam-bar">
+          <span>{examTitle || "INTERNAL ASSESSMENT - I (IA-I) EXAMINATION SH-2026"}</span>
+          <span>Academic Year: 2026-27</span>
+        </div>
+      </div>
+
+      {/* ── Meta Grid ── */}
+      <div className="autonomous-meta-grid">
+        <div className="autonomous-meta-cell">
+          <strong>Course Code:</strong> {activeSubject.toLowerCase().includes('comp') ? 'CSC701' : 'ITC701'}
+        </div>
+        <div className="autonomous-meta-cell">
+          <strong>{semesterName || 'Class / Sem: BE / VII'}</strong>
+        </div>
+        <div className="autonomous-meta-cell">
+          <strong>Subject:</strong> {activeSubject}
+        </div>
+        <div className="autonomous-meta-cell">
+          <strong>Date:</strong> {new Date().toISOString().slice(0, 10)}
+        </div>
+        <div className="autonomous-meta-cell">
+          <strong>Time:</strong> {durationStr === '1 Hour' ? '2:00 PM to 3:00 PM (1 Hour)' : `${durationStr}`}
+        </div>
+        <div className="autonomous-meta-cell highlight-marks">
+          <strong>Max Marks:</strong> {selectedMarks}
+        </div>
+      </div>
+
+      {/* ── Instructions (N.B.) ── */}
+      {includeInstructions && (
+        <div className="autonomous-instructions">
+          <div className="autonomous-instructions-title">N.B. / General Instructions:</div>
+          <ol className="autonomous-instructions-list">
+            {(customInstructions || '').split('\n').filter(Boolean).map((inst, i) => (
+              <li key={i}>{inst.replace(/^\d+[\.\)]\s*/, '')}</li>
+            ))}
+          </ol>
+        </div>
+      )}
+
+      {/* ── Official 5-Column Question Table matching official photo media_1791312393928.png ── */}
+      {tableRows.length > 0 ? (
+        <table className="autonomous-table">
+          <thead>
+            <tr>
+              <th style={{ width: '70px', textAlign: 'center' }}>Q. No</th>
+              <th style={{ textAlign: 'left' }}>Questions</th>
+              <th style={{ width: '65px', textAlign: 'center' }}>Marks</th>
+              <th style={{ width: '55px', textAlign: 'center' }}>CO</th>
+              <th style={{ width: '55px', textAlign: 'center' }}>BL</th>
+            </tr>
+          </thead>
+          <tbody>
+            {tableRows.map((row, idx) => (
+              <tr key={idx} style={{ background: row.isHeaderGroup ? '#F1F5F9' : undefined }}>
+                <td style={{ textAlign: 'center', fontWeight: 800, paddingLeft: row.isSub ? 20 : 8 }}>
+                  {row.qLabel}
+                </td>
+                <td style={{ fontWeight: row.isHeaderGroup ? 700 : 400, whiteSpace: 'pre-wrap', lineHeight: 1.45 }}>
+                  {row.text}
+                </td>
+                <td style={{ textAlign: 'center', fontWeight: 700 }}>
+                  {row.marks !== '-' ? (
+                    <span className="autonomous-table-badge" style={{ background: '#EEF2FF', color: '#4338CA' }}>
+                      {row.marks}
+                    </span>
+                  ) : '-'}
+                </td>
+                <td style={{ textAlign: 'center', fontWeight: 700 }}>
+                  {row.co && (
+                    <span className="autonomous-table-badge" style={{ background: '#ECFDF5', color: '#047857' }}>
+                      {row.co}
+                    </span>
+                  )}
+                </td>
+                <td style={{ textAlign: 'center', fontWeight: 700 }}>
+                  {row.bl && (
+                    <span className="autonomous-table-badge" style={{ background: '#FEF3C7', color: '#B45309' }}>
+                      {row.bl}
+                    </span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : (
+        <div style={{ padding: '16px', background: '#F8FAFC', borderRadius: 8, border: '1px dashed #CBD5E1', marginBottom: 14 }}>
+          {paperLines.map((line, i) => (
+            <div key={i} style={{ fontFamily: 'Fira Code, monospace', fontSize: 11, lineHeight: 1.5 }}>
+              {line || ' '}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* ── OBE Course Outcome Matrix ── */}
+      {questions.length > 0 && (
+        <div style={{ marginTop: 14, paddingTop: 10, borderTop: '1px dashed #94A3B8', fontSize: 10.5, color: '#334155' }}>
+          <strong>Academic Attainment Matrix (OBE): </strong>
+          {['CO1', 'CO2', 'CO3', 'CO4'].map(co => {
+            const coMarks = questions.filter(q => q.co_mapping === co).reduce((s, q) => s + (q.marks || 0), 0);
+            if (coMarks === 0) return null;
+            return (
+              <span key={co} style={{ marginRight: 12, display: 'inline-block' }}>
+                <span style={{ fontWeight: 800 }}>{co}:</span> {coMarks}M
+              </span>
+            );
+          })}
+        </div>
+      )}
+
+      {/* ── Document Control Footer matching official photo ── */}
+      <div className="autonomous-footer">
+        <div style={{ fontWeight: 800, letterSpacing: 0.5 }}>
+          VPPCOE&VA-DM-ES-FF-02-00-29/12/2023
+        </div>
+        <div style={{ fontSize: 9, color: '#64748B' }}>
+          PROJECT SECURESTAMP · ZERO-KNOWLEDGE RAM DECRYPT · SEED: {entropySeed.slice(0, 12)}...
+        </div>
+        <div style={{ fontWeight: 700 }}>
+          Page 1 of 1
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ── BLUEPRINT TAB (SECTIONS & DIFFICULTY BALANCE) ──────────────────────────────
 function BlueprintTab({ addLog, serverOnline, vaultStats }) {
   const [subject, setSubject] = useState(vaultStats?.subjects?.[0] || 'Computer Science');
@@ -2562,6 +2879,74 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
     ]);
   };
 
+  const load20MarkIaPreset = () => {
+    setSections([
+      {
+        section_id: 'sec_1',
+        name: 'Q.1',
+        title: 'COMPULSORY SHORT QUESTIONS',
+        instructions: 'Question No. 1 is compulsory. Answer all sub-parts (a, b, c).',
+        marks_per_question: 2,
+        total_questions: 3,
+        compulsory: true
+      },
+      {
+        section_id: 'sec_2',
+        name: 'Q.2',
+        title: 'QUESTION 2',
+        instructions: 'Each question carries 05 marks. Answer any three out of Q.2 to Q.5.',
+        marks_per_question: 5,
+        total_questions: 1,
+        compulsory: false
+      },
+      {
+        section_id: 'sec_3',
+        name: 'Q.3',
+        title: 'QUESTION 3',
+        instructions: 'Each question carries 05 marks.',
+        marks_per_question: 5,
+        total_questions: 1,
+        compulsory: false
+      },
+      {
+        section_id: 'sec_4',
+        name: 'Q.4',
+        title: 'QUESTION 4',
+        instructions: 'Each question carries 05 marks.',
+        marks_per_question: 5,
+        total_questions: 1,
+        compulsory: false
+      },
+      {
+        section_id: 'sec_5',
+        name: 'Q.5',
+        title: 'QUESTION 5',
+        instructions: 'Each question carries 05 marks.',
+        marks_per_question: 5,
+        total_questions: 1,
+        compulsory: false
+      }
+    ]);
+    setDifficultyMix({ Easy: 2, Medium: 3, Hard: 1 });
+    setBloomMix({
+      'L1-Remember': 1,
+      'L2-Understand': 3,
+      'L3-Apply': 2,
+      'L4-Analyze': 0,
+      'L5-Evaluate': 0,
+      'L6-Create': 0,
+    });
+    setCoMix({
+      'CO1': 40,
+      'CO2': 35,
+      'CO3': 25,
+      'CO4': 0,
+      'CO5': 0,
+      'CO6': 0,
+    });
+    toast.success('⚡ Loaded Official 20 Marks Autonomous IA Pattern (Q.1 Compulsory + Q.2-Q.5 Choice)!');
+  };
+
   const saveBlueprint = async () => {
     if (!serverOnline) { toast.error('Server offline'); return; }
     setSaving(true);
@@ -2605,9 +2990,19 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
               Faculty / Paper Setter Portal · Outcome-Based Education (OBE) Cognitive & Outcome Matrix
             </div>
           </div>
-          <button className="btn btn-primary" onClick={saveBlueprint} disabled={saving}>
-            {saving ? '↻ Saving...' : '💾 Save Blueprint Pattern'}
-          </button>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ borderColor: 'var(--amber)', color: 'var(--amber)', fontSize: 12, padding: '6px 12px' }}
+              onClick={load20MarkIaPreset}
+            >
+              ⚡ 20M Autonomous IA Pattern (VPPCOE Official)
+            </button>
+            <button className="btn btn-primary" onClick={saveBlueprint} disabled={saving}>
+              {saving ? '↻ Saving...' : '💾 Save Blueprint Pattern'}
+            </button>
+          </div>
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 16 }}>
@@ -3394,18 +3789,38 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
   const [selectedDifficulty, setSelectedDifficulty] = useState('All');
   const [selectedCo, setSelectedCo] = useState('All');
 
-  // College Header and Print Permissions State
+  // Paper view mode and result storage
+  const [paperResult, setPaperResult] = useState(null);
+  const [paperViewMode, setPaperViewMode] = useState('autonomous');
+  const [autoDurationEnabled, setAutoDurationEnabled] = useState(true);
+
+  // College Header and Print Permissions State (Defaults tailored for Autonomous 20 Marks IA)
   const [includeCollegeHeader, setIncludeCollegeHeader] = useState(true);
   const [showHeaderConfig, setShowHeaderConfig] = useState(false);
   const [instituteName, setInstituteName] = useState("Vasantdada Patil Pratishthan's College of Engineering and Visual Arts");
   const [autonomousStatus, setAutonomousStatus] = useState("An Autonomous Institute | Approved by AICTE, New Delhi | NBA Accredited");
   const [departmentName, setDepartmentName] = useState("Department of Information Technology");
-  const [examTitle, setExamTitle] = useState("END SEMESTER EXAMINATION 2026");
+  const [examTitle, setExamTitle] = useState("INTERNAL ASSESSMENT - I (IA-I) EXAMINATION SH-2026");
   const [branchName, setBranchName] = useState("Information Technology");
-  const [semesterName, setSemesterName] = useState("Semester VI");
-  const [durationStr, setDurationStr] = useState("2 Hours");
+  const [semesterName, setSemesterName] = useState("Class / Sem: BE / VII");
+  const [durationStr, setDurationStr] = useState("1 Hour");
   const [includeInstructions, setIncludeInstructions] = useState(true);
-  const [customInstructions, setCustomInstructions] = useState("1. All questions are compulsory unless specified.\n2. Figures to the right indicate full marks.\n3. Assume suitable data if necessary.");
+  const [customInstructions, setCustomInstructions] = useState(
+    "1. Question No. 1 is compulsory.\n2. Answer any three out of remaining four questions.\n3. Each question carries 05 marks.\n4. Assume suitable data wherever required but justify the same."
+  );
+
+  const handleMarksChange = (newMarks) => {
+    const m = Math.max(1, parseInt(newMarks) || 20);
+    setSelectedMarks(m);
+    if (autoDurationEnabled) {
+      const fmt = getAutoExamFormatByMarks(m);
+      setDurationStr(fmt.duration);
+      setExamTitle(fmt.examTitle);
+      setCustomInstructions(fmt.instructions);
+      setSemesterName(fmt.semester);
+      setBranchName(fmt.branch);
+    }
+  };
 
   const addEdgeLog = (tag, msg) => {
     setEdgeLogs(prev => [...prev, { id: Date.now() + Math.random(), time: now(), tag, msg }]);
@@ -3423,11 +3838,13 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
       setPinAuthenticated(false);
       setTimeLockValid(null);
       setPaperLines([]);
+      setPaperResult(null);
       setShredDone(false);
       setShredProgress(0);
       toast.success('Key Switch energized! Present USB token to continue.');
     } else {
       setPrinting(false);
+      setPaperResult(null);
       toast.error('Key Switch OPEN — access denied.');
     }
   };
@@ -3516,6 +3933,7 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
         throw new Error(result.logs?.slice(-1)[0]?.msg || 'Edge print failed');
       }
 
+      setPaperResult(result);
       result.logs.forEach(l => addEdgeLog(l.tag, l.msg));
 
       // Stream paper lines
@@ -3568,6 +3986,7 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
     addEdgeLog('SHREDDER', 'tmpfs_sandbox shredded. All decrypted data DESTROYED from memory.');
     addEdgeLog('SHREDDER', 'Zero-Knowledge state restored. Private key buffers purged via gc.collect().');
     setPaperLines([]);
+    setPaperResult(null);
     setShredDone(true);
     setShredProgress(0);
     setShredding(false);
@@ -3663,17 +4082,48 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
               className="inp"
               style={{ width: 80, textAlign: 'center', padding: '6px 10px', fontSize: 14, fontWeight: 800, color: 'var(--amber)' }}
               value={selectedMarks}
-              onChange={e => setSelectedMarks(Math.max(1, parseInt(e.target.value) || 10))}
+              onChange={e => handleMarksChange(e.target.value)}
               min={1}
               max={maxAvailableMarks || 100}
             />
           </div>
         </div>
 
+        {/* Dynamic Duration Status Banner */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(245, 158, 11, 0.08)', border: '1px solid rgba(245, 158, 11, 0.25)', borderRadius: 8, padding: '8px 12px', fontSize: 12, flexWrap: 'wrap', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--amber)', fontWeight: 600 }}>
+            <span>⏱️ Exam Duration:</span>
+            <span style={{ color: '#fff', background: 'rgba(245, 158, 11, 0.35)', padding: '2px 8px', borderRadius: 4, fontFamily: 'monospace', fontWeight: 800 }}>
+              {durationStr}
+            </span>
+            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              ({selectedMarks <= 20 ? '1 Hour for 20M Autonomous IA' : selectedMarks <= 40 ? '1.5 Hours for 40M Mid-Sem' : selectedMarks <= 60 ? '2 Hours for 60M' : '3 Hours for 80+M End-Sem'})
+            </span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <label style={{ fontSize: 11, color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={autoDurationEnabled}
+                onChange={e => setAutoDurationEnabled(e.target.checked)}
+              />
+              Auto-sync duration with marks
+            </label>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ fontSize: 11, padding: '3px 8px', color: 'var(--cyan)' }}
+              onClick={() => setShowHeaderConfig(!showHeaderConfig)}
+            >
+              ⚙️ Customize Format
+            </button>
+          </div>
+        </div>
+
         {/* Quick Presets */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: 8 }}>
           <span style={{ fontSize: 11, color: 'var(--text-secondary)', fontWeight: 600 }}>Quick Mark Presets:</span>
-          {[10, 20, 30, 40, 50, maxAvailableMarks].filter((m, i, arr) => m > 0 && arr.indexOf(m) === i).map(m => (
+          {[10, 20, 30, 40, 50, 60, 80, maxAvailableMarks].filter((m, i, arr) => m > 0 && arr.indexOf(m) === i).map(m => (
             <button
               key={m}
               type="button"
@@ -3684,11 +4134,12 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
                 borderRadius: 6,
                 background: selectedMarks === m ? 'rgba(0, 242, 254, 0.2)' : 'rgba(255,255,255,0.05)',
                 borderColor: selectedMarks === m ? 'var(--cyan)' : 'rgba(255,255,255,0.1)',
-                color: selectedMarks === m ? 'var(--cyan)' : 'var(--text-muted)'
+                color: selectedMarks === m ? 'var(--cyan)' : 'var(--text-muted)',
+                fontWeight: selectedMarks === m ? 700 : 500
               }}
-              onClick={() => setSelectedMarks(m)}
+              onClick={() => handleMarksChange(m)}
             >
-              {m === maxAvailableMarks ? `Full Exam (${m}M)` : `${m} Marks`}
+              {m === 20 ? `⭐ 20M (Autonomous IA)` : m === maxAvailableMarks ? `Full Vault (${m}M)` : `${m} Marks`}
             </button>
           ))}
         </div>
@@ -3950,54 +4401,104 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
 
         {/* Right column: Printer + Shredder */}
         <div style={{ display:'flex', flexDirection:'column', gap:16 }}>
-          {/* Thermal Printer */}
-          <div className="printer-shell">
-            <div className="printer-top">
-              <span className="printer-label">SECURESTAMP THERMAL PRINTER</span>
-              <div className="printer-leds">
-                <div className={`p-led ${pinAuthenticated ? 'p-led-green' : 'p-led-off'}`} />
-                <div className={`p-led ${printing ? 'p-led-amber' : 'p-led-off'}`} style={{ animation: printing ? 'blink 0.8s infinite' : 'none' }} />
-                <div className="p-led p-led-off" />
+          {/* Format Switcher & Paper Controls */}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+            <div className="view-mode-tabs">
+              <button
+                type="button"
+                className={`view-mode-btn ${paperViewMode === 'autonomous' ? 'active' : ''}`}
+                onClick={() => setPaperViewMode('autonomous')}
+              >
+                📄 Official Autonomous Paper (A4)
+              </button>
+              <button
+                type="button"
+                className={`view-mode-btn ${paperViewMode === 'thermal' ? 'active' : ''}`}
+                onClick={() => setPaperViewMode('thermal')}
+              >
+                🧾 Thermal Receipt Spool
+              </button>
+            </div>
+            {paperLines.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ fontSize: 11, padding: '5px 12px', borderColor: 'var(--amber)', color: 'var(--amber)', display: 'flex', alignItems: 'center', gap: 6 }}
+                onClick={() => window.print()}
+                title="Print Paper or Save as PDF"
+              >
+                🖨️ Print / Save PDF
+              </button>
+            )}
+          </div>
+
+          {/* Paper View Container */}
+          {paperViewMode === 'autonomous' ? (
+            <AutonomousPaperView
+              paperResult={paperResult}
+              paperLines={paperLines}
+              instituteName={instituteName}
+              autonomousStatus={autonomousStatus}
+              departmentName={departmentName}
+              examTitle={examTitle}
+              branchName={branchName}
+              semesterName={semesterName}
+              durationStr={durationStr}
+              selectedMarks={selectedMarks}
+              activeSubject={activeSubject}
+              includeInstructions={includeInstructions}
+              customInstructions={customInstructions}
+              printing={printing}
+            />
+          ) : (
+            <div className="printer-shell">
+              <div className="printer-top">
+                <span className="printer-label">SECURESTAMP THERMAL PRINTER</span>
+                <div className="printer-leds">
+                  <div className={`p-led ${pinAuthenticated ? 'p-led-green' : 'p-led-off'}`} />
+                  <div className={`p-led ${printing ? 'p-led-amber' : 'p-led-off'}`} style={{ animation: printing ? 'blink 0.8s infinite' : 'none' }} />
+                  <div className="p-led p-led-off" />
+                </div>
+              </div>
+              <div className="paper-slot" ref={paperRef}>
+                {paperLines.length === 0 ? (
+                  <div style={{ textAlign:'center', padding:'40px 0', color:'#999', fontSize:13 }}>
+                    {printing ? '⟳ Printing...' : 'No paper loaded. Press Thermal Print to begin.'}
+                  </div>
+                ) : (
+                  <>
+                    {includeCollegeHeader && (
+                      <div style={{ textAlign: 'center', marginBottom: 12, paddingBottom: 10, borderBottom: '2px dashed #444' }}>
+                        <img
+                          src="/college_header_logo.png"
+                          alt="College Logo"
+                          className="thermal-banner-img"
+                          onError={(e) => { e.target.style.display = 'none'; }}
+                        />
+                        <div style={{ fontSize: 10.5, fontWeight: 800, color: '#111', marginTop: 4, textTransform: 'uppercase', letterSpacing: 0.5 }}>
+                          {instituteName}
+                        </div>
+                        <div style={{ fontSize: 9.5, color: '#333', fontWeight: 600 }}>
+                          {departmentName}
+                        </div>
+                        <div style={{ fontSize: 9, color: '#555', marginTop: 2 }}>
+                          {examTitle} • {durationStr}
+                        </div>
+                      </div>
+                    )}
+                    {paperLines.map((line, i) => (
+                      <div key={i} className="paper-line" style={{ animationDelay:`${i * 0.02}s` }}>
+                        {line || ' '}
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+              <div className="printer-bottom">
+                <div className="paper-exit" />
               </div>
             </div>
-            <div className="paper-slot" ref={paperRef}>
-              {paperLines.length === 0 ? (
-                <div style={{ textAlign:'center', padding:'40px 0', color:'#999', fontSize:13 }}>
-                  {printing ? '⟳ Printing...' : 'No paper loaded. Press Thermal Print to begin.'}
-                </div>
-              ) : (
-                <>
-                  {includeCollegeHeader && (
-                    <div style={{ textAlign: 'center', marginBottom: 12, paddingBottom: 10, borderBottom: '2px dashed #444' }}>
-                      <img
-                        src="/college_header_logo.png"
-                        alt="College Logo"
-                        className="thermal-banner-img"
-                        onError={(e) => { e.target.style.display = 'none'; }}
-                      />
-                      <div style={{ fontSize: 10.5, fontWeight: 800, color: '#111', marginTop: 4, textTransform: 'uppercase', letterSpacing: 0.5 }}>
-                        {instituteName}
-                      </div>
-                      <div style={{ fontSize: 9.5, color: '#333', fontWeight: 600 }}>
-                        {departmentName}
-                      </div>
-                      <div style={{ fontSize: 9, color: '#555', marginTop: 2 }}>
-                        {examTitle} • {durationStr}
-                      </div>
-                    </div>
-                  )}
-                  {paperLines.map((line, i) => (
-                    <div key={i} className="paper-line" style={{ animationDelay:`${i * 0.02}s` }}>
-                      {line || ' '}
-                    </div>
-                  ))}
-                </>
-              )}
-            </div>
-            <div className="printer-bottom">
-              <div className="paper-exit" />
-            </div>
-          </div>
+          )}
 
           {/* RAM Shredder */}
           <div className="shredder-card" style={{ position:'relative', overflow:'hidden' }}>

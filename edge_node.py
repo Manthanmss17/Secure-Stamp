@@ -140,8 +140,9 @@ def decrypt_and_assemble_in_ram(
     private_key,
     payload: Dict[str, Any],
     header_info: Optional[Dict[str, Any]] = None,
-    blueprint: Optional[Dict[str, Any]] = None
-) -> str:
+    blueprint: Optional[Dict[str, Any]] = None,
+    return_questions: bool = False
+):
     """
     Decryption occurs strictly inside simulated RAM disk (./tmpfs_sandbox).
     Unwraps AES keys using RSA Private Key and decrypts AES-256-GCM ciphertext blocks.
@@ -190,6 +191,21 @@ def decrypt_and_assemble_in_ram(
 
     # Assemble paper text layout
     paper_lines = []
+    total_marks = payload.get("total_marks", 20)
+    
+    # ── Dynamic Duration Calculation Based on Marks ──
+    if total_marks <= 20:
+        auto_duration = "1 Hour"
+        auto_exam_title = "INTERNAL ASSESSMENT - I (IA-I) EXAMINATION SH-2026"
+    elif total_marks <= 40:
+        auto_duration = "1 Hour 30 Minutes"
+        auto_exam_title = "MID-SEMESTER ASSESSMENT EXAMINATION"
+    elif total_marks <= 60:
+        auto_duration = "2 Hours"
+        auto_exam_title = "SEMESTER ASSESSMENT EXAMINATION"
+    else:
+        auto_duration = "3 Hours"
+        auto_exam_title = "END SEMESTER AUTONOMOUS EXAMINATION"
     
     # ── 1. COLLEGE EXAMINATION HEADER ──
     hdr = header_info or {}
@@ -199,10 +215,10 @@ def decrypt_and_assemble_in_ram(
     autonomous = hdr.get("autonomous_status", "(An Autonomous Institute - Affiliated to University of Mumbai)")
     accreditation = hdr.get("accreditation", "NAAC 'A' Grade Accredited, ISO 9001:2015 Certified")
     dept = hdr.get("department", "Department of Information Technology (NBA Accredited)")
-    exam_title = hdr.get("exam_title", "END SEMESTER EXAMINATION - WINTER 2026")
+    exam_title = hdr.get("exam_title") or auto_exam_title
     branch = hdr.get("branch", "B.Tech Information Technology")
-    semester = hdr.get("semester", "Semester VII")
-    duration = hdr.get("duration", "2 Hours 30 Minutes")
+    semester = hdr.get("semester", "Class / Sem: BE / VII")
+    duration = hdr.get("duration") or auto_duration
     show_instructions = hdr.get("include_instructions", True)
 
     paper_lines.append("=================================================================")
@@ -214,9 +230,9 @@ def decrypt_and_assemble_in_ram(
         paper_lines.append(f" {dept[:63]}")
         paper_lines.append("=================================================================")
         paper_lines.append(f" EXAMINATION:   {exam_title}")
-        paper_lines.append(f" PROGRAM/BRANCH:{branch} ({semester})")
+        paper_lines.append(f" PROGRAM/CLASS: {branch} ({semester})")
         paper_lines.append(f" SUBJECT:       {payload['subject']}")
-        paper_lines.append(f" DURATION:      {duration}   |   MAX MARKS: {payload['total_marks']}")
+        paper_lines.append(f" DURATION:      {duration}   |   MAX MARKS: {total_marks}")
         paper_lines.append(f" PAPER ID:      {payload['paper_id']}")
         paper_lines.append(f" SESSION:       {payload['valid_from'][:10]} ({payload['valid_from'][11:16]} to {payload['valid_until'][11:16]} UTC)")
         paper_lines.append(f" ENTROPY SEED:  {payload['entropy_seed'][:16]}...")
@@ -233,13 +249,21 @@ def decrypt_and_assemble_in_ram(
                 else:
                     instructions = [str(raw_inst)]
             else:
-                instructions = [
-                    "1. Question No. 1 is compulsory.",
-                    "2. Attempt any TWO questions from Question No. 2, 3 and 4.",
-                    "3. Assume suitable data wherever necessary and state it clearly.",
-                    "4. Figures to the right indicate full marks."
-                ]
-            paper_lines.append(" GENERAL INSTRUCTIONS:")
+                if total_marks <= 25:
+                    instructions = [
+                        "1. Question No. 1 is compulsory.",
+                        "2. Answer any three out of remaining four questions.",
+                        "3. Each question carries 05 marks.",
+                        "4. Assume suitable data wherever required but justify the same."
+                    ]
+                else:
+                    instructions = [
+                        "1. Question No. 1 is compulsory.",
+                        "2. Attempt any TWO questions from Question No. 2, 3 and 4.",
+                        "3. Assume suitable data wherever necessary and state it clearly.",
+                        "4. Figures to the right indicate full marks."
+                    ]
+            paper_lines.append(" N.B. / GENERAL INSTRUCTIONS:")
             for inst in instructions:
                 paper_lines.append(f"   {inst}")
             paper_lines.append("=================================================================\n")
@@ -250,13 +274,56 @@ def decrypt_and_assemble_in_ram(
         paper_lines.append(f" PAPER ID:      {payload['paper_id']}")
         paper_lines.append(f" SUBJECT:       {payload['subject']}")
         paper_lines.append(f" TOTAL MARKS:   {payload['total_marks']}")
+        paper_lines.append(f" DURATION:      {duration}")
         paper_lines.append(f" SESSION WINDOW: {payload['valid_from'][:19]} TO {payload['valid_until'][:19]}")
         paper_lines.append(f" ENTROPY SEED:  {payload['entropy_seed'][:16]}...")
         paper_lines.append("-----------------------------------------------------------------\n")
 
     # ── 2. SECTIONS & QUESTIONS ──
     sections = (blueprint or {}).get("sections")
-    if sections and len(sections) > 0:
+    if total_marks <= 25:
+        # Autonomous 5-Column Question Grid Table
+        paper_lines.append("+-------+--------------------------------------+-------+-----+----+")
+        paper_lines.append("| Q. No | Questions                            | Marks | CO  | BL |")
+        paper_lines.append("+-------+--------------------------------------+-------+-----+----+")
+        
+        q_pool = list(decrypted_questions)
+        short_qs = [q for q in q_pool if q.get('marks', 0) <= 2]
+        long_qs = [q for q in q_pool if q.get('marks', 0) > 2]
+        
+        if len(short_qs) >= 2:
+            paper_lines.append("| Q.1   | Answer the following:                |       |     |    |")
+            for sub_i, sq in enumerate(short_qs[:3]):
+                sub_label = chr(ord('a') + sub_i)
+                co_val = sq.get('co_mapping', 'CO1')
+                bl_val = sq.get('bloom_level', 'L2')[:2]
+                clean_txt = sq['content'].replace('\n', ' ')[:36]
+                paper_lines.append(f"|   {sub_label}.  | {clean_txt:<36} |   {sq['marks']:<3} | {co_val:<3} | {bl_val:<2} |")
+            paper_lines.append("+-------+--------------------------------------+-------+-----+----+")
+            
+            rem_qs = long_qs + short_qs[3:]
+            for idx_rem, lq in enumerate(rem_qs, 2):
+                q_label = f"Q.{idx_rem}"
+                co_val = lq.get('co_mapping', 'CO1')
+                bl_val = lq.get('bloom_level', 'L2')[:2]
+                clean_txt = lq['content'].replace('\n', ' ')
+                txt_chunks = [clean_txt[i:i+36] for i in range(0, min(len(clean_txt), 108), 36)] or [clean_txt[:36]]
+                paper_lines.append(f"| {q_label:<5} | {txt_chunks[0]:<36} |   {lq['marks']:<3} | {co_val:<3} | {bl_val:<2} |")
+                for ch in txt_chunks[1:]:
+                    paper_lines.append(f"|       | {ch:<36} |       |     |    |")
+                paper_lines.append("+-------+--------------------------------------+-------+-----+----+")
+        else:
+            for idx_q, q in enumerate(q_pool, 1):
+                q_label = f"Q.{idx_q}"
+                co_val = q.get('co_mapping', 'CO1')
+                bl_val = q.get('bloom_level', 'L2')[:2]
+                clean_txt = q['content'].replace('\n', ' ')
+                txt_chunks = [clean_txt[i:i+36] for i in range(0, min(len(clean_txt), 108), 36)] or [clean_txt[:36]]
+                paper_lines.append(f"| {q_label:<5} | {txt_chunks[0]:<36} |   {q['marks']:<3} | {co_val:<3} | {bl_val:<2} |")
+                for ch in txt_chunks[1:]:
+                    paper_lines.append(f"|       | {ch:<36} |       |     |    |")
+                paper_lines.append("+-------+--------------------------------------+-------+-----+----+")
+    elif sections and len(sections) > 0:
         q_pool = list(decrypted_questions)
         q_ptr = 0
         for s_idx, sec in enumerate(sections, 1):
@@ -342,9 +409,12 @@ def decrypt_and_assemble_in_ram(
         blooms_str = ", ".join(sorted(co_summary[co]["blooms"]))
         paper_lines.append(f"  * {co}: {co_summary[co]['marks']} Marks [{blooms_str}]")
     paper_lines.append("-----------------------------------------------------------------")
+    paper_lines.append(" DOCUMENT CODE: VPPCOE&VA-DM-ES-FF-02-00-29/12/2023 | Page 1 of 1")
     paper_lines.append("\n================ END OF EXAMINATION PAPER ================")
     
     assembled_paper = "\n".join(paper_lines)
+    if return_questions:
+        return assembled_paper, decrypted_questions
     return assembled_paper
 
 

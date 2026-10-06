@@ -834,11 +834,12 @@ def simulate_edge_print(req: EdgePrintRequest):
         active_bp = req.blueprint or ing.get_paper_blueprint(req.subject)
 
         # 6. Decrypt in RAM sandbox and format with College Header & Blueprint
-        assembled = en.decrypt_and_assemble_in_ram(
+        assembled, decrypted_questions = en.decrypt_and_assemble_in_ram(
             private_key,
             payload,
             header_info=req.header_info,
-            blueprint=active_bp
+            blueprint=active_bp,
+            return_questions=True
         )
         logs.append({"tag": "VAULT", "msg": "AES-256-GCM decryption complete inside tmpfs_sandbox RAM disk."})
 
@@ -857,6 +858,7 @@ def simulate_edge_print(req: EdgePrintRequest):
             "status": "SUCCESS",
             "paper_id": payload["paper_id"],
             "paper_lines": spool_lines,
+            "questions": decrypted_questions,
             "logs": logs,
             "entropy_seed": payload["entropy_seed"]
         }
