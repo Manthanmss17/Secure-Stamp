@@ -926,30 +926,70 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
   const [uploadedMeta, setUploadedMeta] = useState(null);
   const [showSecurityDetails, setShowSecurityDetails] = useState(false);
 
-  // Friendly Question Pool Builder (Card-by-card)
+  // Question Pool Builder with 20 Marks Autonomous Table Format
+  const [builderViewMode, setBuilderViewMode] = useState('table'); // 'table' (Autonomous 5-Col Grid) | 'cards'
   const [builderQuestions, setBuilderQuestions] = useState([
     {
       id: 1,
-      content: "Explain how Zero-Trust Ephemeral Exam Printing prevents examination paper leaks in autonomous colleges.",
-      marks: 10,
+      q_label: '1.a',
+      content: "Differentiate between Information Retrieval and Data Retrieval.",
+      marks: 2,
+      difficulty: "Easy",
+      bloom_level: "L3-Apply",
+      co_mapping: "CO1"
+    },
+    {
+      id: 2,
+      q_label: '1.b',
+      content: "Differentiate between a Web Browser and a Search Engine.",
+      marks: 2,
+      difficulty: "Easy",
+      bloom_level: "L3-Apply",
+      co_mapping: "CO1"
+    },
+    {
+      id: 3,
+      q_label: '1.c',
+      content: "Define Information Retrieval.",
+      marks: 1,
+      difficulty: "Easy",
+      bloom_level: "L1-Remember",
+      co_mapping: "CO1"
+    },
+    {
+      id: 4,
+      q_label: '2',
+      content: "Explain the major components of an Information System.",
+      marks: 5,
       difficulty: "Medium",
       bloom_level: "L2-Understand",
       co_mapping: "CO1"
     },
     {
-      id: 2,
-      content: "Describe how os.urandom memory shredding prevents forensic recovery of question buffers from RAM.",
-      marks: 10,
-      difficulty: "Hard",
-      bloom_level: "L4-Analyze",
+      id: 5,
+      q_label: '3',
+      content: "Explain the taxonomy of Information Retrieval Models.",
+      marks: 5,
+      difficulty: "Medium",
+      bloom_level: "L2-Understand",
       co_mapping: "CO2"
     },
     {
-      id: 3,
-      content: "State the role of the GPIO Pin 17 Physical Hardware Key Switch in authenticating edge thermal print nodes.",
+      id: 6,
+      q_label: '4',
+      content: "Explain the Vector Space Model.",
       marks: 5,
-      difficulty: "Easy",
-      bloom_level: "L1-Remember",
+      difficulty: "Medium",
+      bloom_level: "L2-Understand",
+      co_mapping: "CO2"
+    },
+    {
+      id: 7,
+      q_label: '5',
+      content: "Explain Query and Types of Query Language with suitable examples.",
+      marks: 5,
+      difficulty: "Medium",
+      bloom_level: "L2-Understand",
       co_mapping: "CO3"
     }
   ]);
@@ -1020,6 +1060,7 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
       ...prev,
       {
         id: nextNum,
+        q_label: `${nextNum}`,
         content: '',
         marks: 5,
         difficulty: 'Medium',
@@ -1028,6 +1069,66 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
       }
     ]);
     toast.success(`Added Question #${nextNum} to pool!`);
+  };
+
+  const addSubQuestion = (parentPrefix = '1') => {
+    const nextNum = builderQuestions.length + 1;
+    const existingSubs = builderQuestions.filter(q => (q.q_label || '').startsWith(parentPrefix + '.'));
+    const nextSubChar = String.fromCharCode(97 + existingSubs.length); // 'a', 'b', 'c', 'd'
+    const defaultCo = coOption === 'custom' && customCos.length > 0 ? customCos[0].split(':')[0].trim() : 'CO1';
+    setBuilderQuestions(prev => [
+      ...prev,
+      {
+        id: nextNum,
+        q_label: `${parentPrefix}.${nextSubChar}`,
+        content: '',
+        marks: 2,
+        difficulty: 'Easy',
+        bloom_level: 'L3-Apply',
+        co_mapping: defaultCo
+      }
+    ]);
+    toast.success(`Added Sub-Question Q.${parentPrefix}.${nextSubChar} (2 Marks)!`);
+  };
+
+  const addMainQuestion = () => {
+    const nextNum = builderQuestions.length + 1;
+    let maxMain = 1;
+    builderQuestions.forEach(q => {
+      const match = (q.q_label || '').match(/^(\d+)/);
+      if (match) {
+        const n = parseInt(match[1]);
+        if (n > maxMain) maxMain = n;
+      }
+    });
+    const nextMain = maxMain + 1;
+    const defaultCo = coOption === 'custom' && customCos.length > 0 ? customCos[0].split(':')[0].trim() : 'CO2';
+    setBuilderQuestions(prev => [
+      ...prev,
+      {
+        id: nextNum,
+        q_label: `${nextMain}`,
+        content: '',
+        marks: 5,
+        difficulty: 'Medium',
+        bloom_level: 'L2-Understand',
+        co_mapping: defaultCo
+      }
+    ]);
+    toast.success(`Added Main Question Q.${nextMain} (5 Marks)!`);
+  };
+
+  const load20MarkIaFormat = () => {
+    setBuilderQuestions([
+      { id: 1, q_label: '1.a', content: "Differentiate between Information Retrieval and Data Retrieval.", marks: 2, difficulty: "Easy", bloom_level: "L3-Apply", co_mapping: "CO1" },
+      { id: 2, q_label: '1.b', content: "Differentiate between a Web Browser and a Search Engine.", marks: 2, difficulty: "Easy", bloom_level: "L3-Apply", co_mapping: "CO1" },
+      { id: 3, q_label: '1.c', content: "Define Information Retrieval.", marks: 1, difficulty: "Easy", bloom_level: "L1-Remember", co_mapping: "CO1" },
+      { id: 4, q_label: '2', content: "Explain the major components of an Information System.", marks: 5, difficulty: "Medium", bloom_level: "L2-Understand", co_mapping: "CO1" },
+      { id: 5, q_label: '3', content: "Explain the taxonomy of Information Retrieval Models.", marks: 5, difficulty: "Medium", bloom_level: "L2-Understand", co_mapping: "CO2" },
+      { id: 6, q_label: '4', content: "Explain the Vector Space Model.", marks: 5, difficulty: "Medium", bloom_level: "L2-Understand", co_mapping: "CO2" },
+      { id: 7, q_label: '5', content: "Explain Query and Types of Query Language with suitable examples.", marks: 5, difficulty: "Medium", bloom_level: "L2-Understand", co_mapping: "CO3" }
+    ]);
+    toast.success('⚡ Loaded 20 Marks Autonomous Format (Q1 [a,b,c] + Q2-Q5)!');
   };
 
   const updateBuilderQuestion = (idx, field, val) => {
@@ -1112,7 +1213,8 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
           }
 
           questionsList.push({
-            question_id: `Q-POOL-${i + 101}`,
+            question_id: q.q_label ? `Q.${q.q_label}` : `Q-POOL-${i + 101}`,
+            q_label: q.q_label || `${i + 1}`,
             subject: typedSubject,
             topic: 'General',
             difficulty: q.difficulty || 'Medium',
@@ -1510,171 +1612,351 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
           </button>
         </div>
 
-        {/* ── MODE 1: INTERACTIVE QUESTION BUILDER ── */}
+        {/* ── MODE 1: INTERACTIVE QUESTION BUILDER (AUTONOMOUS FORMAT) ── */}
         {inputMode === 'builder' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            {/* Pool Metrics Strip */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'var(--bg-glass-h)', padding: '12px 18px', borderRadius: 12, border: '1px solid var(--border)', flexWrap: 'wrap', gap: 10 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+            {/* Autonomous Format Header Toolbar */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'var(--bg-glass-h)', padding: '12px 18px', borderRadius: 12, border: '1px solid var(--border)', flexWrap: 'wrap', gap: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  style={{ background: 'linear-gradient(135deg, rgba(139, 92, 246, 0.25), rgba(6, 182, 212, 0.25))', borderColor: 'var(--violet)', color: 'var(--text-primary)', fontWeight: 800, fontSize: 12.5, padding: '7px 14px' }}
+                  onClick={load20MarkIaFormat}
+                  title="Load official VPPCOE Autonomous 20M Internal Assessment format with Q1 (a,b,c) and Q2-Q5"
+                >
+                  ⚡ Load 20M Autonomous Format (VPPCOE Official)
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ border: '1px solid var(--border)', fontSize: 12, padding: '6px 12px', color: 'var(--cyan)' }}
+                  onClick={addMainQuestion}
+                  title="Add next main question (5 Marks)"
+                >
+                  ➕ Add Main Question (5M)
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ border: '1px solid var(--border)', fontSize: 12, padding: '6px 12px', color: 'var(--amber)' }}
+                  onClick={() => addSubQuestion('1')}
+                  title="Add sub-question under Q.1 (e.g. 1.d - 2M)"
+                >
+                  ➕ Add Sub-Part (e.g. 1.d)
+                </button>
+              </div>
+
+              {/* View Switcher: Table Grid vs Cards */}
+              <div style={{ display: 'flex', background: 'var(--bg-deep)', padding: 3, borderRadius: 10, border: '1px solid var(--border)' }}>
+                <button
+                  type="button"
+                  className={`filter-btn ${builderViewMode === 'table' ? 'active' : ''}`}
+                  style={{ padding: '6px 12px', fontSize: 11.5, borderRadius: 8 }}
+                  onClick={() => setBuilderViewMode('table')}
+                  title="Autonomous 5-Column Table Format (Q.No | Questions | Marks | CO | BL)"
+                >
+                  📋 5-Column Grid View
+                </button>
+                <button
+                  type="button"
+                  className={`filter-btn ${builderViewMode === 'cards' ? 'active' : ''}`}
+                  style={{ padding: '6px 12px', fontSize: 11.5, borderRadius: 8 }}
+                  onClick={() => setBuilderViewMode('cards')}
+                  title="Card by card detailed view"
+                >
+                  🃏 Cards View
+                </button>
+              </div>
+            </div>
+
+            {/* Pool Metrics Strip & Autonomous Rule Helper */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'rgba(6, 182, 212, 0.05)', padding: '10px 16px', borderRadius: 10, border: '1px solid rgba(6, 182, 212, 0.2)', flexWrap: 'wrap', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
                 <span style={{ fontWeight: 800, fontSize: 13, color: 'var(--text-primary)' }}>
                   Question Pool: {builderQuestions.length} Questions
                 </span>
                 <span style={{ color: 'var(--amber)', fontWeight: 800, fontSize: 13 }}>
                   Total: {builderQuestions.reduce((s, q) => s + (Number(q.marks) || 0), 0)} Marks
                 </span>
+                <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                  (Autonomous Scheme: Q.1 Compulsory [5M] + Any 3 of Q.2–Q.5 [15M] = <strong>20 Marks Max</strong>)
+                </span>
               </div>
-              <div style={{ display: 'flex', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 6 }}>
                 <span className="tag tag-easy">🟢 {builderQuestions.filter(q => q.difficulty === 'Easy').length} Easy</span>
-                <span className="tag tag-medium">🟡 {builderQuestions.filter(q => q.difficulty === 'Medium').length} Medium</span>
+                <span className="tag tag-medium">🟡 {builderQuestions.filter(q => q.difficulty === 'Medium').length} Med</span>
                 <span className="tag tag-hard">🔴 {builderQuestions.filter(q => q.difficulty === 'Hard').length} Hard</span>
               </div>
             </div>
 
-            {/* Question Cards List */}
-            {builderQuestions.map((q, idx) => (
-              <div key={idx} className="builder-card">
-                <div className="builder-header">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <span style={{ width: 28, height: 28, borderRadius: '50%', background: 'var(--violet)', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, fontSize: 12 }}>
-                      {idx + 1}
-                    </span>
-                    <span style={{ fontWeight: 800, fontSize: 14, color: 'var(--text-primary)' }}>
-                      Question #{idx + 1}
-                    </span>
-                    <span className="badge badge-cyan" style={{ fontSize: 10, padding: '2px 8px' }}>
-                      {q.difficulty || 'Medium'}
-                    </span>
-                    <span className="tag tag-co">
-                      {q.co_mapping || 'CO1'}
-                    </span>
-                  </div>
+            {/* ── VIEW 1: 5-COLUMN TABLE GRID (AUTONOMOUS FORMAT) ── */}
+            {builderViewMode === 'table' ? (
+              <div className="builder-grid-wrapper">
+                <table className="builder-grid-table">
+                  <thead>
+                    <tr>
+                      <th style={{ width: 85, textAlign: 'center' }}>Q. No</th>
+                      <th>Questions</th>
+                      <th style={{ width: 95, textAlign: 'center' }}>Marks</th>
+                      <th style={{ width: 100, textAlign: 'center' }}>CO</th>
+                      <th style={{ width: 130, textAlign: 'center' }}>BL (Bloom)</th>
+                      <th style={{ width: 100, textAlign: 'center' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {builderQuestions.map((q, idx) => (
+                      <tr key={idx}>
+                        <td style={{ textAlign: 'center' }}>
+                          <input
+                            type="text"
+                            className="inp"
+                            style={{ width: 70, textAlign: 'center', fontWeight: 800, padding: '6px 4px', fontSize: 13, color: 'var(--cyan)' }}
+                            value={q.q_label !== undefined ? q.q_label : `${idx + 1}`}
+                            onChange={e => updateBuilderQuestion(idx, 'q_label', e.target.value)}
+                            title="Question Label (e.g. 1.a, 1.b, 2, 3)"
+                          />
+                        </td>
+                        <td>
+                          <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+                            <textarea
+                              rows={2}
+                              style={{
+                                width: '100%',
+                                resize: 'vertical',
+                                padding: '8px 10px',
+                                fontSize: 13,
+                                lineHeight: 1.45,
+                                background: 'var(--bg-deep)',
+                                color: 'var(--text-primary)',
+                                border: '1px solid var(--border)',
+                                borderRadius: 8
+                              }}
+                              placeholder="Enter Question statement here..."
+                              value={q.content}
+                              onChange={e => updateBuilderQuestion(idx, 'content', e.target.value)}
+                            />
+                            <button
+                              type="button"
+                              className="spell-clean-btn"
+                              style={{ padding: '6px 10px', fontSize: 11, whiteSpace: 'nowrap', marginTop: 2 }}
+                              onClick={() => runLiveSpellcheck(q.content, idx)}
+                              title="Automatically fix typing typos in this question"
+                            >
+                              ✨ Fix
+                            </button>
+                          </div>
+                        </td>
+                        <td style={{ textAlign: 'center' }}>
+                          <select
+                            className="inp"
+                            style={{ width: 80, textAlign: 'center', fontWeight: 800, color: 'var(--amber)', padding: '6px 4px' }}
+                            value={Number(q.marks) || 5}
+                            onChange={e => updateBuilderQuestion(idx, 'marks', Number(e.target.value))}
+                          >
+                            <option value={1}>1 M</option>
+                            <option value={2}>2 M</option>
+                            <option value={5}>5 M</option>
+                            <option value={10}>10 M</option>
+                            <option value={20}>20 M</option>
+                          </select>
+                        </td>
+                        <td style={{ textAlign: 'center' }}>
+                          <select
+                            className="inp"
+                            style={{ width: 90, color: 'var(--emerald)', fontWeight: 800, padding: '6px 4px', fontSize: 12 }}
+                            value={q.co_mapping || 'CO1'}
+                            onChange={e => updateBuilderQuestion(idx, 'co_mapping', e.target.value)}
+                          >
+                            {coOption === 'custom' && customCos.length > 0 ? (
+                              customCos.map((c, ci) => {
+                                const tag = c.split(':')[0].trim();
+                                return <option key={ci} value={tag}>{tag}</option>;
+                              })
+                            ) : (
+                              ['CO1', 'CO2', 'CO3', 'CO4', 'CO5', 'CO6'].map(c => (
+                                <option key={c} value={c}>{c}</option>
+                              ))
+                            )}
+                          </select>
+                        </td>
+                        <td style={{ textAlign: 'center' }}>
+                          <select
+                            className="inp"
+                            style={{ width: 120, fontSize: 11, fontWeight: 700, padding: '6px 4px' }}
+                            value={q.bloom_level || 'L2-Understand'}
+                            onChange={e => updateBuilderQuestion(idx, 'bloom_level', e.target.value)}
+                          >
+                            <option value="L1-Remember">L1-Remember</option>
+                            <option value="L2-Understand">L2-Understand</option>
+                            <option value="L3-Apply">L3-Apply</option>
+                            <option value="L4-Analyze">L4-Analyze</option>
+                            <option value="L5-Evaluate">L5-Evaluate</option>
+                            <option value="L6-Create">L6-Create</option>
+                          </select>
+                        </td>
+                        <td style={{ textAlign: 'center' }}>
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            style={{ color: 'var(--pink)', padding: '6px 10px', fontSize: 12 }}
+                            onClick={() => deleteBuilderQuestion(idx)}
+                            disabled={builderQuestions.length <= 1}
+                            title="Remove question from pool"
+                          >
+                            🗑️ Delete
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              /* ── VIEW 2: CARDS LIST ── */
+              builderQuestions.map((q, idx) => (
+                <div key={idx} className="builder-card">
+                  <div className="builder-header">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <span style={{ width: 28, height: 28, borderRadius: '50%', background: 'var(--violet)', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800, fontSize: 12 }}>
+                        {idx + 1}
+                      </span>
+                      <span style={{ fontWeight: 800, fontSize: 14, color: 'var(--text-primary)' }}>
+                        Q. {q.q_label || idx + 1}
+                      </span>
+                      <span className="badge badge-cyan" style={{ fontSize: 10, padding: '2px 8px' }}>
+                        {q.difficulty || 'Medium'}
+                      </span>
+                      <span className="tag tag-co">
+                        {q.co_mapping || 'CO1'}
+                      </span>
+                    </div>
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <button
-                      type="button"
-                      className="spell-clean-btn"
-                      onClick={() => runLiveSpellcheck(q.content, idx)}
-                      title="Automatically fix typing typos in this question"
-                    >
-                      ✨ Auto-Correct Typos
-                    </button>
-                    {builderQuestions.length > 1 && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                       <button
                         type="button"
-                        className="btn btn-ghost"
-                        style={{ color: 'var(--pink)', padding: '4px 8px', fontSize: 13 }}
-                        onClick={() => deleteBuilderQuestion(idx)}
-                        title="Remove question from pool"
+                        className="spell-clean-btn"
+                        onClick={() => runLiveSpellcheck(q.content, idx)}
+                        title="Automatically fix typing typos in this question"
                       >
-                        🗑️ Remove
+                        ✨ Auto-Correct Typos
                       </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Question Content Input */}
-                <div>
-                  <textarea
-                    className="inp"
-                    rows={2}
-                    style={{ width: '100%', resize: 'vertical', lineHeight: 1.5, fontSize: 13.5 }}
-                    placeholder={`Enter Question statement here... (e.g. Define asymmetric encryption and state its benefits)`}
-                    value={q.content}
-                    onChange={e => updateBuilderQuestion(idx, 'content', e.target.value)}
-                  />
-                </div>
-
-                {/* Configuration Controls */}
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, borderTop: '1px solid var(--border)', paddingTop: 10 }}>
-                  {/* Marks Selector */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)' }}>Marks:</span>
-                    <div style={{ display: 'flex', gap: 4 }}>
-                      {[2, 5, 10, 20].map(m => (
+                      {builderQuestions.length > 1 && (
                         <button
-                          key={m}
                           type="button"
-                          className={`builder-pill ${Number(q.marks) === m ? 'active' : ''}`}
-                          onClick={() => updateBuilderQuestion(idx, 'marks', m)}
+                          className="btn btn-ghost"
+                          style={{ color: 'var(--pink)', padding: '4px 8px', fontSize: 13 }}
+                          onClick={() => deleteBuilderQuestion(idx)}
+                          title="Remove question from pool"
                         >
-                          {m}M
+                          🗑️ Remove
                         </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Difficulty Selector */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)' }}>Level:</span>
-                    <div style={{ display: 'flex', gap: 4 }}>
-                      {['Easy', 'Medium', 'Hard'].map(d => (
-                        <button
-                          key={d}
-                          type="button"
-                          className={`builder-pill ${q.difficulty === d ? 'active' : ''}`}
-                          style={{
-                            color: q.difficulty === d ? '#fff' : d === 'Easy' ? 'var(--emerald)' : d === 'Medium' ? 'var(--amber)' : 'var(--pink)'
-                          }}
-                          onClick={() => updateBuilderQuestion(idx, 'difficulty', d)}
-                        >
-                          {d === 'Easy' ? '🟢 Easy' : d === 'Medium' ? '🟡 Med' : '🔴 Hard'}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Bloom Taxonomy Selector */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)' }}>Bloom:</span>
-                    <select
-                      className="inp"
-                      style={{ padding: '4px 8px', fontSize: 11, width: 'auto' }}
-                      value={q.bloom_level || 'L2-Understand'}
-                      onChange={e => updateBuilderQuestion(idx, 'bloom_level', e.target.value)}
-                    >
-                      <option value="L1-Remember">L1-Remember</option>
-                      <option value="L2-Understand">L2-Understand</option>
-                      <option value="L3-Apply">L3-Apply</option>
-                      <option value="L4-Analyze">L4-Analyze</option>
-                      <option value="L5-Evaluate">L5-Evaluate</option>
-                      <option value="L6-Create">L6-Create</option>
-                    </select>
-                  </div>
-
-                  {/* Course Outcome (CO) Selector */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)' }}>CO:</span>
-                    <select
-                      className="inp"
-                      style={{ padding: '4px 8px', fontSize: 11, width: 'auto', color: 'var(--emerald)', fontWeight: 700 }}
-                      value={q.co_mapping || 'CO1'}
-                      onChange={e => updateBuilderQuestion(idx, 'co_mapping', e.target.value)}
-                    >
-                      {coOption === 'custom' && customCos.length > 0 ? (
-                        customCos.map((c, ci) => {
-                          const tag = c.split(':')[0].trim();
-                          return <option key={ci} value={tag}>{tag}</option>;
-                        })
-                      ) : (
-                        ['CO1', 'CO2', 'CO3', 'CO4', 'CO5', 'CO6'].map(c => (
-                          <option key={c} value={c}>{c}</option>
-                        ))
                       )}
-                    </select>
+                    </div>
+                  </div>
+
+                  {/* Question Content Input */}
+                  <div>
+                    <textarea
+                      className="inp"
+                      rows={2}
+                      style={{ width: '100%', resize: 'vertical', lineHeight: 1.5, fontSize: 13.5 }}
+                      placeholder="Enter Question statement here... (e.g. Define asymmetric encryption and state its benefits)"
+                      value={q.content}
+                      onChange={e => updateBuilderQuestion(idx, 'content', e.target.value)}
+                    />
+                  </div>
+
+                  {/* Configuration Controls */}
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, borderTop: '1px solid var(--border)', paddingTop: 10 }}>
+                    {/* Marks Selector */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)' }}>Marks:</span>
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        {[1, 2, 5, 10, 20].map(m => (
+                          <button
+                            key={m}
+                            type="button"
+                            className={`builder-pill ${Number(q.marks) === m ? 'active' : ''}`}
+                            onClick={() => updateBuilderQuestion(idx, 'marks', m)}
+                          >
+                            {m}M
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Bloom Taxonomy Selector */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)' }}>Bloom:</span>
+                      <select
+                        className="inp"
+                        style={{ padding: '4px 8px', fontSize: 11, width: 'auto' }}
+                        value={q.bloom_level || 'L2-Understand'}
+                        onChange={e => updateBuilderQuestion(idx, 'bloom_level', e.target.value)}
+                      >
+                        <option value="L1-Remember">L1-Remember</option>
+                        <option value="L2-Understand">L2-Understand</option>
+                        <option value="L3-Apply">L3-Apply</option>
+                        <option value="L4-Analyze">L4-Analyze</option>
+                        <option value="L5-Evaluate">L5-Evaluate</option>
+                        <option value="L6-Create">L6-Create</option>
+                      </select>
+                    </div>
+
+                    {/* Course Outcome (CO) Selector */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-secondary)' }}>CO:</span>
+                      <select
+                        className="inp"
+                        style={{ padding: '4px 8px', fontSize: 11, width: 'auto', color: 'var(--emerald)', fontWeight: 700 }}
+                        value={q.co_mapping || 'CO1'}
+                        onChange={e => updateBuilderQuestion(idx, 'co_mapping', e.target.value)}
+                      >
+                        {coOption === 'custom' && customCos.length > 0 ? (
+                          customCos.map((c, ci) => {
+                            const tag = c.split(':')[0].trim();
+                            return <option key={ci} value={tag}>{tag}</option>;
+                          })
+                        ) : (
+                          ['CO1', 'CO2', 'CO3', 'CO4', 'CO5', 'CO6'].map(c => (
+                            <option key={c} value={c}>{c}</option>
+                          ))
+                        )}
+                      </select>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              ))
+            )}
 
-            {/* Add Question Button */}
-            <button
-              type="button"
-              className="btn btn-ghost w-full"
-              style={{ border: '2px dashed var(--border)', padding: '14px', borderRadius: 14, fontSize: 14, fontWeight: 700, color: 'var(--violet)' }}
-              onClick={addBuilderQuestion}
-            >
-              ➕ Add Another Question to Pool
-            </button>
+            {/* Quick Action Footer */}
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ flex: 1, minWidth: 200, border: '2px dashed var(--border)', padding: '12px', borderRadius: 12, fontSize: 13, fontWeight: 700, color: 'var(--cyan)' }}
+                onClick={addMainQuestion}
+              >
+                ➕ Add Main Question (5 Marks)
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ flex: 1, minWidth: 200, border: '2px dashed var(--border)', padding: '12px', borderRadius: 12, fontSize: 13, fontWeight: 700, color: 'var(--amber)' }}
+                onClick={() => addSubQuestion('1')}
+              >
+                ➕ Add Sub-Part to Q.1 (2 Marks)
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ flex: 1, minWidth: 200, border: '2px dashed var(--border)', padding: '12px', borderRadius: 12, fontSize: 13, fontWeight: 700, color: 'var(--violet)' }}
+                onClick={addBuilderQuestion}
+              >
+                ➕ Add Generic Question
+              </button>
+            </div>
           </div>
         )}
 
@@ -2080,7 +2362,7 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
                     <div className="glimpse-header">
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                         <span style={{ fontWeight: 800, color: 'var(--cyan)', fontSize: 14 }}>
-                          Question {idx + 1} [{q.question_id || `Q-${idx+1}`}]
+                          {q.q_label ? `Q.${q.q_label}` : `Question #${idx + 1}`} [{q.question_id || `Q-${idx+1}`}]
                         </span>
                         <span className="tag tag-lang">{q.source_lang || 'English'}</span>
                         {lineCount >= 2 && (
@@ -2234,8 +2516,8 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
                     const lineCount = (q.content || '').split('\n').map(l => l.trim()).filter(l => l.length > 5).length;
                     return (
                       <tr key={idx}>
-                        <td style={{ textAlign: 'center', fontWeight: 700, color: 'var(--text-muted)' }}>
-                          {idx + 1}
+                        <td style={{ textAlign: 'center', fontWeight: 800, color: 'var(--cyan)' }}>
+                          {q.q_label ? `Q.${q.q_label}` : `${idx + 1}`}
                         </td>
                         <td>
                           <textarea

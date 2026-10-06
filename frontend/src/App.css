@@ -2059,5 +2059,59 @@
   }
 }
 
+/* ── AUTONOMOUS BUILDER 5-COLUMN GRID TABLE ── */
+.builder-grid-wrapper {
+  overflow-x: auto;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
+}
 
+.builder-grid-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
 
+.builder-grid-table th {
+  background: var(--bg-deep);
+  padding: 12px 14px;
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.8px;
+  color: var(--text-secondary);
+  border-bottom: 2px solid var(--border);
+  white-space: nowrap;
+}
+
+.builder-grid-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.builder-grid-table tr:hover td {
+  background: var(--bg-glass-h);
+}
+
+.builder-grid-table textarea {
+  width: 100%;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-deep);
+  color: var(--text-primary);
+  padding: 8px 10px;
+  font-size: 13px;
+  line-height: 1.45;
+  resize: vertical;
+  min-height: 48px;
+  transition: var(--transition);
+}
+
+.builder-grid-table textarea:focus {
+  outline: none;
+  border-color: var(--violet);
+  box-shadow: 0 0 0 2px rgba(139, 92, 246, 0.2);
+}

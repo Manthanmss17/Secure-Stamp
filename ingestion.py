@@ -831,7 +831,107 @@ def parse_and_classify_questions(
                 q_meta["topic"] = topic
             questions.append(q_meta)
 
-    # 2. Intelligent exam paper question segmentation & noise cleanup
+    # 2. Autonomous Examination Table Format Detection (Q. No | Questions | Marks | CO | BL)
+    elif bool(
+        (re.search(r'(?i)\bCO[1-6]\b', raw_text) and re.search(r'(?i)\bL[1-6]\b', raw_text)) or
+        re.search(r'(?i)Q\.?\s*No.*Questions.*Marks', raw_text)
+    ):
+        BLOOM_MAP_LOCAL = {
+            'l1': 'L1-Remember', 'l2': 'L2-Understand', 'l3': 'L3-Apply',
+            'l4': 'L4-Analyze', 'l5': 'L5-Evaluate', 'l6': 'L6-Create'
+        }
+        lines = [l.strip() for l in raw_text.split('\n') if l.strip()]
+        current_q_num = None
+        clean_lines = []
+        in_nb = False
+
+        for l in lines:
+            if re.search(r'(?i)\bN\.B\.?:', l):
+                in_nb = True
+                continue
+            if in_nb:
+                if re.search(r'(?i)(compulsory|answer any|attempt any|carries \d+ marks|assume suitable data)', l):
+                    continue
+                if re.search(r'(?i)(Q\.?\s*No|Questions|Marks|CO|BL)', l):
+                    in_nb = False
+                else:
+                    continue
+            if re.search(r'(?i)^(?:N\.B\.|Note|Instructions?)', l):
+                continue
+            if re.search(r'(?i)(compulsory|answer any \w+ out of|each question carries \d+|assume suitable data)', l):
+                continue
+            if re.search(r'(?i)^[\|\+\-\s]*Q\.?\s*No\b.*Questions', l):
+                continue
+            if re.match(r'^[\|\+\-\=\s]+$', l):
+                continue
+            clean_lines.append(l)
+
+        for l in clean_lines:
+            parts = [p.strip() for p in l.split('|') if p.strip()]
+            content = ""
+            marks = 5
+            co = "CO1"
+            bl = "L2-Understand"
+
+            if len(parts) >= 3:
+                if len(parts) == 5:
+                    q_col, text_col, marks_col, co_col, bl_col = parts
+                    if q_col.isdigit(): current_q_num = q_col
+                    content = text_col
+                    marks = int(re.search(r'\d+', marks_col).group(0)) if re.search(r'\d+', marks_col) else 5
+                    co = co_col.upper()
+                    bl = BLOOM_MAP_LOCAL.get(bl_col.lower()[:2], 'L2-Understand')
+                elif len(parts) == 4:
+                    text_col, marks_col, co_col, bl_col = parts
+                    content = text_col
+                    marks = int(re.search(r'\d+', marks_col).group(0)) if re.search(r'\d+', marks_col) else 5
+                    co = co_col.upper()
+                    bl = BLOOM_MAP_LOCAL.get(bl_col.lower()[:2], 'L2-Understand')
+            else:
+                m = re.search(r'^(?:(?:Q(?:ue(?:stion)?)?[\.\s]*)?(\d+)\s+)?(?:\(?([a-d])[\.\)]\s+)?(.*?)(?:\s+(\d+)\s+(CO[1-6])\s+(L[1-6]))$', l, re.I)
+                if m:
+                    main_q, sub_q, body, m_val, co_val, bl_val = m.groups()
+                    if main_q: current_q_num = main_q
+                    content = body.strip()
+                    if sub_q:
+                        content = f"{sub_q}. {content}"
+                    marks = int(m_val)
+                    co = co_val.upper()
+                    bl = BLOOM_MAP_LOCAL.get(bl_val.lower()[:2], 'L2-Understand')
+                else:
+                    content = l
+
+            sub_match = re.match(r'^(?:\(?([a-d])[\.\)]\s*)(.*)', content, re.I)
+            if sub_match:
+                sub_letter = sub_match.group(1).lower()
+                content = sub_match.group(2).strip()
+            else:
+                main_match = re.match(r'^(?:Q(?:ue(?:stion)?)?[\.\s]*)?(\d+)[\.\:\s]*(.*)', content, re.I)
+                if main_match:
+                    current_q_num = main_match.group(1)
+                    content = main_match.group(2).strip()
+
+            if len(content) < 5:
+                continue
+
+            _, _, _, inferred_topic = analyze_nlp_difficulty(content)
+            q_meta = {
+                "question_id": f"Q-AUTO-{len(questions)+101}",
+                "subject": subject,
+                "topic": inferred_topic if inferred_topic != "General" else subject,
+                "difficulty": "Easy" if marks <= 2 else ("Medium" if marks <= 5 else "Hard"),
+                "bloom_level": bl,
+                "co_mapping": co,
+                "source_lang": "English",
+                "marks": marks,
+                "valid_from": valid_from,
+                "valid_until": valid_until,
+                "content": content,
+                "spelling_corrections": []
+            }
+            questions.append(q_meta)
+
+    # 3. Intelligent exam paper question segmentation & noise cleanup
     else:
         all_lines = raw_text.split("\n")
         clean_lines = []
