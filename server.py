@@ -22,7 +22,7 @@ import json
 import base64
 import datetime
 from typing import List, Optional, Dict, Any
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Request, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
@@ -907,6 +907,83 @@ def simulate_edge_print(req: EdgePrintRequest):
     except Exception as e:
         logs.append({"tag": "ERROR", "msg": str(e)})
         return {"status": "ERROR", "paper_lines": [], "logs": logs, "entropy_seed": ""}
+
+
+# ── PHYSICAL USB KEY PROVISIONING APIS (LOCALHOST & ADMIN ONLY) ───────────────
+
+def verify_admin_localhost(
+    request: Request,
+    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password")
+):
+    """
+    Security Gate:
+    1. Localhost only (127.0.0.1, ::1, testclient).
+    2. Admin authentication via X-Admin-Password header (matching ADMIN_PASSWORD env var).
+       Placeholder for enterprise JWT/RBAC auth.
+    """
+    client_host = request.client.host if request.client else ""
+    if client_host not in ["127.0.0.1", "::1", "localhost", "testclient"]:
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: Physical Key Provisioning is strictly restricted to local workstation access (127.0.0.1) only."
+        )
+
+    expected_pwd = os.environ.get("ADMIN_PASSWORD", "1234")
+    if not x_admin_password or x_admin_password != expected_pwd:
+        raise HTTPException(
+            status_code=401,
+            detail="Unauthorized: Valid Controller of Examinations (COE) Admin credentials required."
+        )
+
+
+@app.get("/admin/provision/drives")
+def get_provision_drives(
+    request: Request,
+    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password")
+):
+    """
+    Lists removable USB drives on the local machine for physical key provisioning.
+    Restricted to localhost (127.0.0.1) and authorized COE Admin.
+    """
+    verify_admin_localhost(request, x_admin_password)
+    import provision_key
+    drives = provision_key.list_removable_drives()
+    return {
+        "status": "SUCCESS",
+        "drives": drives,
+        "test_mode": provision_key.is_test_mode()
+    }
+
+
+class ProvisionRequest(BaseModel):
+    drive_path: str
+    user_id: Optional[str] = "COE-CHIEF"
+
+
+@app.post("/admin/provision/provision")
+def provision_physical_drive(
+    req: ProvisionRequest,
+    request: Request,
+    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password")
+):
+    """
+    Provisions canonical ML-KEM-768 secret key onto an inserted USB pendrive.
+    Performs read-back SHA-256 verification and logs to tamper-evident audit log.
+    Restricted to localhost (127.0.0.1) and authorized COE Admin.
+    """
+    verify_admin_localhost(request, x_admin_password)
+    import provision_key
+    try:
+        res = provision_key.provision_drive(req.drive_path, user_id=req.user_id or "COE-CHIEF")
+        return res
+    except PermissionError as pe:
+        raise HTTPException(status_code=403, detail=str(pe))
+    except FileNotFoundError as fe:
+        raise HTTPException(status_code=404, detail=str(fe))
+    except RuntimeError as re:
+        raise HTTPException(status_code=500, detail=str(re))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 if __name__ == "__main__":

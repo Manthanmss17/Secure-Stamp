@@ -881,6 +881,7 @@ export default function App() {
               setControllerSem={setControllerSem}
               controllerSubject={controllerSubject}
               setControllerSubject={setControllerSubject}
+              currentUser={currentUser}
             />
           )}
           {activeTab === 'ingestion' && (
@@ -5921,6 +5922,263 @@ function EntropyTab({ addLog, entropy, setEntropy, serverOnline, vaultStats }) {
   );
 }
 
+// ── PHYSICAL KEY PROVISIONING CARD (USB PENDRIVE WRITER) ─────────────────────
+function PhysicalKeyProvisioningCard({ addLog, serverOnline, currentUser }) {
+  const [drives, setDrives] = useState([]);
+  const [selectedDrive, setSelectedDrive] = useState('');
+  const [scanning, setScanning] = useState(false);
+  const [provisioning, setProvisioning] = useState(false);
+  const [testMode, setTestMode] = useState(false);
+  const [adminPassword, setAdminPassword] = useState('1234');
+  const [confirmModal, setConfirmModal] = useState(false);
+  const [result, setResult] = useState(null);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [hasScanned, setHasScanned] = useState(false);
+
+  const handleScan = async () => {
+    setScanning(true);
+    setErrorMsg('');
+    setResult(null);
+    try {
+      addLog('PROVISION', 'Scanning workstation for removable USB pendrives...');
+      const res = await api.listProvisionDrives(adminPassword);
+      setDrives(res.drives || []);
+      setTestMode(Boolean(res.test_mode));
+      setHasScanned(true);
+      if (res.drives && res.drives.length > 0) {
+        setSelectedDrive(res.drives[0].path);
+        toast.success(`Found ${res.drives.length} removable drive(s)`);
+        addLog('PROVISION', `Found ${res.drives.length} target drive(s): ${res.drives.map(d => d.path).join(', ')}`);
+      } else {
+        setSelectedDrive('');
+        addLog('PROVISION', 'No removable USB drives detected.');
+      }
+    } catch (err) {
+      setErrorMsg(err.message || 'Scan failed');
+      toast.error(err.message || 'Scan failed');
+      addLog('ERROR', `Drive scan failed: ${err.message}`);
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const executeProvision = async () => {
+    if (!selectedDrive) {
+      toast.error('Select a target drive first');
+      return;
+    }
+    setConfirmModal(false);
+    setProvisioning(true);
+    setErrorMsg('');
+    setResult(null);
+
+    try {
+      addLog('PROVISION', `Provisioning canonical ML-KEM-768 secret key to '${selectedDrive}'...`);
+      const userId = currentUser?.id || 'COE-CHIEF';
+      const res = await api.provisionPhysicalKey(selectedDrive, adminPassword, userId);
+      setResult(res);
+      toast.success('Physical Key Provisioned & Verified!');
+      addLog('PROVISION', `Physical Key Provisioned & Verified to '${selectedDrive}' (SHA-256 Checksum OK)`);
+    } catch (err) {
+      setErrorMsg(err.message || 'Provisioning failed');
+      toast.error(err.message || 'Provisioning failed');
+      addLog('ERROR', `Key provisioning aborted: ${err.message}`);
+    } finally {
+      setProvisioning(false);
+    }
+  };
+
+  return (
+    <div className="glass-card" style={{ border: '1px solid rgba(139, 92, 246, 0.35)', background: 'rgba(139, 92, 246, 0.04)' }}>
+      {/* Confirmation Dialog Modal */}
+      {confirmModal && (
+        <div className="modal-overlay" onClick={() => setConfirmModal(false)}>
+          <div className="modal" onClick={e => e.stopPropagation()} style={{ maxWidth: 480 }}>
+            <div className="modal-header">
+              <div className="modal-icon">⚠️</div>
+              <div>
+                <div className="modal-title">Confirm Physical Key Provisioning</div>
+                <div className="modal-sub">Destructive write operation to external hardware</div>
+              </div>
+            </div>
+            <div style={{ padding: '16px 0', fontSize: 13, color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+              This will write the canonical <strong>ML-KEM-768 secret key</strong> (<code>secret_key.json</code>) and tamper-evident metadata (<code>key_metadata.json</code>) to:
+              <div style={{ marginTop: 10, padding: '10px 14px', background: 'rgba(255,255,255,0.05)', borderRadius: 8, fontFamily: 'monospace', color: 'var(--cyan)', fontWeight: 700 }}>
+                {selectedDrive}
+              </div>
+              <div style={{ marginTop: 10, fontSize: 12, color: 'var(--amber)' }}>
+                🔒 The master key in <code>keys/</code> will be copied (never moved). A full read-back SHA-256 verification will be performed automatically.
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end', marginTop: 16 }}>
+              <button type="button" className="btn btn-ghost" onClick={() => setConfirmModal(false)}>
+                Cancel
+              </button>
+              <button type="button" className="btn btn-danger" onClick={executeProvision}>
+                ⚡ Write & Verify Key
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Header */}
+      <div className="section-header" style={{ marginBottom: 14 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <span style={{ fontSize: 26 }}>🗝️</span>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <h2 className="section-title" style={{ fontSize: 16, margin: 0 }}>
+                Physical Key Provisioning (USB Pendrive Writer)
+              </h2>
+              <span className="badge badge-violet" style={{ fontSize: 10 }}>ADMIN ONLY</span>
+              <span className="badge badge-cyan" style={{ fontSize: 10 }}>127.0.0.1 LOCALHOST</span>
+              {testMode && <span className="badge badge-amber" style={{ fontSize: 10 }}>TEST MODE ACTIVE</span>}
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
+              Writes the master ML-KEM-768 post-quantum secret key onto an inserted USB pendrive for Raspberry Pi offline decryption.
+            </div>
+          </div>
+        </div>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          style={{ fontSize: 12, padding: '6px 14px' }}
+          onClick={handleScan}
+          disabled={scanning || provisioning || !serverOnline}
+        >
+          {scanning ? '↻ Scanning...' : '🔍 Scan for Pendrives'}
+        </button>
+      </div>
+
+      {/* Error state */}
+      {errorMsg && (
+        <div style={{ padding: '10px 14px', background: 'rgba(244, 63, 94, 0.1)', border: '1px solid rgba(244, 63, 94, 0.3)', borderRadius: 8, color: 'var(--pink)', fontSize: 12.5, marginBottom: 12 }}>
+          ❌ {errorMsg}
+        </div>
+      )}
+
+      {/* Drive Selection Section */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        {!hasScanned && (
+          <div style={{ padding: '14px 18px', background: 'rgba(255,255,255,0.02)', border: '1px dashed rgba(255,255,255,0.1)', borderRadius: 8, fontSize: 12.5, color: 'var(--text-muted)' }}>
+            Insert a USB pendrive into this workstation and click <strong>"Scan for Pendrives"</strong> to detect target storage.
+          </div>
+        )}
+
+        {hasScanned && drives.length === 0 && (
+          <div style={{ padding: '14px 18px', background: 'rgba(245, 158, 11, 0.05)', border: '1px solid rgba(245, 158, 11, 0.2)', borderRadius: 8, fontSize: 12.5, color: 'var(--amber)' }}>
+            ⚠️ No removable USB storage drives detected on this machine. Insert a FAT32/exFAT pendrive and scan again. (For local testing without a pendrive, set <code>PROVISION_TEST_MODE=1</code> in <code>.env</code>).
+          </div>
+        )}
+
+        {drives.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 10 }}>
+              {drives.map(d => {
+                const isSelected = selectedDrive === d.path;
+                return (
+                  <div
+                    key={d.path}
+                    onClick={() => setSelectedDrive(d.path)}
+                    style={{
+                      padding: '12px 14px',
+                      borderRadius: 8,
+                      cursor: 'pointer',
+                      border: isSelected ? '1.5px solid var(--cyan)' : '1px solid rgba(255,255,255,0.08)',
+                      background: isSelected ? 'rgba(0, 242, 254, 0.08)' : 'rgba(255,255,255,0.02)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 12,
+                      transition: 'all 0.2s ease'
+                    }}
+                  >
+                    <span style={{ fontSize: 28 }}>{d.is_test_mode ? '📁' : '💾'}</span>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <span style={{ fontWeight: 700, fontSize: 13.5, color: isSelected ? 'var(--cyan)' : 'var(--text-primary)' }}>
+                          {d.path}
+                        </span>
+                        <span className="badge badge-emerald" style={{ fontSize: 10 }}>
+                          {d.size_gb > 0 ? `${d.size_gb} GB` : d.fstype}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {d.label} · {d.fstype} · Serial: {d.serial}
+                      </div>
+                      {d.is_test_mode && (
+                        <div style={{ fontSize: 10, color: 'var(--amber)', fontWeight: 600, marginTop: 2 }}>
+                          [TEST MODE SIMULATED DRIVE]
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Action Bar */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, paddingTop: 6 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>COE Admin Key:</span>
+                <input
+                  type="password"
+                  className="inp"
+                  style={{ width: 110, padding: '5px 10px', fontSize: 13, textAlign: 'center' }}
+                  value={adminPassword}
+                  onChange={e => setAdminPassword(e.target.value)}
+                  placeholder="Password"
+                />
+              </div>
+
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ padding: '8px 20px', fontSize: 13.5, fontWeight: 700 }}
+                onClick={() => setConfirmModal(true)}
+                disabled={!selectedDrive || provisioning}
+              >
+                {provisioning ? '⚡ Provisioning & Verifying...' : `🗝️ Provision Key to ${selectedDrive}`}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Success confirmation card */}
+        {result && (
+          <div style={{ marginTop: 8, padding: '16px 18px', background: 'rgba(16, 185, 129, 0.08)', border: '1px solid rgba(16, 185, 129, 0.35)', borderRadius: 10, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <span style={{ fontSize: 24 }}>✅</span>
+                <span style={{ fontWeight: 800, fontSize: 15, color: 'var(--emerald)' }}>
+                  Physical Key Successfully Provisioned & Verified!
+                </span>
+              </div>
+              <span className="badge badge-emerald">SHA-256 CHECKSUM MATCH ✓</span>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 8, fontSize: 12, background: 'rgba(0,0,0,0.2)', padding: '10px 14px', borderRadius: 6 }}>
+              <div><strong style={{ color: 'var(--text-muted)' }}>Key ID:</strong> <span className="mono text-cyan">{result.key_id}</span></div>
+              <div><strong style={{ color: 'var(--text-muted)' }}>Target Drive:</strong> <span className="mono">{result.drive_path}</span></div>
+              <div><strong style={{ color: 'var(--text-muted)' }}>Volume Serial:</strong> <span className="mono">{result.key_serial}</span> (Audit Metadata Only)</div>
+              <div><strong style={{ color: 'var(--text-muted)' }}>Cloud Vault:</strong> <span>{result.supabase_logged ? 'Recorded in Supabase ✓' : 'Local Audit Log Only'}</span></div>
+            </div>
+
+            {/* Exact instruction prompt */}
+            <div style={{ padding: '12px 14px', background: 'rgba(245, 158, 11, 0.12)', border: '1px solid rgba(245, 158, 11, 0.35)', borderRadius: 6, fontSize: 12.5, color: 'var(--amber)', lineHeight: 1.5 }}>
+              <strong>🔒 Next Step:</strong> {result.instruction}
+            </div>
+
+            <div style={{ fontSize: 11, color: 'var(--text-muted)', fontStyle: 'italic' }}>
+              ℹ️ {result.serial_note}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // ── EDGE NODE TAB ──────────────────────────────────────────────────────────────
 function EdgeNodeTab({
   addLog,
@@ -5934,7 +6192,8 @@ function EdgeNodeTab({
   controllerSem,
   setControllerSem,
   controllerSubject,
-  setControllerSubject
+  setControllerSubject,
+  currentUser
 }) {
   const [keyOn, setKeyOn] = useState(false);
   const [usbMounted, setUsbMounted] = useState(false);
@@ -6255,6 +6514,13 @@ function EdgeNodeTab({
         vaultStats={vaultStats}
         title="🏛️ Examination Target Hierarchy (Department → Year → Semester → Subject)"
         subtitle="Select the curriculum context for live physical decryption and ephemeral printing."
+      />
+
+      {/* ── PHYSICAL KEY PROVISIONING (USB PENDRIVE WRITER) ── */}
+      <PhysicalKeyProvisioningCard
+        addLog={addEdgeLog}
+        serverOnline={serverOnline}
+        currentUser={currentUser}
       />
 
       {/* Active Vaulted Paper & Target Marks Configuration Banner */}

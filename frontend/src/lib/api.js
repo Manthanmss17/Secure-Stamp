@@ -68,4 +68,29 @@ export const api = {
     req('POST', '/api/v1/save-blueprint', { subject, blueprint }),
   getBlueprint: (subject = 'Computer Science') =>
     req('GET', `/api/v1/get-blueprint?subject=${encodeURIComponent(subject)}`),
+  listProvisionDrives: async (adminPassword = '1234') => {
+    const res = await fetch(`${BASE}/admin/provision/drives`, {
+      headers: { 'X-Admin-Password': adminPassword }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to list removable drives');
+    }
+    return res.json();
+  },
+  provisionPhysicalKey: async (drivePath, adminPassword = '1234', userId = 'COE-CHIEF') => {
+    const res = await fetch(`${BASE}/admin/provision/provision`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Password': adminPassword
+      },
+      body: JSON.stringify({ drive_path: drivePath, user_id: userId })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Physical key provisioning failed');
+    }
+    return res.json();
+  },
 };
