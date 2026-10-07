@@ -48,6 +48,7 @@ yarn-error.log*
 # Ephemeral RAM / Spool files / Local Vault
 tmpfs_sandbox/
 vault.db
+keys/
 simulated_printer_spool.txt
 simulated_usb/*.key
 station_public.key
