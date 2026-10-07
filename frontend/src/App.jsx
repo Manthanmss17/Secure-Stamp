@@ -61,7 +61,7 @@ class ErrorBoundary extends React.Component {
 const PRESET_FACULTY = [
   { id: 'TR-101', name: 'Prof. S. Patil', dept: 'Department of Information Technology', college: "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts", role: 'Assistant Professor / Paper Setter' },
   { id: 'TR-102', name: 'Prof. R. Sharma', dept: 'Department of Computer Engineering', college: "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts", role: 'Associate Professor / Paper Setter' },
-  { id: 'TR-103', name: 'Dr. A. Kulkarni', dept: 'Department of Artificial Intelligence & Data Science', college: "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts", role: 'Professor / Head of Department' },
+  { id: 'TR-103', name: 'DR. Omkar D Shinde', dept: 'Department of Artificial Intelligence & Data Science', qualification: 'Masters from Harvard University, USA', college: "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts", role: 'Professor / Head of Department · Masters from Harvard University, USA' },
   { id: 'TR-104', name: 'Prof. N. Deshmukh', dept: 'Department of Electronics & Telecommunication', college: "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts", role: 'Assistant Professor / Paper Setter' },
 ];
 
@@ -97,6 +97,7 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
       id: facultyData.id,
       name: facultyData.name,
       dept: facultyData.dept,
+      qualification: facultyData.qualification,
       college: facultyData.college,
       academicRole: facultyData.role,
       pin: pin
@@ -206,6 +207,11 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
                         <span className="badge badge-violet" style={{ fontSize: 9, padding: '2px 6px' }}>{f.id}</span>
                       </div>
                       <span style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.3 }}>{f.dept}</span>
+                      {f.qualification && (
+                        <div style={{ fontSize: 10, color: 'var(--cyan)', fontWeight: 600, marginTop: 4, display: 'inline-flex', alignItems: 'center', gap: 4, background: 'rgba(0,242,254,0.08)', padding: '2px 8px', borderRadius: 6, border: '1px solid rgba(0,242,254,0.2)' }}>
+                          🎓 {f.qualification}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -667,7 +673,7 @@ export default function App() {
                 <span className="badge badge-pink" style={{ fontSize: 10, padding: '2px 8px' }}>ISOLATED ACCESS</span>
               </div>
               <div className="teacher-dept">
-                {currentUser.dept} · {currentUser.college || "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts"}
+                {currentUser.dept} {currentUser.qualification ? `· 🎓 ${currentUser.qualification}` : ''} · {currentUser.college || "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts"}
               </div>
             </div>
           </div>

@@ -1614,9 +1614,19 @@
 }
 
 .faculty-card-btn.selected {
-  background: var(--bento-coral);
+  background: rgba(234, 88, 12, 0.14);
   border-color: var(--primary);
-  box-shadow: 0 0 0 2px rgba(234, 88, 12, 0.2);
+  box-shadow: 0 0 0 2px rgba(234, 88, 12, 0.35);
+}
+
+.faculty-card-btn.selected span,
+.faculty-card-btn.selected div {
+  color: var(--text-primary) !important;
+}
+
+.faculty-card-btn.selected .badge-violet {
+  background: var(--primary);
+  color: #FFFFFF !important;
 }
 
 .login-privacy-notice {
