@@ -3758,6 +3758,42 @@ export function getAutoExamFormatByMarks(marks) {
   }
 }
 
+// ── QUESTION SANITIZER (STRIP WATERMARKS, MARKS DIGITS, FOOTERS, & OCR TYPOS) ──
+export function cleanExamQuestionStatement(text) {
+  if (!text) return '';
+  let t = String(text);
+  // Remove hex security watermarks and Mumbai University diagonal barcodes
+  t = t.replace(/[A-F0-9]{16,}/g, '');
+  t = t.replace(/XS2SY[A-Z0-9]+|96DB[A-Z0-9]+/g, '');
+  // Remove leaked instruction footers
+  t = t.replace(/(?:Page\s*\d+\s*of\.?.*|Time:?\.?\s*Hours.*|Max\.?\s*Marks:?.*|Draw neat diagrams.*|Question 1 is compulsory.*)/gi, '');
+  // Strip trailing marks numbers at end of questions (e.g. '. 10', '. 6', '. 05')
+  t = t.replace(/\.\s*\d{1,2}\s*$/, '.');
+  t = t.replace(/\s+\d{1,2}\s*$/, '');
+  // Common OCR typo corrections
+  t = t.replace(/\b0f\b/g, 'of');
+  t = t.replace(/\b1n\b/g, 'in');
+  t = t.replace(/\bt0\b/g, 'to');
+  t = t.replace(/\b0n\b/g, 'on');
+  t = t.replace(/\b0r\b/g, 'or');
+  t = t.replace(/\btWo\b/g, 'two');
+  t = t.replace(/\bth1s\b/g, 'this');
+  t = t.replace(/\bth4t\b/g, 'that');
+  t = t.replace(/\bwh1ch\b/g, 'which');
+  t = t.replace(/\bcxamples_?\b/g, 'examples');
+  t = t.replace(/\bbetwccn\b/g, 'between');
+  t = t.replace(/\bscts\b/g, 'sets');
+  t = t.replace(/\bde,\s*aling\b/g, 'dealing');
+  t = t.replace(/\bAdaBoost\.i\b/g, 'AdaBoost.');
+  t = t.replace(/\bIJesign\b/g, 'Design');
+  t = t.replace(/\bardaptability\b/g, 'adaptability');
+  t = t.replace(/\ba architectures\b/g, 'architectures');
+  t = t.replace(/['"]\.of\b/g, ' of');
+  t = t.replace(/a[-_'\s]+$/g, '');
+  t = t.replace(/\s{2,}/g, ' ');
+  return t.trim();
+}
+
 // ── OFFICIAL AUTONOMOUS QUESTION PAPER (A4 / UNIVERSITY FORMAT) ────────────────
 function AutonomousPaperView({
   paperResult,
@@ -3870,7 +3906,7 @@ function AutonomousPaperView({
         tableRows.push({
           isSub: true,
           qLabel: target.label,
-          text: src.content || `Answer short question (${target.label.replace('.', '')})`,
+          text: cleanExamQuestionStatement(src.content) || `Answer short question (${target.label.replace('.', '')})`,
           marks: target.marks, // Enforced 2, 2, 1
           co: src.co_mapping || target.defaultCo,
           bl: (src.bloom_level || target.defaultBl).slice(0, 2)
@@ -3881,7 +3917,7 @@ function AutonomousPaperView({
       remRegular.slice(0, 4).forEach((rq, idx) => {
         tableRows.push({
           qLabel: `Q.${idx + 2}`,
-          text: rq.content || '',
+          text: cleanExamQuestionStatement(rq.content || ''),
           marks: 5, // Strictly 5 Marks only for IA examination
           co: rq.co_mapping || `CO${(idx % 4) + 1}`,
           bl: (rq.bloom_level || 'L2').slice(0, 2)
@@ -3891,7 +3927,7 @@ function AutonomousPaperView({
       questions.forEach((q, idx) => {
         tableRows.push({
           qLabel: `Q.${idx + 1}`,
-          text: q.content || '',
+          text: cleanExamQuestionStatement(q.content || ''),
           marks: q.marks || 5,
           co: q.co_mapping || `CO${(idx % 4) + 1}`,
           bl: (q.bloom_level || 'L2').slice(0, 2)

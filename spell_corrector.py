@@ -370,11 +370,34 @@ def autocorrect_word(word: str) -> Tuple[str, bool]:
 
 # OCR-specific cleanup mappings
 OCR_FIXES = [
+    # Remove hex security watermarks and Mumbai University diagonal barcodes
+    (r'[A-F0-9]{16,}', ''),
+    (r'XS2SY[A-Z0-9]+|96DB[A-Z0-9]+', ''),
+    # Remove leaked instruction footers
+    (r'(?i)(?:Page\s*\d+\s*of\.?.*|Time:?\.?\s*Hours.*|Max\.?\s*Marks:?.*|Draw neat diagrams.*|Question 1 is compulsory.*)', ''),
+    # Strip trailing marks numbers at end of questions (e.g. '. 10', '. 6', '. 05')
+    (r'\.\s*\d{1,2}\s*$', '.'),
+    (r'\s+\d{1,2}\s*$', ''),
+    # Common OCR typo corrections
     (r'\b0f\b', 'of'),
     (r'\b1n\b', 'in'),
+    (r'\bt0\b', 'to'),
+    (r'\b0n\b', 'on'),
+    (r'\b0r\b', 'or'),
+    (r'\btWo\b', 'two'),
     (r'\bth1s\b', 'this'),
     (r'\bth4t\b', 'that'),
     (r'\bwh1ch\b', 'which'),
+    (r'\bcxamples_?\b', 'examples'),
+    (r'\bbetwccn\b', 'between'),
+    (r'\bscts\b', 'sets'),
+    (r'\bde,\s*aling\b', 'dealing'),
+    (r'\bAdaBoost\.i\b', 'AdaBoost.'),
+    (r'\bIJesign\b', 'Design'),
+    (r'\bardaptability\b', 'adaptability'),
+    (r'\ba architectures\b', 'architectures'),
+    (r'[\'"]\.of\b', ' of'),
+    (r'a[-_\'\s]+$', ''),
     (r'([a-zA-Z])\s*,\s*([a-zA-Z])', r'\1, \2'),
     (r'([a-zA-Z])\s*\.\s*([A-Z])', r'\1. \2'),
     (r'\s{2,}', ' '),

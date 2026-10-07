@@ -25,6 +25,11 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+try:
+    from spell_corrector import autocorrect_text
+except Exception:
+    def autocorrect_text(t): return t, []
+
 # Enforce UTF-8 stdout encoding for Windows console support
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -349,7 +354,8 @@ def decrypt_and_assemble_in_ram(
             sub_m = target['marks']
             co_val = sq.get('co_mapping') or target['co']
             bl_val = (sq.get('bloom_level') or target['bl'])[:2]
-            clean_txt = (sq.get('content') or '').replace('\n', ' ')
+            raw_c = (sq.get('content') or '').replace('\n', ' ')
+            clean_txt, _ = autocorrect_text(raw_c) if 'autocorrect_text' in globals() else (raw_c, [])
             txt_chunks = [clean_txt[i:i+36] for i in range(0, min(len(clean_txt), 72), 36)] or ['Short question']
             paper_lines.append(f"|   {sub_label} | {txt_chunks[0]:<36} |   {sub_m:<3} | {co_val:<3} | {bl_val:<2} |")
             for ch in txt_chunks[1:]:
@@ -368,7 +374,8 @@ def decrypt_and_assemble_in_ram(
             q_label = f"Q.{idx_rem}"
             co_val = lq.get('co_mapping', f'CO{(idx_rem % 4) + 1}')
             bl_val = lq.get('bloom_level', 'L2')[:2]
-            clean_txt = lq.get('content', '').replace('\n', ' ')
+            raw_c = lq.get('content', '').replace('\n', ' ')
+            clean_txt, _ = autocorrect_text(raw_c) if 'autocorrect_text' in globals() else (raw_c, [])
             txt_chunks = [clean_txt[i:i+36] for i in range(0, min(len(clean_txt), 108), 36)] or [clean_txt[:36]]
             m_val = 5  # Strictly 5 marks only (no 10 marks allowed)
             paper_lines.append(f"| {q_label:<5} | {txt_chunks[0]:<36} |   {m_val:<3} | {co_val:<3} | {bl_val:<2} |")
