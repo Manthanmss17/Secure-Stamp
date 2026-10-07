@@ -923,6 +923,9 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
   const [typedSubject, setTypedSubject] = useState('Computer Science');
   const [selectedFiles, setSelectedFiles] = useState([]);
   const [typedContent, setTypedContent] = useState('');
+  const [quickPasteMode, setQuickPasteMode] = useState('pools'); // 'pools' (Separate 2M & 5M) | 'combined'
+  const [typedContent2M, setTypedContent2M] = useState('');
+  const [typedContent5M, setTypedContent5M] = useState('');
   const [uploadedMeta, setUploadedMeta] = useState(null);
   const [showSecurityDetails, setShowSecurityDetails] = useState(false);
 
@@ -1393,6 +1396,8 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
     let textToCheck = target;
     if (poolKey === 'A' && index !== null) textToCheck = poolAQuestions[index]?.content;
     else if (poolKey === 'B' && index !== null) textToCheck = poolBQuestions[index]?.content;
+    else if (poolKey === '2M') textToCheck = typedContent2M;
+    else if (poolKey === '5M') textToCheck = typedContent5M;
     else if (!textToCheck) textToCheck = typedContent;
 
     if (!textToCheck || textToCheck.trim().length < 3) {
@@ -1405,6 +1410,10 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
         setPoolAQuestions(prev => prev.map((q, i) => i === index ? { ...q, content: res.corrected } : q));
       } else if (poolKey === 'B' && index !== null) {
         setPoolBQuestions(prev => prev.map((q, i) => i === index ? { ...q, content: res.corrected } : q));
+      } else if (poolKey === '2M') {
+        setTypedContent2M(res.corrected);
+      } else if (poolKey === '5M') {
+        setTypedContent5M(res.corrected);
       } else {
         setTypedContent(res.corrected);
       }
@@ -1500,12 +1509,59 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
         }
         data = await api.previewUpload(selectedFiles, typedSubject, coList);
       } else {
-        if (!typedContent || typedContent.trim().length < 5) {
-          toast.error('Please type or paste questions!');
-          setPreviewLoading(false);
-          return;
+        // Mode 3: Quick Paste Full Paper
+        if (quickPasteMode === 'pools') {
+          const has2M = typedContent2M && typedContent2M.trim().length >= 3;
+          const has5M = typedContent5M && typedContent5M.trim().length >= 3;
+          if (!has2M && !has5M) {
+            toast.error('Please paste questions in at least one section (2 Marks or 5 Marks)!');
+            setPreviewLoading(false);
+            return;
+          }
+
+          let combinedQuestions = [];
+          let combinedCorrections = [];
+
+          if (has2M) {
+            const data2M = await api.previewQuestions(typedContent2M, typedSubject, coList);
+            const qs2M = (data2M.questions || []).map(q => ({
+              ...q,
+              marks: (Number(q.marks) === 1) ? 1 : 2,
+              topic: q.topic || 'Part A (Compulsory)'
+            }));
+            combinedQuestions = [...combinedQuestions, ...qs2M];
+            combinedCorrections = [...combinedCorrections, ...(data2M.spelling_corrections || [])];
+          }
+
+          if (has5M) {
+            const data5M = await api.previewQuestions(typedContent5M, typedSubject, coList);
+            const qs5M = (data5M.questions || []).map(q => ({
+              ...q,
+              marks: 5,
+              topic: q.topic || 'Part B (Analytical)'
+            }));
+            combinedQuestions = [...combinedQuestions, ...qs5M];
+            combinedCorrections = [...combinedCorrections, ...(data5M.spelling_corrections || [])];
+          }
+
+          const totalMarks = combinedQuestions.reduce((s, q) => s + (Number(q.marks) || 0), 0);
+          data = {
+            status: 'SUCCESS',
+            subject: typedSubject,
+            questions_count: combinedQuestions.length,
+            total_marks: totalMarks,
+            questions: combinedQuestions,
+            spelling_corrections: combinedCorrections,
+            filename: `Quick Paste Pools (${examType === 'ia1' ? 'IA-1' : examType === 'ia2' ? 'IA-2' : 'Exam'})`
+          };
+        } else {
+          if (!typedContent || typedContent.trim().length < 5) {
+            toast.error('Please type or paste questions!');
+            setPreviewLoading(false);
+            return;
+          }
+          data = await api.previewQuestions(typedContent, typedSubject, coList);
         }
-        data = await api.previewQuestions(typedContent, typedSubject, coList);
       }
 
       setPreviewData(data);
@@ -2695,28 +2751,199 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
           </div>
         )}
 
-        {/* ── MODE 3: QUICK PASTE FULL PAPER ── */}
+        {/* ── MODE 3: QUICK PASTE FULL PAPER (TWO DEDICATED SECTIONS FOR 2M & 5M) ── */}
         {inputMode === 'text' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <label className="input-label" style={{ margin: 0 }}>Paste Questions Statement</label>
-              <button
-                type="button"
-                className="spell-clean-btn"
-                onClick={() => runLiveSpellcheck(typedContent)}
-                title="Automatically fix typing typos in text"
-              >
-                ✨ Live Auto-Correct Spelling
-              </button>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            {/* Header with Sub-mode Toggle (Two Pools vs Single Combined) */}
+            <div style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 10,
+              padding: '12px 16px',
+              background: 'var(--bg-glass)',
+              borderRadius: 12,
+              border: '1px solid var(--border)'
+            }}>
+              <div>
+                <span style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)' }}>
+                  📋 Quick Paste Question Input Format
+                </span>
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                  Paste questions into two separate sections: one for 2 & 1 Marks (Q.1), and one for 5 Marks (Q.2–Q.5).
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: 6, background: 'rgba(255,255,255,0.04)', padding: '3px', borderRadius: 10, border: '1px solid var(--border)' }}>
+                <button
+                  type="button"
+                  className={`filter-btn ${quickPasteMode === 'pools' ? 'active' : ''}`}
+                  style={{ padding: '5px 14px', fontSize: 11.5, borderRadius: 8 }}
+                  onClick={() => setQuickPasteMode('pools')}
+                >
+                  🔀 Two Separate Sections (2M / 1M & 5M)
+                </button>
+                <button
+                  type="button"
+                  className={`filter-btn ${quickPasteMode === 'combined' ? 'active' : ''}`}
+                  style={{ padding: '5px 14px', fontSize: 11.5, borderRadius: 8 }}
+                  onClick={() => setQuickPasteMode('combined')}
+                >
+                  📄 Single Combined Box
+                </button>
+              </div>
             </div>
-            <textarea
-              className="inp"
-              rows={8}
-              style={{ resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.6, fontSize: 13.5 }}
-              placeholder={`Paste questions here. Auto-spellcheck and OCR cleanup will run automatically.\nExample:\n1. (10 marks) [CO1, L2] Explain how Zero-Trust architecture prevents quetions leaks in autonomous exams.\n2. (10 marks) [CO2, L4] Describe thir memory shredding algorithm.\n3. (5 marks) [CO3, L1] State the role of physical hardware key switch.`}
-              value={typedContent}
-              onChange={e => setTypedContent(e.target.value)}
-            />
+
+            {quickPasteMode === 'pools' ? (
+              /* TWO DEDICATED PASTE SECTIONS */
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                {/* ── SECTION 1: PASTE 2 MARKS & 1 MARK QUESTIONS (POOL PART A) ── */}
+                <div style={{
+                  background: 'rgba(0, 242, 254, 0.03)',
+                  border: '1px solid rgba(0, 242, 254, 0.25)',
+                  borderRadius: 14,
+                  padding: '16px 18px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 12
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontWeight: 800, color: 'var(--cyan)', fontSize: 13.5 }}>
+                        📌 Section 1: Paste 2 Marks & 1 Mark Questions (Q.1 Compulsory Pool)
+                      </span>
+                      <span className="badge badge-cyan" style={{ fontSize: 10.5 }}>
+                        2 & 1 MARKS
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ fontSize: 11, padding: '3px 9px', borderColor: 'var(--cyan)', color: 'var(--cyan)' }}
+                        onClick={() => {
+                          setTypedContent2M(
+                            `1. Explain the purpose of True Random Number Generation in cryptography.\n` +
+                            `2. State the difference between blind signature and conventional digital signature.\n` +
+                            `3. (1 mark) Define hardware isolation in tamper-proof exam roll printing.`
+                          );
+                          toast.success('Pasted sample 2M & 1M questions!');
+                        }}
+                      >
+                        📋 Sample 2M/1M
+                      </button>
+                      <button
+                        type="button"
+                        className="spell-clean-btn"
+                        style={{ fontSize: 11, padding: '3px 9px' }}
+                        onClick={() => runLiveSpellcheck(typedContent2M, '2M')}
+                        title="Check typos in 2M questions"
+                      >
+                        ✨ Live Auto-Correct
+                      </button>
+                    </div>
+                  </div>
+
+                  <textarea
+                    className="inp"
+                    rows={6}
+                    style={{ resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.6, fontSize: 13 }}
+                    placeholder={`Paste 2 Marks & 1 Mark questions here (one question per line or numbered).\nQuestions will automatically be assigned 2 Marks each (or 1 Mark if tagged).\nExample:\n1. State the role of physical hardware key switch in secure printing.\n2. Define ephemeral RAM decryption sandbox.\n3. (1 mark) What is the function of HMAC verification?`}
+                    value={typedContent2M}
+                    onChange={e => setTypedContent2M(e.target.value)}
+                  />
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                    💡 Questions in this section automatically populate Pool Part A (used for Q.1 compulsory subparts 1.a, 1.b, 1.c).
+                  </div>
+                </div>
+
+                {/* ── SECTION 2: PASTE 5 MARKS QUESTIONS (POOL PART B) ── */}
+                <div style={{
+                  background: 'rgba(245, 158, 11, 0.03)',
+                  border: '1px solid rgba(245, 158, 11, 0.25)',
+                  borderRadius: 14,
+                  padding: '16px 18px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 12
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontWeight: 800, color: 'var(--amber)', fontSize: 13.5 }}>
+                        📌 Section 2: Paste 5 Marks Questions (Q.2 to Q.5 Descriptive Pool)
+                      </span>
+                      <span className="badge badge-amber" style={{ fontSize: 10.5 }}>
+                        5 MARKS EACH
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ fontSize: 11, padding: '3px 9px', borderColor: 'var(--amber)', color: 'var(--amber)' }}
+                        onClick={() => {
+                          setTypedContent5M(
+                            `1. Explain with a neat block diagram how Zero-Knowledge Blind Vault ensures zero key custody.\n` +
+                            `2. Describe the thermal receipt print engine architecture and write-once memory shredding algorithm.\n` +
+                            `3. Demonstrate how threshold Shamir Secret Sharing splits the master decryption key among faculty.\n` +
+                            `4. Analyze the cryptographic integrity verification pipeline using SHA-256 and HMAC.`
+                          );
+                          toast.success('Pasted sample 5M questions!');
+                        }}
+                      >
+                        📋 Sample 5M
+                      </button>
+                      <button
+                        type="button"
+                        className="spell-clean-btn"
+                        style={{ fontSize: 11, padding: '3px 9px' }}
+                        onClick={() => runLiveSpellcheck(typedContent5M, '5M')}
+                        title="Check typos in 5M questions"
+                      >
+                        ✨ Live Auto-Correct
+                      </button>
+                    </div>
+                  </div>
+
+                  <textarea
+                    className="inp"
+                    rows={6}
+                    style={{ resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.6, fontSize: 13 }}
+                    placeholder={`Paste 5 Marks descriptive questions here.\nQuestions will automatically be assigned 5 Marks each.\nExample:\n1. Explain with a neat block diagram the Zero-Trust architecture in autonomous exams.\n2. Describe memory shredding and USB key zero-custody protocol.\n3. Compare AES-GCM-256 authenticated encryption with RSA-4096.\n4. Design an air-gapped thermal printing workflow for confidential question papers.`}
+                    value={typedContent5M}
+                    onChange={e => setTypedContent5M(e.target.value)}
+                  />
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                    💡 Questions in this section automatically populate Pool Part B (used for Q.2 to Q.5 choice questions where students attempt 2 or 3).
+                  </div>
+                </div>
+              </div>
+            ) : (
+              /* SINGLE COMBINED BOX */
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <label className="input-label" style={{ margin: 0 }}>Paste Full Paper Statement (Auto-Extracts Marks)</label>
+                  <button
+                    type="button"
+                    className="spell-clean-btn"
+                    onClick={() => runLiveSpellcheck(typedContent)}
+                    title="Automatically fix typing typos in text"
+                  >
+                    ✨ Live Auto-Correct Spelling
+                  </button>
+                </div>
+                <textarea
+                  className="inp"
+                  rows={8}
+                  style={{ resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.6, fontSize: 13.5 }}
+                  placeholder={`Paste questions here. Auto-spellcheck and OCR cleanup will run automatically.\nExample:\n1. (2 marks) [CO1, L2] Explain how Zero-Trust architecture prevents quetions leaks in autonomous exams.\n2. (5 marks) [CO2, L4] Describe the memory shredding algorithm.\n3. (5 marks) [CO3, L1] State the role of physical hardware key switch.`}
+                  value={typedContent}
+                  onChange={e => setTypedContent(e.target.value)}
+                />
+              </div>
+            )}
+
             <div style={{ fontSize: 11.5, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
               <span>✨</span> Intelligent Spellcheck automatically catches and corrects typos like "quetions" → "questions", "compalsury" → "compulsory", "defeclt" → "difficult".
             </div>
