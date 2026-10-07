@@ -288,7 +288,7 @@ def decrypt_and_assemble_in_ram(
         paper_lines.append("+-------+--------------------------------------+-------+-----+----+")
         
         q_pool = list(decrypted_questions)
-        short_qs = [q for q in q_pool if q.get('marks', 0) <= 2]
+        short_qs = sorted([q for q in q_pool if q.get('marks', 0) <= 2], key=lambda q: q.get('marks', 0), reverse=True)
         long_qs = [q for q in q_pool if q.get('marks', 0) > 2]
         
         if len(short_qs) >= 2:

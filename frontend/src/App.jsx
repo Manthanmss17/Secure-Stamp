@@ -3766,28 +3766,27 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
       section_id: 'sec_1',
       name: 'Q.1',
       title: 'COMPULSORY SHORT QUESTIONS',
-      instructions: 'All sub-questions are compulsory (Attempt All).',
-      marks_per_question: 2,
-      total_questions: 5,
-      compulsory: true
+      instructions: 'Question No. 1 is compulsory. Answer all sub-parts (a, b, c) [2M + 2M + 1M = 5 Marks].',
+      compulsory: true,
+      has_subparts: true,
+      subparts: [
+        { label: 'a', marks: 2 },
+        { label: 'b', marks: 2 },
+        { label: 'c', marks: 1 }
+      ],
+      total_questions: 3,
+      marks_per_question: 2
     },
     {
       section_id: 'sec_2',
-      name: 'Q.2',
-      title: 'ANALYTICAL QUESTIONS',
-      instructions: 'Attempt any TWO questions from this section.',
-      marks_per_question: 5,
-      total_questions: 3,
-      compulsory: false
-    },
-    {
-      section_id: 'sec_3',
-      name: 'Q.3',
-      title: 'DESIGN & IMPLEMENTATION PROBLEMS',
-      instructions: 'Attempt any ONE question from this section.',
-      marks_per_question: 10,
-      total_questions: 2,
-      compulsory: false
+      name: 'Q.2 – Q.5',
+      title: 'DESCRIPTIVE / MODULE QUESTIONS (CHOICE)',
+      instructions: 'Answer ANY THREE questions out of Q.2 to Q.5 (Each carries 5 Marks).',
+      compulsory: false,
+      has_subparts: false,
+      total_questions: 4,
+      attempt_questions: 3,
+      marks_per_question: 5
     }
   ]);
 
@@ -3823,11 +3822,104 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
         name: `Q.${nextNum}`,
         title: `SECTION ${nextNum}`,
         instructions: 'Attempt questions from this section.',
+        has_subparts: false,
         marks_per_question: 5,
-        total_questions: 2,
+        total_questions: 1,
+        attempt_questions: 1,
         compulsory: false
       }
     ]);
+  };
+
+  const toggleSubpartsMode = (idx) => {
+    setSections(prev => prev.map((s, i) => {
+      if (i !== idx) return s;
+      const willHaveSubparts = !s.has_subparts;
+      if (willHaveSubparts) {
+        const defaultSubparts = s.subparts && s.subparts.length > 0
+          ? s.subparts
+          : [
+              { label: 'a', marks: 2 },
+              { label: 'b', marks: 2 },
+              { label: 'c', marks: 1 }
+            ];
+        return {
+          ...s,
+          has_subparts: true,
+          subparts: defaultSubparts,
+          total_questions: defaultSubparts.length
+        };
+      } else {
+        return {
+          ...s,
+          has_subparts: false
+        };
+      }
+    }));
+  };
+
+  const updateSubpartMarks = (secIdx, spIdx, marks) => {
+    const numericMarks = Math.max(1, parseInt(marks) || 1);
+    setSections(prev => prev.map((s, i) => {
+      if (i !== secIdx) return s;
+      const updated = (s.subparts || []).map((sp, j) => j === spIdx ? { ...sp, marks: numericMarks } : sp);
+      return { ...s, subparts: updated, total_questions: updated.length };
+    }));
+  };
+
+  const addSubpart = (secIdx) => {
+    setSections(prev => prev.map((s, i) => {
+      if (i !== secIdx) return s;
+      const curr = s.subparts || [];
+      const nextLetter = String.fromCharCode(97 + curr.length);
+      const updated = [...curr, { label: nextLetter, marks: 2 }];
+      return { ...s, subparts: updated, total_questions: updated.length };
+    }));
+  };
+
+  const removeSubpart = (secIdx, spIdx) => {
+    setSections(prev => prev.map((s, i) => {
+      if (i !== secIdx) return s;
+      const filtered = (s.subparts || []).filter((_, j) => j !== spIdx);
+      const updated = filtered.map((sp, idx) => ({ ...sp, label: String.fromCharCode(97 + idx) }));
+      return { ...s, subparts: updated, total_questions: updated.length };
+    }));
+  };
+
+  const applySubpartsPreset = (secIdx, presetType) => {
+    setSections(prev => prev.map((s, i) => {
+      if (i !== secIdx) return s;
+      let newSubparts = [];
+      let newInst = s.instructions;
+      if (presetType === '2_2_1') {
+        newSubparts = [
+          { label: 'a', marks: 2 },
+          { label: 'b', marks: 2 },
+          { label: 'c', marks: 1 }
+        ];
+        newInst = 'Question No. 1 is compulsory. Answer all sub-parts (a, b, c) [2M + 2M + 1M = 5 Marks].';
+      } else if (presetType === '2_2') {
+        newSubparts = [
+          { label: 'a', marks: 2 },
+          { label: 'b', marks: 2 }
+        ];
+        newInst = 'Answer both sub-questions (a, b) [2M + 2M = 4 Marks].';
+      } else if (presetType === '1_1_1') {
+        newSubparts = [
+          { label: 'a', marks: 1 },
+          { label: 'b', marks: 1 },
+          { label: 'c', marks: 1 }
+        ];
+        newInst = 'Answer all sub-parts (a, b, c) [1M + 1M + 1M = 3 Marks].';
+      }
+      return {
+        ...s,
+        has_subparts: true,
+        subparts: newSubparts,
+        total_questions: newSubparts.length,
+        instructions: newInst
+      };
+    }));
   };
 
   const load20MarkIaPreset = () => {
@@ -3836,46 +3928,27 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
         section_id: 'sec_1',
         name: 'Q.1',
         title: 'COMPULSORY SHORT QUESTIONS',
-        instructions: 'Question No. 1 is compulsory. Answer all sub-parts (a, b, c).',
-        marks_per_question: 2,
+        instructions: 'Question No. 1 is compulsory. Answer all sub-parts (a, b, c) [2M + 2M + 1M = 5 Marks].',
+        compulsory: true,
+        has_subparts: true,
+        subparts: [
+          { label: 'a', marks: 2 },
+          { label: 'b', marks: 2 },
+          { label: 'c', marks: 1 }
+        ],
         total_questions: 3,
-        compulsory: true
+        marks_per_question: 2
       },
       {
         section_id: 'sec_2',
-        name: 'Q.2',
-        title: 'QUESTION 2',
-        instructions: 'Each question carries 05 marks. Answer any three out of Q.2 to Q.5.',
-        marks_per_question: 5,
-        total_questions: 1,
-        compulsory: false
-      },
-      {
-        section_id: 'sec_3',
-        name: 'Q.3',
-        title: 'QUESTION 3',
-        instructions: 'Each question carries 05 marks.',
-        marks_per_question: 5,
-        total_questions: 1,
-        compulsory: false
-      },
-      {
-        section_id: 'sec_4',
-        name: 'Q.4',
-        title: 'QUESTION 4',
-        instructions: 'Each question carries 05 marks.',
-        marks_per_question: 5,
-        total_questions: 1,
-        compulsory: false
-      },
-      {
-        section_id: 'sec_5',
-        name: 'Q.5',
-        title: 'QUESTION 5',
-        instructions: 'Each question carries 05 marks.',
-        marks_per_question: 5,
-        total_questions: 1,
-        compulsory: false
+        name: 'Q.2 – Q.5',
+        title: 'DESCRIPTIVE / MODULE QUESTIONS (CHOICE)',
+        instructions: 'Answer ANY THREE questions out of Q.2 to Q.5 (Each carries 5 Marks).',
+        compulsory: false,
+        has_subparts: false,
+        total_questions: 4,
+        attempt_questions: 3,
+        marks_per_question: 5
       }
     ]);
     setDifficultyMix({ Easy: 2, Medium: 3, Hard: 1 });
@@ -3895,7 +3968,7 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
       'CO5': 0,
       'CO6': 0,
     });
-    toast.success('⚡ Loaded Official 20 Marks Autonomous IA Pattern (Q.1 Compulsory + Q.2-Q.5 Choice)!');
+    toast.success('⚡ Loaded Official 20 Marks Autonomous IA Pattern (Q.1: 2+2+1M Compulsory + Q.2-Q.5: Attempt 3 of 4 @ 5M = 20M Total)!');
   };
 
   const saveBlueprint = async () => {
@@ -3919,7 +3992,23 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
     }
   };
 
-  const totalCalculatedMarks = sections.reduce((sum, s) => sum + (s.marks_per_question * s.total_questions), 0);
+  const getSectionMarks = (s) => {
+    if (s.has_subparts && Array.isArray(s.subparts) && s.subparts.length > 0) {
+      return s.subparts.reduce((sum, sp) => sum + (Number(sp.marks) || 0), 0);
+    }
+    const qCount = s.attempt_questions ? Number(s.attempt_questions) : (Number(s.total_questions) || 0);
+    return (Number(s.marks_per_question) || 0) * qCount;
+  };
+
+  const getSectionMaxMarks = (s) => {
+    if (s.has_subparts && Array.isArray(s.subparts) && s.subparts.length > 0) {
+      return s.subparts.reduce((sum, sp) => sum + (Number(sp.marks) || 0), 0);
+    }
+    return (Number(s.marks_per_question) || 0) * (Number(s.total_questions) || 0);
+  };
+
+  const totalCalculatedMarks = sections.reduce((sum, s) => sum + getSectionMarks(s), 0);
+  const totalMaxWithChoice = sections.reduce((sum, s) => sum + getSectionMaxMarks(s), 0);
 
   const bloomDetails = [
     { key: 'L1-Remember', icon: '📖', label: 'L1 - Remember', desc: 'Recall & Definitions (define, state, list)', color: 'var(--emerald)' },
@@ -4108,71 +4197,100 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
           <div>
             <h2 className="section-title"><span className="icon">📑</span> Section Division (Compulsory vs Choice Rules)</h2>
             <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
-              Define exam sections (e.g. Q.1 Compulsory 5 sub-questions, Q.2 Attempt any 2 of 3). Total configured: {totalCalculatedMarks} Marks.
+              Configure paper structure. Supports mixed sub-question marks (e.g. Q.1 with 2M + 2M + 1M = 5M) and choice rules (e.g. Q.2–Q.5 Attempt 3 of 4 @ 5M = 15M).
+              <span style={{ marginLeft: 8, fontWeight: 700, color: totalCalculatedMarks === 20 ? 'var(--emerald)' : 'var(--amber)' }}>
+                Target Attempt Marks: {totalCalculatedMarks} Marks
+              </span>
+              {totalMaxWithChoice !== totalCalculatedMarks && (
+                <span style={{ marginLeft: 6, color: 'var(--text-muted)' }}>
+                  (Total with options: {totalMaxWithChoice} Marks)
+                </span>
+              )}
+              {totalCalculatedMarks === 20 && (
+                <span className="badge badge-online" style={{ marginLeft: 8, fontSize: 10.5 }}>
+                  ✓ Official 20M Autonomous IA Pattern
+                </span>
+              )}
             </div>
           </div>
-          <button className="btn btn-ghost" onClick={addSection}>
-            + Add Section
-          </button>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ borderColor: 'var(--amber)', color: 'var(--amber)', fontSize: 11, padding: '4px 10px' }}
+              onClick={load20MarkIaPreset}
+            >
+              ⚡ Reset to 20M Autonomous Pattern
+            </button>
+            <button className="btn btn-ghost" onClick={addSection}>
+              + Add Section
+            </button>
+          </div>
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           {sections.map((sec, idx) => (
-            <div key={idx} className="glimpse-card" style={{ borderColor: sec.compulsory ? 'rgba(0,242,254,0.3)' : 'rgba(255,255,255,0.08)' }}>
+            <div
+              key={idx}
+              className="glimpse-card"
+              style={{
+                borderColor: sec.compulsory ? 'rgba(0,242,254,0.35)' : 'rgba(255,255,255,0.08)',
+                background: sec.compulsory ? 'rgba(0,242,254,0.02)' : 'var(--bg-glass)'
+              }}
+            >
+              {/* Header row: Name, Title, Badges, Compulsory toggle, Subparts toggle, Delete */}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                   <input
                     type="text"
                     className="inp"
-                    style={{ width: 80, padding: '4px 8px', fontWeight: 800, color: 'var(--cyan)' }}
+                    style={{ width: 85, padding: '5px 8px', fontWeight: 800, color: 'var(--cyan)' }}
                     value={sec.name}
                     onChange={e => updateSection(idx, 'name', e.target.value)}
+                    placeholder="e.g. Q.1"
                   />
                   <input
                     type="text"
                     className="inp"
-                    style={{ width: 260, padding: '4px 8px', fontWeight: 700 }}
+                    style={{ width: 270, padding: '5px 8px', fontWeight: 700 }}
                     value={sec.title}
                     onChange={e => updateSection(idx, 'title', e.target.value)}
+                    placeholder="Section Title"
                   />
                   <span className={`badge ${sec.compulsory ? 'badge-online' : 'badge-violet'}`}>
                     {sec.compulsory ? 'COMPULSORY (ATTEMPT ALL)' : 'CHOICE SECTION'}
                   </span>
+                  {sec.has_subparts && (
+                    <span className="badge badge-amber" style={{ fontSize: 11 }}>
+                      🔀 Sub-parts: {(sec.subparts || []).map(sp => `${sp.label}:${sp.marks}M`).join(' + ')} = {getSectionMarks(sec)}M
+                    </span>
+                  )}
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer', userSelect: 'none' }}>
                     <input
                       type="checkbox"
                       checked={sec.compulsory}
                       onChange={e => updateSection(idx, 'compulsory', e.target.checked)}
                     />
-                    <span>Compulsory?</span>
+                    <span style={{ fontWeight: 600 }}>Compulsory?</span>
                   </label>
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Questions:</span>
-                    <input
-                      type="number"
-                      className="inp"
-                      style={{ width: 60, textAlign: 'center', padding: '4px 8px' }}
-                      value={sec.total_questions}
-                      onChange={e => updateSection(idx, 'total_questions', Math.max(1, parseInt(e.target.value) || 1))}
-                      min={1}
-                    />
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Marks/Q:</span>
-                    <input
-                      type="number"
-                      className="inp"
-                      style={{ width: 60, textAlign: 'center', padding: '4px 8px', color: 'var(--amber)', fontWeight: 800 }}
-                      value={sec.marks_per_question}
-                      onChange={e => updateSection(idx, 'marks_per_question', Math.max(1, parseInt(e.target.value) || 1))}
-                      min={1}
-                    />
-                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{
+                      fontSize: 11,
+                      padding: '4px 9px',
+                      borderColor: sec.has_subparts ? 'var(--amber)' : 'var(--border)',
+                      color: sec.has_subparts ? 'var(--amber)' : 'var(--text-muted)'
+                    }}
+                    onClick={() => toggleSubpartsMode(idx)}
+                    title="Toggle between mixed sub-part marks (e.g. 2, 2, 1 M) and fixed marks per question"
+                  >
+                    {sec.has_subparts ? '✓ Subparts Mode (2,2,1)' : '🔀 Enable Subparts (2,2,1)'}
+                  </button>
 
                   <button
                     className="btn btn-ghost"
@@ -4185,6 +4303,201 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
                 </div>
               </div>
 
+              {/* Mixed Subparts Breakdown Panel (Active when sec.has_subparts is true) */}
+              {sec.has_subparts ? (
+                <div style={{
+                  marginTop: 12,
+                  padding: '12px 14px',
+                  background: 'rgba(245, 158, 11, 0.05)',
+                  border: '1px solid rgba(245, 158, 11, 0.25)',
+                  borderRadius: 10,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--amber)' }}>
+                        📌 Sub-questions Marks Distribution:
+                      </span>
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        (Configure individual marks for 1.a, 1.b, 1.c)
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Presets:</span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ fontSize: 10.5, padding: '2px 8px', background: 'rgba(0,242,254,0.1)', borderColor: 'var(--cyan)', color: 'var(--cyan)' }}
+                        onClick={() => applySubpartsPreset(idx, '2_2_1')}
+                      >
+                        ⚡ 2 + 2 + 1 M (5M Compulsory)
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ fontSize: 10.5, padding: '2px 8px', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                        onClick={() => applySubpartsPreset(idx, '2_2')}
+                      >
+                        2 + 2 M (4M)
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ fontSize: 10.5, padding: '2px 8px', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                        onClick={() => applySubpartsPreset(idx, '1_1_1')}
+                      >
+                        1 + 1 + 1 M (3M)
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Subparts Chips Row */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                    {(sec.subparts || []).map((sp, spIdx) => (
+                      <div
+                        key={spIdx}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          background: 'var(--bg-glass)',
+                          border: '1px solid rgba(0, 242, 254, 0.3)',
+                          borderRadius: 8,
+                          padding: '5px 10px'
+                        }}
+                      >
+                        <span style={{ fontWeight: 800, color: 'var(--cyan)', fontSize: 13 }}>
+                          ({sp.label})
+                        </span>
+                        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Marks:</span>
+                        <input
+                          type="number"
+                          className="inp"
+                          style={{
+                            width: 48,
+                            textAlign: 'center',
+                            padding: '3px 4px',
+                            fontWeight: 800,
+                            color: 'var(--amber)',
+                            fontSize: 13
+                          }}
+                          value={sp.marks}
+                          onChange={e => updateSubpartMarks(idx, spIdx, e.target.value)}
+                          min={1}
+                        />
+                        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>M</span>
+                        {(sec.subparts || []).length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => removeSubpart(idx, spIdx)}
+                            title="Remove this subpart"
+                            style={{
+                              background: 'none',
+                              border: 'none',
+                              color: 'var(--pink)',
+                              cursor: 'pointer',
+                              fontWeight: 800,
+                              fontSize: 13,
+                              marginLeft: 2,
+                              padding: '0 2px'
+                            }}
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
+                    ))}
+
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ fontSize: 11, padding: '5px 10px', borderColor: 'var(--cyan)', color: 'var(--cyan)' }}
+                      onClick={() => addSubpart(idx)}
+                    >
+                      + Add Sub-question
+                    </button>
+
+                    <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Section Total:</span>
+                      <span className="badge badge-emerald" style={{ fontSize: 12.5, fontWeight: 800 }}>
+                        {getSectionMarks(sec)} Marks
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                /* Uniform Marks / Choice Row */
+                <div style={{
+                  marginTop: 10,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 12,
+                  padding: '8px 12px',
+                  background: 'rgba(255,255,255,0.02)',
+                  borderRadius: 8
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Total Questions in Section:</span>
+                      <input
+                        type="number"
+                        className="inp"
+                        style={{ width: 60, textAlign: 'center', padding: '4px 8px' }}
+                        value={sec.total_questions}
+                        onChange={e => updateSection(idx, 'total_questions', Math.max(1, parseInt(e.target.value) || 1))}
+                        min={1}
+                      />
+                    </div>
+
+                    {!sec.compulsory && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span style={{ fontSize: 11, color: 'var(--cyan)' }}>Attempt Any:</span>
+                        <input
+                          type="number"
+                          className="inp"
+                          style={{ width: 60, textAlign: 'center', padding: '4px 8px', color: 'var(--cyan)', fontWeight: 800 }}
+                          value={sec.attempt_questions || sec.total_questions}
+                          onChange={e => updateSection(idx, 'attempt_questions', Math.max(1, Math.min(sec.total_questions, parseInt(e.target.value) || 1)))}
+                          min={1}
+                          max={sec.total_questions}
+                        />
+                      </div>
+                    )}
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Marks per Question:</span>
+                      <input
+                        type="number"
+                        className="inp"
+                        style={{ width: 60, textAlign: 'center', padding: '4px 8px', color: 'var(--amber)', fontWeight: 800 }}
+                        value={sec.marks_per_question}
+                        onChange={e => updateSection(idx, 'marks_per_question', Math.max(1, parseInt(e.target.value) || 1))}
+                        min={1}
+                      />
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>M</span>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Section Weight:</span>
+                    <span className="badge badge-emerald" style={{ fontSize: 12, fontWeight: 800 }}>
+                      {getSectionMarks(sec)} Marks
+                    </span>
+                    {!sec.compulsory && sec.attempt_questions && sec.attempt_questions < sec.total_questions && (
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                        (Paper Total with Choices: {getSectionMaxMarks(sec)}M)
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Instructions input */}
               <div className="mt-8">
                 <input
                   type="text"
@@ -4192,7 +4505,7 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
                   style={{ width: '100%', fontSize: 12, padding: '6px 12px', color: 'var(--text-secondary)' }}
                   value={sec.instructions}
                   onChange={e => updateSection(idx, 'instructions', e.target.value)}
-                  placeholder="Section instructions for students..."
+                  placeholder="Section instructions for students (e.g. Question No. 1 is compulsory. Answer all sub-parts...)"
                 />
               </div>
             </div>

@@ -740,37 +740,45 @@ def get_blueprint_endpoint(subject: str = "Computer Science"):
     import ingestion as ing
     bp = ing.get_paper_blueprint(subject)
     if not bp:
-        # Default blueprint matching Autonomous College Examination format
+        # Default blueprint matching Autonomous College Examination format (20M IA)
         bp = {
             "subject": subject,
-            "difficulty_mix": {"Easy": 2, "Medium": 4, "Hard": 2},
+            "difficulty_mix": {"Easy": 2, "Medium": 3, "Hard": 1},
+            "bloom_mix": {
+                "L1-Remember": 1,
+                "L2-Understand": 3,
+                "L3-Apply": 2,
+                "L4-Analyze": 0,
+                "L5-Evaluate": 0,
+                "L6-Create": 0
+            },
+            "co_mix": {"CO1": 40, "CO2": 35, "CO3": 25, "CO4": 0, "CO5": 0, "CO6": 0},
             "sections": [
                 {
                     "section_id": "sec_1",
                     "name": "Q.1",
                     "title": "COMPULSORY SHORT QUESTIONS",
-                    "instructions": "All sub-questions are compulsory (Attempt All).",
-                    "marks_per_question": 2,
-                    "total_questions": 5,
-                    "compulsory": True
+                    "instructions": "Question No. 1 is compulsory. Answer all sub-parts (a, b, c) [2M + 2M + 1M = 5 Marks].",
+                    "compulsory": True,
+                    "has_subparts": True,
+                    "subparts": [
+                        {"label": "a", "marks": 2},
+                        {"label": "b", "marks": 2},
+                        {"label": "c", "marks": 1}
+                    ],
+                    "total_questions": 3,
+                    "marks_per_question": 2
                 },
                 {
                     "section_id": "sec_2",
-                    "name": "Q.2",
-                    "title": "ANALYTICAL QUESTIONS",
-                    "instructions": "Attempt any TWO questions from this section.",
-                    "marks_per_question": 5,
-                    "total_questions": 3,
-                    "compulsory": False
-                },
-                {
-                    "section_id": "sec_3",
-                    "name": "Q.3",
-                    "title": "DESIGN & IMPLEMENTATION PROBLEMS",
-                    "instructions": "Attempt any ONE question from this section.",
-                    "marks_per_question": 10,
-                    "total_questions": 2,
-                    "compulsory": False
+                    "name": "Q.2 – Q.5",
+                    "title": "DESCRIPTIVE / MODULE QUESTIONS (CHOICE)",
+                    "instructions": "Answer ANY THREE questions out of Q.2 to Q.5 (Each carries 5 Marks).",
+                    "compulsory": False,
+                    "has_subparts": False,
+                    "total_questions": 4,
+                    "attempt_questions": 3,
+                    "marks_per_question": 5
                 }
             ]
         }
