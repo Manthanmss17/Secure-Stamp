@@ -3922,7 +3922,30 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
     }));
   };
 
-  const load20MarkIaPreset = () => {
+  const applyChoicePreset = (secIdx, attemptCount = 2, totalCount = 4) => {
+    const isAttempt2 = attemptCount === 2;
+    setSections(prev => prev.map((s, i) => {
+      if (i !== secIdx) return s;
+      return {
+        ...s,
+        name: 'Q.2 – Q.5',
+        title: `DESCRIPTIVE QUESTIONS (CHOICE: ATTEMPT ${attemptCount} OF ${totalCount})`,
+        compulsory: false,
+        has_subparts: false,
+        total_questions: totalCount,
+        attempt_questions: attemptCount,
+        marks_per_question: 5,
+        instructions: `Answer ANY ${isAttempt2 ? 'TWO' : 'THREE'} questions out of Q.2, Q.3, Q.4, Q.5 (Each carries 5 Marks).`
+      };
+    }));
+    toast.success(`⚡ Set Q.2–Q.5: Attempt any ${attemptCount} of ${totalCount} questions (${attemptCount * 5} Marks)!`);
+  };
+
+  const loadIaPreset = (attemptCount = 2) => {
+    const isAttempt2 = attemptCount === 2;
+    const choiceWeight = attemptCount * 5;
+    const totalExam = 5 + choiceWeight;
+
     setSections([
       {
         section_id: 'sec_1',
@@ -3942,19 +3965,19 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
       {
         section_id: 'sec_2',
         name: 'Q.2 – Q.5',
-        title: 'DESCRIPTIVE / MODULE QUESTIONS (CHOICE)',
-        instructions: 'Answer ANY THREE questions out of Q.2 to Q.5 (Each carries 5 Marks).',
+        title: `DESCRIPTIVE / MODULE QUESTIONS (CHOICE: ATTEMPT ${isAttempt2 ? '2' : '3'} OF 4)`,
+        instructions: `Answer ANY ${isAttempt2 ? 'TWO' : 'THREE'} questions out of Q.2, Q.3, Q.4, Q.5 (Each carries 5 Marks).`,
         compulsory: false,
         has_subparts: false,
         total_questions: 4,
-        attempt_questions: 3,
+        attempt_questions: attemptCount,
         marks_per_question: 5
       }
     ]);
-    setDifficultyMix({ Easy: 2, Medium: 3, Hard: 1 });
+    setDifficultyMix(isAttempt2 ? { Easy: 2, Medium: 2, Hard: 1 } : { Easy: 2, Medium: 3, Hard: 1 });
     setBloomMix({
       'L1-Remember': 1,
-      'L2-Understand': 3,
+      'L2-Understand': isAttempt2 ? 2 : 3,
       'L3-Apply': 2,
       'L4-Analyze': 0,
       'L5-Evaluate': 0,
@@ -3968,8 +3991,11 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
       'CO5': 0,
       'CO6': 0,
     });
-    toast.success('⚡ Loaded Official 20 Marks Autonomous IA Pattern (Q.1: 2+2+1M Compulsory + Q.2-Q.5: Attempt 3 of 4 @ 5M = 20M Total)!');
+    toast.success(`⚡ Loaded Autonomous IA Pattern: Q.1 (5M) + Attempt ${attemptCount} of Q.2-Q.5 @ 5M = ${totalExam} Marks Total!`);
   };
+
+  const load20MarkIaPreset = () => loadIaPreset(3);
+  const load15MarkIaPreset = () => loadIaPreset(2);
 
   const saveBlueprint = async () => {
     if (!serverOnline) { toast.error('Server offline'); return; }
@@ -4034,10 +4060,20 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
             <button
               type="button"
               className="btn btn-ghost"
+              style={{ borderColor: 'var(--cyan)', color: 'var(--cyan)', fontSize: 12, padding: '6px 12px' }}
+              onClick={load15MarkIaPreset}
+              title="Loads Q.1 (5M) + Attempt any 2 of Q.2-Q.5 (10M) = 15 Marks Total"
+            >
+              ⚡ 15M IA (Attempt 2 of Q.2-Q.5)
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
               style={{ borderColor: 'var(--amber)', color: 'var(--amber)', fontSize: 12, padding: '6px 12px' }}
               onClick={load20MarkIaPreset}
+              title="Loads Q.1 (5M) + Attempt any 3 of Q.2-Q.5 (15M) = 20 Marks Total"
             >
-              ⚡ 20M Autonomous IA Pattern (VPPCOE Official)
+              ⚡ 20M IA (Attempt 3 of Q.2-Q.5)
             </button>
             <button className="btn btn-primary" onClick={saveBlueprint} disabled={saving}>
               {saving ? '↻ Saving...' : '💾 Save Blueprint Pattern'}
@@ -4197,8 +4233,8 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
           <div>
             <h2 className="section-title"><span className="icon">📑</span> Section Division (Compulsory vs Choice Rules)</h2>
             <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4 }}>
-              Configure paper structure. Supports mixed sub-question marks (e.g. Q.1 with 2M + 2M + 1M = 5M) and choice rules (e.g. Q.2–Q.5 Attempt 3 of 4 @ 5M = 15M).
-              <span style={{ marginLeft: 8, fontWeight: 700, color: totalCalculatedMarks === 20 ? 'var(--emerald)' : 'var(--amber)' }}>
+              Configure paper structure. Supports mixed sub-question marks (e.g. Q.1 with 2M + 2M + 1M = 5M) and choice rules (e.g. Q.2–Q.5 Attempt 2 of 4 @ 5M = 10M, or Attempt 3 of 4 @ 5M = 15M).
+              <span style={{ marginLeft: 8, fontWeight: 700, color: (totalCalculatedMarks === 15 || totalCalculatedMarks === 20) ? 'var(--emerald)' : 'var(--amber)' }}>
                 Target Attempt Marks: {totalCalculatedMarks} Marks
               </span>
               {totalMaxWithChoice !== totalCalculatedMarks && (
@@ -4206,9 +4242,14 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
                   (Total with options: {totalMaxWithChoice} Marks)
                 </span>
               )}
+              {totalCalculatedMarks === 15 && (
+                <span className="badge badge-online" style={{ marginLeft: 8, fontSize: 10.5 }}>
+                  ✓ Official 15M IA (Attempt 2 of Q.2-Q.5)
+                </span>
+              )}
               {totalCalculatedMarks === 20 && (
                 <span className="badge badge-online" style={{ marginLeft: 8, fontSize: 10.5 }}>
-                  ✓ Official 20M Autonomous IA Pattern
+                  ✓ Official 20M IA (Attempt 3 of Q.2-Q.5)
                 </span>
               )}
             </div>
@@ -4217,10 +4258,18 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
             <button
               type="button"
               className="btn btn-ghost"
+              style={{ borderColor: 'var(--cyan)', color: 'var(--cyan)', fontSize: 11, padding: '4px 10px' }}
+              onClick={load15MarkIaPreset}
+            >
+              ⚡ 15M IA (Attempt 2 of 4)
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
               style={{ borderColor: 'var(--amber)', color: 'var(--amber)', fontSize: 11, padding: '4px 10px' }}
               onClick={load20MarkIaPreset}
             >
-              ⚡ Reset to 20M Autonomous Pattern
+              ⚡ 20M IA (Attempt 3 of 4)
             </button>
             <button className="btn btn-ghost" onClick={addSection}>
               + Add Section
@@ -4433,67 +4482,146 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
                 <div style={{
                   marginTop: 10,
                   display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
-                  gap: 12,
-                  padding: '8px 12px',
+                  flexDirection: 'column',
+                  gap: 10,
+                  padding: '12px 14px',
                   background: 'rgba(255,255,255,0.02)',
-                  borderRadius: 8
+                  border: '1px solid var(--border)',
+                  borderRadius: 10
                 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Total Questions in Section:</span>
-                      <input
-                        type="number"
-                        className="inp"
-                        style={{ width: 60, textAlign: 'center', padding: '4px 8px' }}
-                        value={sec.total_questions}
-                        onChange={e => updateSection(idx, 'total_questions', Math.max(1, parseInt(e.target.value) || 1))}
-                        min={1}
-                      />
-                    </div>
-
-                    {!sec.compulsory && (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <span style={{ fontSize: 11, color: 'var(--cyan)' }}>Attempt Any:</span>
+                        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Questions in Pool:</span>
                         <input
                           type="number"
                           className="inp"
-                          style={{ width: 60, textAlign: 'center', padding: '4px 8px', color: 'var(--cyan)', fontWeight: 800 }}
-                          value={sec.attempt_questions || sec.total_questions}
-                          onChange={e => updateSection(idx, 'attempt_questions', Math.max(1, Math.min(sec.total_questions, parseInt(e.target.value) || 1)))}
+                          style={{ width: 55, textAlign: 'center', padding: '4px 6px', fontWeight: 800 }}
+                          value={sec.total_questions}
+                          onChange={e => updateSection(idx, 'total_questions', Math.max(1, parseInt(e.target.value) || 1))}
                           min={1}
-                          max={sec.total_questions}
                         />
                       </div>
-                    )}
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Marks per Question:</span>
-                      <input
-                        type="number"
-                        className="inp"
-                        style={{ width: 60, textAlign: 'center', padding: '4px 8px', color: 'var(--amber)', fontWeight: 800 }}
-                        value={sec.marks_per_question}
-                        onChange={e => updateSection(idx, 'marks_per_question', Math.max(1, parseInt(e.target.value) || 1))}
-                        min={1}
-                      />
-                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>M</span>
+                      {!sec.compulsory && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span style={{ fontSize: 11, color: 'var(--cyan)', fontWeight: 700 }}>Attempt Any:</span>
+                          <input
+                            type="number"
+                            className="inp"
+                            style={{ width: 50, textAlign: 'center', padding: '4px 6px', color: 'var(--cyan)', fontWeight: 800 }}
+                            value={sec.attempt_questions || sec.total_questions}
+                            onChange={e => {
+                              const val = Math.max(1, Math.min(sec.total_questions, parseInt(e.target.value) || 1));
+                              updateSection(idx, 'attempt_questions', val);
+                            }}
+                            min={1}
+                            max={sec.total_questions}
+                          />
+                        </div>
+                      )}
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Marks/Q:</span>
+                        <input
+                          type="number"
+                          className="inp"
+                          style={{ width: 55, textAlign: 'center', padding: '4px 6px', color: 'var(--amber)', fontWeight: 800 }}
+                          value={sec.marks_per_question}
+                          onChange={e => updateSection(idx, 'marks_per_question', Math.max(1, parseInt(e.target.value) || 1))}
+                          min={1}
+                        />
+                        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>M</span>
+                      </div>
+
+                      {/* 1-Click Choice Preset Pills */}
+                      {!sec.compulsory && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Preset:</span>
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            style={{
+                              fontSize: 10.5,
+                              padding: '3px 8px',
+                              background: (sec.total_questions === 4 && (sec.attempt_questions === 2 || (!sec.attempt_questions && sec.total_questions === 2))) ? 'rgba(0,242,254,0.12)' : 'transparent',
+                              borderColor: 'var(--cyan)',
+                              color: 'var(--cyan)'
+                            }}
+                            onClick={() => applyChoicePreset(idx, 2, 4)}
+                          >
+                            ⚡ Attempt 2 of 4 (10 Marks)
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            style={{
+                              fontSize: 10.5,
+                              padding: '3px 8px',
+                              background: (sec.total_questions === 4 && sec.attempt_questions === 3) ? 'rgba(245,158,11,0.12)' : 'transparent',
+                              borderColor: 'var(--amber)',
+                              color: 'var(--amber)'
+                            }}
+                            onClick={() => applyChoicePreset(idx, 3, 4)}
+                          >
+                            ⚡ Attempt 3 of 4 (15 Marks)
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Section Weight:</span>
+                      <span className="badge badge-emerald" style={{ fontSize: 12.5, fontWeight: 800 }}>
+                        {getSectionMarks(sec)} Marks
+                      </span>
+                      {!sec.compulsory && sec.attempt_questions && sec.attempt_questions < sec.total_questions && (
+                        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                          (Total Options: {getSectionMaxMarks(sec)}M)
+                        </span>
+                      )}
                     </div>
                   </div>
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Section Weight:</span>
-                    <span className="badge badge-emerald" style={{ fontSize: 12, fontWeight: 800 }}>
-                      {getSectionMarks(sec)} Marks
-                    </span>
-                    {!sec.compulsory && sec.attempt_questions && sec.attempt_questions < sec.total_questions && (
-                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        (Paper Total with Choices: {getSectionMaxMarks(sec)}M)
+                  {/* Visual Question Pool Bracket representation mirroring notebook diagram */}
+                  {!sec.compulsory && sec.total_questions >= 2 && (
+                    <div style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 8,
+                      padding: '6px 12px',
+                      background: 'rgba(0,242,254,0.04)',
+                      border: '1px dashed rgba(0,242,254,0.25)',
+                      borderRadius: 8,
+                      flexWrap: 'wrap'
+                    }}>
+                      <span style={{ fontSize: 11, color: 'var(--cyan)', fontWeight: 700 }}>
+                        📝 Question Pool ({sec.total_questions} Questions):
                       </span>
-                    )}
-                  </div>
+                      {Array.from({ length: sec.total_questions }, (_, qIdx) => {
+                        const qNum = 2 + qIdx;
+                        return (
+                          <span
+                            key={qIdx}
+                            style={{
+                              fontSize: 11,
+                              fontWeight: 700,
+                              background: 'var(--bg-glass)',
+                              border: '1px solid var(--border)',
+                              borderRadius: 6,
+                              padding: '2px 8px',
+                              color: 'var(--text-primary)'
+                            }}
+                          >
+                            Q.{qNum} ({sec.marks_per_question}M)
+                          </span>
+                        );
+                      })}
+                      <span style={{ fontSize: 11.5, color: 'var(--amber)', fontWeight: 800, marginLeft: 4 }}>
+                        ❵ Attempt Any {sec.attempt_questions || sec.total_questions} = {getSectionMarks(sec)} Marks
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
 

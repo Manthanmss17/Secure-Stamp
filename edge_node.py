@@ -301,6 +301,14 @@ def decrypt_and_assemble_in_ram(
                 paper_lines.append(f"|   {sub_label}.  | {clean_txt:<36} |   {sq['marks']:<3} | {co_val:<3} | {bl_val:<2} |")
             paper_lines.append("+-------+--------------------------------------+-------+-----+----+")
             
+            # Print Choice Instruction for Q.2 to Q.5
+            att_cnt = 2
+            if sections and len(sections) > 1:
+                att_cnt = sections[1].get("attempt_questions", 2)
+            choice_note = f"Answer ANY {att_cnt} from Q.2 to Q.5:"
+            paper_lines.append(f"| Choice| {choice_note:<36} | (10M) |     |    |" if att_cnt == 2 else f"| Choice| {choice_note:<36} | (15M) |     |    |")
+            paper_lines.append("+-------+--------------------------------------+-------+-----+----+")
+
             rem_qs = long_qs + short_qs[3:]
             for idx_rem, lq in enumerate(rem_qs, 2):
                 q_label = f"Q.{idx_rem}"
