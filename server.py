@@ -157,8 +157,8 @@ def fetch_paper(request: PaperFetchRequest):
 
     cursor.execute(query, tuple(params))
     rows = cursor.fetchall()
-    if not rows:
-        # Fallback to all questions for the subject if specific filter has no rows
+    if not rows or sum(r[1] for r in rows) < request.total_marks:
+        # Fallback to all questions for the subject if specific filter has insufficient questions/marks
         cursor.execute("""
             SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob,
                    COALESCE(difficulty, 'Medium'), COALESCE(bloom_level, 'L2-Understand'),
@@ -167,8 +167,8 @@ def fetch_paper(request: PaperFetchRequest):
             WHERE LOWER(subject) = LOWER(?)
         """, (active_subject,))
         rows = cursor.fetchall()
-        active_diff = "All (Fallback)"
-        active_co = "All (Fallback)"
+        active_diff = "Comprehensive / Multi-Level"
+        active_co = "Comprehensive / Multi-CO"
 
     if not rows:
         # Fallback to any questions in the vault if the requested subject doesn't match
@@ -209,10 +209,14 @@ def fetch_paper(request: PaperFetchRequest):
         chosen_rows = shuffled_rows
     elif request.total_marks <= 25:
         # Autonomous / IA Format:
-        # Prioritize picking 3 short questions (<= 2M) for Q.1 (ideally 2, 2, 1 marks)
-        # and 4 descriptive questions (5M) for Q.2 to Q.5
+        # Q.1: Prioritize picking 3 short questions (<= 2M) (ideally 2, 2, 1 marks)
+        # Q.2 to Q.5: MUST ONLY be 5-mark questions (NO 10-mark questions allowed!)
         short_rows = [r for r in shuffled_rows if r[1] <= 2]
-        long_rows = [r for r in shuffled_rows if r[1] > 2]
+        
+        # Strictly select 5-mark questions (strictly exclude 10-mark questions)
+        five_mark_rows = [r for r in shuffled_rows if r[1] == 5]
+        if not five_mark_rows:
+            five_mark_rows = [r for r in shuffled_rows if 2 < r[1] < 10]
         
         chosen_short = []
         if short_rows:
@@ -225,8 +229,12 @@ def fetch_paper(request: PaperFetchRequest):
             else:
                 chosen_short = list(short_rows)
                 
-        # For descriptive questions, pick 4 (for Q.2, Q.3, Q.4, Q.5)
-        chosen_long = long_rows[:4] if len(long_rows) >= 4 else list(long_rows)
+        # For descriptive questions Q.2 to Q.5, pick 4 questions of STRICTLY 5 Marks each
+        chosen_long = []
+        for r in five_mark_rows[:4]:
+            r_list = list(r)
+            r_list[1] = 5  # Strictly enforce 5 marks
+            chosen_long.append(tuple(r_list))
         
         if chosen_short or chosen_long:
             chosen_rows = chosen_short + chosen_long

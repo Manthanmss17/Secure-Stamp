@@ -287,7 +287,12 @@ def decrypt_and_assemble_in_ram(
         paper_lines.append("| Q. No | Questions                            | Marks | CO  | BL |")
         paper_lines.append("+-------+--------------------------------------+-------+-----+----+")
         
-        q_pool = list(decrypted_questions)
+        raw_pool = list(decrypted_questions)
+        q_pool = [q for q in raw_pool if not any(bp in q.get('content', '').lower() for bp in [
+            'figures to right', 'figure to the right', 'indicate full marks', 
+            'assume suitable data', 'question no. 1 is compulsory', 
+            'each question carries', 'solve any three', 'answer any three', 'out of remaining'
+        ])] or raw_pool
         short_qs = sorted([q for q in q_pool if q.get('marks', 0) <= 2], key=lambda q: q.get('marks', 0), reverse=True)
         long_qs = [q for q in q_pool if q.get('marks', 0) > 2]
         
@@ -359,13 +364,13 @@ def decrypt_and_assemble_in_ram(
         paper_lines.append(f"| Choice| {choice_note:<36} | ({att_cnt*5}M) |     |    |")
         paper_lines.append("+-------+--------------------------------------+-------+-----+----+")
 
-        for idx_rem, lq in enumerate(rem_qs, 2):
+        for idx_rem, lq in enumerate(rem_qs[:4], 2):
             q_label = f"Q.{idx_rem}"
             co_val = lq.get('co_mapping', f'CO{(idx_rem % 4) + 1}')
             bl_val = lq.get('bloom_level', 'L2')[:2]
             clean_txt = lq.get('content', '').replace('\n', ' ')
             txt_chunks = [clean_txt[i:i+36] for i in range(0, min(len(clean_txt), 108), 36)] or [clean_txt[:36]]
-            m_val = lq.get('marks', 5)
+            m_val = 5  # Strictly 5 marks only (no 10 marks allowed)
             paper_lines.append(f"| {q_label:<5} | {txt_chunks[0]:<36} |   {m_val:<3} | {co_val:<3} | {bl_val:<2} |")
             for ch in txt_chunks[1:]:
                 paper_lines.append(f"|       | {ch:<36} |       |     |    |")

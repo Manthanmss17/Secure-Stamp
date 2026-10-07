@@ -3757,7 +3757,11 @@ function AutonomousPaperView({
     );
   }
 
-  const questions = paperResult?.questions || [];
+  const rawQuestions = paperResult?.questions || [];
+  const questions = rawQuestions.filter(q => {
+    const txt = (q.content || '').toLowerCase();
+    return !['figures to right', 'figure to the right', 'indicate full marks', 'assume suitable data', 'question no. 1 is compulsory', 'each question carries', 'solve any three', 'answer any three', 'out of remaining'].some(bp => txt.includes(bp));
+  });
   const paperId = paperResult?.paper_id || 'SECURESTAMP-AUTONOMOUS-2026';
   const entropySeed = paperResult?.entropy_seed || '';
 
@@ -3841,12 +3845,12 @@ function AutonomousPaperView({
         });
       });
 
-      // Add remaining descriptive questions Q.2 to Q.5 (each 5 Marks)
-      remRegular.forEach((rq, idx) => {
+      // Add remaining descriptive questions Q.2 to Q.5 (STRICTLY each 5 Marks only, NO 10 marks)
+      remRegular.slice(0, 4).forEach((rq, idx) => {
         tableRows.push({
           qLabel: `Q.${idx + 2}`,
           text: rq.content || '',
-          marks: rq.marks || 5,
+          marks: 5, // Strictly 5 Marks only for IA examination
           co: rq.co_mapping || `CO${(idx % 4) + 1}`,
           bl: (rq.bloom_level || 'L2').slice(0, 2)
         });

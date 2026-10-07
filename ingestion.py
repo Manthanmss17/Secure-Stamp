@@ -405,9 +405,27 @@ def is_readable_pdf_text(text: str, num_pages: int = 1) -> bool:
 def is_valid_question_block(text: str) -> bool:
     """
     Sanity check for parsed question blocks:
-    Rejects any block corrupted with CID glyph symbols, table margins, or non-word artifacts.
+    Rejects any block corrupted with CID glyph symbols, table margins, instruction boilerplate, or non-word artifacts.
     """
     if not text or len(text.strip()) < 8:
+        return False
+
+    clean_lower = text.lower()
+
+    # Reject instruction boilerplate lines that are NOT questions
+    boilerplate_phrases = [
+        'figures to right indicate full marks',
+        'figures to the right indicate full marks',
+        'figure to the right indicate full mark',
+        'assume suitable data wherever necessary',
+        'assume suitable data wherever required',
+        'question no. 1 is compulsory',
+        'out of remaining',
+        'each question carries',
+        'instructions to candidates',
+        'paper / subject code'
+    ]
+    if any(bp in clean_lower for bp in boilerplate_phrases):
         return False
 
     # Symbol density check
@@ -952,6 +970,8 @@ def parse_and_classify_questions(
 
             # Discard standalone boilerplate / instruction noise lines
             if re.search(r'(?i)^(?:N\.B\.|Note|Instructions?|Page\s*\d+|Duration\s*:|Max(?:\.|\s*)Marks\s*:|Total\s*Marks\s*:|Subject\s*Code\s*:|Paper\s*Code\s*:)[\s\:\.\-]*', s):
+                continue
+            if re.search(r'(?i)(?:figures?\s*to\s*(?:the\s*)?right\s*indicate\s*full\s*marks|assume\s*suitable\s*data|solve\s*any\s*(?:three|two|four|\d+)|answer\s*any\s*(?:three|two|four|\d+)|attempt\s*any\s*(?:three|two|four|\d+)|question\s*no\.?\s*1\s*is\s*compulsory|out\s*of\s*remaining\s*(?:four|five|\d+)\s*questions|each\s*question\s*carries\s*\d+\s*marks)', s):
                 continue
             if re.search(r'(?i)^(?:each|\(?\d+\s*marks\s*(?:each)?\)?|compulsory|attempt\s*any|answer\s*any|solve\s*any|assume\s*suitable|figures\s*to\s*the\s*right|\*{3,}|vjofvc|95206)[\s\:\.\-]*$', s):
                 continue
