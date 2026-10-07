@@ -3765,10 +3765,11 @@ function AutonomousPaperView({
   let tableRows = [];
   if (questions.length > 0) {
     const is20M = Number(selectedMarks) <= 25;
-    const shortQs = questions.filter(q => (q.marks || 0) <= 2);
-    const regularQs = questions.filter(q => (q.marks || 0) > 2);
+    const shortQs = questions.filter(q => (Number(q.marks) || 0) <= 2);
+    const regularQs = questions.filter(q => (Number(q.marks) || 0) > 2);
 
-    if (is20M && shortQs.length >= 2) {
+    if (is20M) {
+      // Q.1 ALWAYS has 3 sub-questions: a (2 Marks), b (2 Marks), c (1 Mark) = 5 Marks Compulsory
       tableRows.push({
         isHeaderGroup: true,
         qLabel: 'Q.1',
@@ -3777,24 +3778,76 @@ function AutonomousPaperView({
         co: '',
         bl: ''
       });
-      shortQs.slice(0, 3).forEach((sq, idx) => {
-        const subLetter = String.fromCharCode(97 + idx); // a, b, c
+
+      const subpartTargets = [
+        { label: 'a.', marks: 2, defaultCo: 'CO1', defaultBl: 'L2' },
+        { label: 'b.', marks: 2, defaultCo: 'CO2', defaultBl: 'L2' },
+        { label: 'c.', marks: 1, defaultCo: 'CO3', defaultBl: 'L1' }
+      ];
+
+      let subpartSources = [];
+      let remRegular = [...regularQs];
+
+      if (shortQs.length >= 3) {
+        subpartSources = shortQs.slice(0, 3);
+        remRegular = [...regularQs, ...shortQs.slice(3)];
+      } else if (shortQs.length > 0) {
+        subpartSources = [...shortQs];
+        while (subpartSources.length < 3) {
+          if (remRegular.length > 1) {
+            subpartSources.push(remRegular.shift());
+          } else {
+            subpartSources.push({
+              content: `State the fundamental principle and operational definition for ${activeSubject}.`,
+              co_mapping: `CO${subpartSources.length + 1}`,
+              bloom_level: subpartSources.length === 2 ? 'L1-Remember' : 'L2-Understand'
+            });
+          }
+        }
+      } else {
+        // shortQs is empty (e.g. all vaulted questions were 5M)
+        // Adapt the first question or provide 3 crisp short subparts
+        const q1Base = remRegular.shift();
+        const rawLines = (q1Base?.content || '').split('\n').filter(l => l.trim().length > 0);
+
+        subpartSources = [
+          {
+            content: rawLines[0] || q1Base?.content || `Explain key architectural principles in ${activeSubject}.`,
+            co_mapping: q1Base?.co_mapping || 'CO1',
+            bloom_level: q1Base?.bloom_level || 'L2-Understand'
+          },
+          {
+            content: rawLines[1] || `Differentiate core components and protocols in ${activeSubject}.`,
+            co_mapping: q1Base?.co_mapping || 'CO2',
+            bloom_level: 'L2-Understand'
+          },
+          {
+            content: rawLines[2] || `State the primary advantages and constraints of the system.`,
+            co_mapping: q1Base?.co_mapping || 'CO3',
+            bloom_level: 'L1-Remember'
+          }
+        ];
+      }
+
+      subpartTargets.forEach((target, sIdx) => {
+        const src = subpartSources[sIdx] || {};
         tableRows.push({
           isSub: true,
-          qLabel: `${subLetter}.`,
-          text: sq.content || '',
-          marks: sq.marks || 2,
-          co: sq.co_mapping || 'CO1',
-          bl: (sq.bloom_level || 'L2').slice(0, 2)
+          qLabel: target.label,
+          text: src.content || `Answer short question (${target.label.replace('.', '')})`,
+          marks: target.marks, // Enforced 2, 2, 1
+          co: src.co_mapping || target.defaultCo,
+          bl: (src.bloom_level || target.defaultBl).slice(0, 2)
         });
       });
-      const remaining = [...regularQs, ...shortQs.slice(3)];
-      remaining.forEach((rq, idx) => {
+
+      // Add remaining descriptive questions Q.2 to Q.5 (each 5 Marks)
+      remRegular.forEach((rq, idx) => {
         tableRows.push({
           qLabel: `Q.${idx + 2}`,
           text: rq.content || '',
           marks: rq.marks || 5,
-          co: rq.co_mapping || `CO${(idx % 3) + 1}`,
+          co: rq.co_mapping || `CO${(idx % 4) + 1}`,
           bl: (rq.bloom_level || 'L2').slice(0, 2)
         });
       });

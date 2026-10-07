@@ -207,6 +207,31 @@ def fetch_paper(request: PaperFetchRequest):
     total_avail = sum(r[1] for r in shuffled_rows)
     if request.total_marks >= total_avail:
         chosen_rows = shuffled_rows
+    elif request.total_marks <= 25:
+        # Autonomous / IA Format:
+        # Prioritize picking 3 short questions (<= 2M) for Q.1 (ideally 2, 2, 1 marks)
+        # and 4 descriptive questions (5M) for Q.2 to Q.5
+        short_rows = [r for r in shuffled_rows if r[1] <= 2]
+        long_rows = [r for r in shuffled_rows if r[1] > 2]
+        
+        chosen_short = []
+        if short_rows:
+            q_2m = [r for r in short_rows if r[1] == 2]
+            q_1m = [r for r in short_rows if r[1] == 1]
+            if len(q_2m) >= 2 and len(q_1m) >= 1:
+                chosen_short = [q_2m[0], q_2m[1], q_1m[0]]
+            elif len(short_rows) >= 3:
+                chosen_short = short_rows[:3]
+            else:
+                chosen_short = list(short_rows)
+                
+        # For descriptive questions, pick 4 (for Q.2, Q.3, Q.4, Q.5)
+        chosen_long = long_rows[:4] if len(long_rows) >= 4 else list(long_rows)
+        
+        if chosen_short or chosen_long:
+            chosen_rows = chosen_short + chosen_long
+        else:
+            chosen_rows = shuffled_rows[:5]
     else:
         best_rows = []
         best_sum = 0

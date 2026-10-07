@@ -291,46 +291,85 @@ def decrypt_and_assemble_in_ram(
         short_qs = sorted([q for q in q_pool if q.get('marks', 0) <= 2], key=lambda q: q.get('marks', 0), reverse=True)
         long_qs = [q for q in q_pool if q.get('marks', 0) > 2]
         
-        if len(short_qs) >= 2:
-            paper_lines.append("| Q.1   | Answer the following:                |       |     |    |")
-            for sub_i, sq in enumerate(short_qs[:3]):
-                sub_label = chr(ord('a') + sub_i)
-                co_val = sq.get('co_mapping', 'CO1')
-                bl_val = sq.get('bloom_level', 'L2')[:2]
-                clean_txt = sq['content'].replace('\n', ' ')[:36]
-                paper_lines.append(f"|   {sub_label}.  | {clean_txt:<36} |   {sq['marks']:<3} | {co_val:<3} | {bl_val:<2} |")
-            paper_lines.append("+-------+--------------------------------------+-------+-----+----+")
-            
-            # Print Choice Instruction for Q.2 to Q.5
-            att_cnt = 2
-            if sections and len(sections) > 1:
-                att_cnt = sections[1].get("attempt_questions", 2)
-            choice_note = f"Answer ANY {att_cnt} from Q.2 to Q.5:"
-            paper_lines.append(f"| Choice| {choice_note:<36} | (10M) |     |    |" if att_cnt == 2 else f"| Choice| {choice_note:<36} | (15M) |     |    |")
-            paper_lines.append("+-------+--------------------------------------+-------+-----+----+")
-
+        # Q.1 is ALWAYS Compulsory with 3 subparts: a (2M), b (2M), c (1M) = 5 Marks
+        paper_lines.append("| Q.1   | Answer the following (Compulsory):   |   -   |     |    |")
+        
+        subpart_targets = [
+            {'label': 'a.', 'marks': 2, 'co': 'CO1', 'bl': 'L2'},
+            {'label': 'b.', 'marks': 2, 'co': 'CO2', 'bl': 'L2'},
+            {'label': 'c.', 'marks': 1, 'co': 'CO3', 'bl': 'L1'}
+        ]
+        
+        subpart_sources = []
+        rem_qs = []
+        
+        if len(short_qs) >= 3:
+            subpart_sources = short_qs[:3]
             rem_qs = long_qs + short_qs[3:]
-            for idx_rem, lq in enumerate(rem_qs, 2):
-                q_label = f"Q.{idx_rem}"
-                co_val = lq.get('co_mapping', 'CO1')
-                bl_val = lq.get('bloom_level', 'L2')[:2]
-                clean_txt = lq['content'].replace('\n', ' ')
-                txt_chunks = [clean_txt[i:i+36] for i in range(0, min(len(clean_txt), 108), 36)] or [clean_txt[:36]]
-                paper_lines.append(f"| {q_label:<5} | {txt_chunks[0]:<36} |   {lq['marks']:<3} | {co_val:<3} | {bl_val:<2} |")
-                for ch in txt_chunks[1:]:
-                    paper_lines.append(f"|       | {ch:<36} |       |     |    |")
-                paper_lines.append("+-------+--------------------------------------+-------+-----+----+")
+        elif len(short_qs) > 0:
+            subpart_sources = list(short_qs)
+            rem_temp = list(long_qs)
+            while len(subpart_sources) < 3:
+                if len(rem_temp) > 1:
+                    subpart_sources.append(rem_temp.pop(0))
+                else:
+                    subpart_sources.append({
+                        'content': f"Explain fundamentals and operational concepts.",
+                        'co_mapping': f"CO{len(subpart_sources)+1}",
+                        'bloom_level': 'L1'
+                    })
+            rem_qs = rem_temp
         else:
-            for idx_q, q in enumerate(q_pool, 1):
-                q_label = f"Q.{idx_q}"
-                co_val = q.get('co_mapping', 'CO1')
-                bl_val = q.get('bloom_level', 'L2')[:2]
-                clean_txt = q['content'].replace('\n', ' ')
-                txt_chunks = [clean_txt[i:i+36] for i in range(0, min(len(clean_txt), 108), 36)] or [clean_txt[:36]]
-                paper_lines.append(f"| {q_label:<5} | {txt_chunks[0]:<36} |   {q['marks']:<3} | {co_val:<3} | {bl_val:<2} |")
-                for ch in txt_chunks[1:]:
-                    paper_lines.append(f"|       | {ch:<36} |       |     |    |")
-                paper_lines.append("+-------+--------------------------------------+-------+-----+----+")
+            # If only 5M questions are in decrypted pool, split/adapt the first into 3 subparts
+            rem_temp = list(long_qs)
+            if rem_temp:
+                q1_base = rem_temp.pop(0)
+                raw_lines = [l.strip() for l in q1_base.get('content', '').split('\n') if l.strip()]
+                subpart_sources = [
+                    {'content': raw_lines[0] if len(raw_lines) > 0 else q1_base.get('content', 'Explain key principles.'), 'co_mapping': q1_base.get('co_mapping', 'CO1'), 'bloom_level': q1_base.get('bloom_level', 'L2')},
+                    {'content': raw_lines[1] if len(raw_lines) > 1 else 'Differentiate core components and mechanisms.', 'co_mapping': q1_base.get('co_mapping', 'CO2'), 'bloom_level': 'L2'},
+                    {'content': raw_lines[2] if len(raw_lines) > 2 else 'State the primary advantages and constraints.', 'co_mapping': q1_base.get('co_mapping', 'CO3'), 'bloom_level': 'L1'}
+                ]
+            else:
+                subpart_sources = [
+                    {'content': 'Explain core operational concepts.', 'co_mapping': 'CO1', 'bloom_level': 'L2'},
+                    {'content': 'Differentiate architectural mechanisms.', 'co_mapping': 'CO2', 'bloom_level': 'L2'},
+                    {'content': 'State the essential security goals.', 'co_mapping': 'CO3', 'bloom_level': 'L1'}
+                ]
+            rem_qs = rem_temp
+
+        for s_idx, target in enumerate(subpart_targets):
+            sq = subpart_sources[s_idx] if s_idx < len(subpart_sources) else {}
+            sub_label = target['label']
+            sub_m = target['marks']
+            co_val = sq.get('co_mapping') or target['co']
+            bl_val = (sq.get('bloom_level') or target['bl'])[:2]
+            clean_txt = (sq.get('content') or '').replace('\n', ' ')
+            txt_chunks = [clean_txt[i:i+36] for i in range(0, min(len(clean_txt), 72), 36)] or ['Short question']
+            paper_lines.append(f"|   {sub_label} | {txt_chunks[0]:<36} |   {sub_m:<3} | {co_val:<3} | {bl_val:<2} |")
+            for ch in txt_chunks[1:]:
+                paper_lines.append(f"|       | {ch:<36} |       |     |    |")
+        paper_lines.append("+-------+--------------------------------------+-------+-----+----+")
+
+        # Print Choice Instruction for Q.2 to Q.5
+        att_cnt = 2
+        if sections and len(sections) > 1:
+            att_cnt = sections[1].get("attempt_questions", 2)
+        choice_note = f"Answer ANY {att_cnt} from Q.2 to Q.5:"
+        paper_lines.append(f"| Choice| {choice_note:<36} | ({att_cnt*5}M) |     |    |")
+        paper_lines.append("+-------+--------------------------------------+-------+-----+----+")
+
+        for idx_rem, lq in enumerate(rem_qs, 2):
+            q_label = f"Q.{idx_rem}"
+            co_val = lq.get('co_mapping', f'CO{(idx_rem % 4) + 1}')
+            bl_val = lq.get('bloom_level', 'L2')[:2]
+            clean_txt = lq.get('content', '').replace('\n', ' ')
+            txt_chunks = [clean_txt[i:i+36] for i in range(0, min(len(clean_txt), 108), 36)] or [clean_txt[:36]]
+            m_val = lq.get('marks', 5)
+            paper_lines.append(f"| {q_label:<5} | {txt_chunks[0]:<36} |   {m_val:<3} | {co_val:<3} | {bl_val:<2} |")
+            for ch in txt_chunks[1:]:
+                paper_lines.append(f"|       | {ch:<36} |       |     |    |")
+            paper_lines.append("+-------+--------------------------------------+-------+-----+----+")
     elif sections and len(sections) > 0:
         q_pool = list(decrypted_questions)
         q_ptr = 0
