@@ -52,7 +52,8 @@ def generate_keypair(output_dir: str):
     sec_payload = {
         "algo": "ML-KEM-768",
         "created_at": now_iso,
-        "secret_key": base64.b64encode(sk).decode("utf-8")
+        "secret_key": base64.b64encode(sk).decode("utf-8"),
+        "sk": base64.b64encode(sk).decode("utf-8")
     }
     sec_path = os.path.join(output_dir, "secret_key.json")
     with open(sec_path, "w", encoding="utf-8") as f:
