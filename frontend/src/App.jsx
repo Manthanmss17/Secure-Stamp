@@ -1006,6 +1006,12 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
   // Combined accessor for backward compatibility
   const builderQuestions = [...poolAQuestions, ...poolBQuestions];
 
+  // Quick Paste Drawers for Pool A and Pool B
+  const [showPoolAPaste, setShowPoolAPaste] = useState(false);
+  const [poolAPasteText, setPoolAPasteText] = useState('');
+  const [showPoolBPaste, setShowPoolBPaste] = useState(false);
+  const [poolBPasteText, setPoolBPasteText] = useState('');
+
   // Course Outcome (CO) options: 'default' | 'custom'
   const [coOption, setCoOption] = useState('default');
   const [customCos, setCustomCos] = useState([
@@ -1213,6 +1219,84 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
     } finally {
       setUploadLoading(false);
       e.target.value = null;
+    }
+  };
+
+  // Quick Paste Multiple Questions into Pool Part A (2M & 1M)
+  const handleQuickPasteToPoolA = async () => {
+    if (!poolAPasteText.trim() || poolAPasteText.trim().length < 5) {
+      toast.error('Please paste question statements first.');
+      return;
+    }
+    setUploadLoading(true);
+    toast.loading('Extracting questions for Pool Part A...', { id: 'paste-a' });
+    try {
+      const coList = coOption === 'custom' ? customCos : null;
+      const res = await api.previewQuestions(poolAPasteText, typedSubject, coList);
+      const extracted = res.questions || [];
+      if (extracted.length === 0) {
+        toast.error('No questions detected in pasted text.', { id: 'paste-a' });
+        setUploadLoading(false);
+        return;
+      }
+      const formatted = extracted.map((q, idx) => {
+        const subChar = String.fromCharCode(97 + poolAQuestions.length + idx);
+        const marks = Number(q.marks) || 2;
+        return {
+          id: `A-${Date.now()}-${idx}`,
+          q_label: q.q_label || `1.${subChar}`,
+          content: q.content,
+          marks: marks <= 1 ? 1 : 2,
+          difficulty: q.difficulty || 'Easy',
+          bloom_level: q.bloom_level || 'L3-Apply',
+          co_mapping: q.co_mapping || 'CO1'
+        };
+      });
+      setPoolAQuestions(prev => [...prev, ...formatted]);
+      setPoolAPasteText('');
+      setShowPoolAPaste(false);
+      toast.success(`Extracted & added ${formatted.length} questions to Pool Part A!`, { id: 'paste-a' });
+    } catch (e) {
+      toast.error(`Extraction error: ${e.message}`, { id: 'paste-a' });
+    } finally {
+      setUploadLoading(false);
+    }
+  };
+
+  // Quick Paste Multiple Questions into Pool Part B (5 Marks)
+  const handleQuickPasteToPoolB = async () => {
+    if (!poolBPasteText.trim() || poolBPasteText.trim().length < 5) {
+      toast.error('Please paste question statements first.');
+      return;
+    }
+    setUploadLoading(true);
+    toast.loading('Extracting questions for Pool Part B...', { id: 'paste-b' });
+    try {
+      const coList = coOption === 'custom' ? customCos : null;
+      const res = await api.previewQuestions(poolBPasteText, typedSubject, coList);
+      const extracted = res.questions || [];
+      if (extracted.length === 0) {
+        toast.error('No questions detected in pasted text.', { id: 'paste-b' });
+        setUploadLoading(false);
+        return;
+      }
+      const formatted = extracted.map((q, idx) => ({
+        id: `B-${Date.now()}-${idx}`,
+        q_label: `${poolBQuestions.length + idx + 2}`,
+        content: q.content,
+        marks: 5,
+        difficulty: q.difficulty || 'Medium',
+        bloom_level: q.bloom_level || 'L2-Understand',
+        co_mapping: q.co_mapping || 'CO2'
+      }));
+      setPoolBQuestions(prev => [...prev, ...formatted]);
+      setPoolBPasteText('');
+      setShowPoolBPaste(false);
+      toast.success(`Extracted & added ${formatted.length} 5-mark questions to Pool Part B!`, { id: 'paste-b' });
+    } catch (e) {
+      toast.error(`Extraction error: ${e.message}`, { id: 'paste-b' });
+    } finally {
+      setUploadLoading(false);
     }
   };
 
@@ -2030,6 +2114,68 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
                 </div>
               </div>
 
+              {/* ── INLINE DROPZONE & QUICK PASTE FOR POOL PART A ── */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, margin: '4px 0 10px 0' }}>
+                <div
+                  className="pool-drop-zone"
+                  onClick={() => poolAPdfRef.current?.click()}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (e.dataTransfer.files?.length) {
+                      handlePoolAPdfUpload({ target: { files: e.dataTransfer.files } });
+                    }
+                  }}
+                  title="Click or drag PDF/file here to extract questions for Pool Part A"
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span style={{ fontSize: 24 }}>📥</span>
+                    <span style={{ fontSize: 13.5, fontWeight: 800, color: 'var(--cyan)' }}>
+                      Upload Question Bank PDF / Word / Image for Pool Part A (2M & 1M)
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    Drop files here or click to browse. Questions are auto-extracted as 2M/1M items below without manual typing.
+                  </div>
+                </div>
+
+                {/* Quick Paste Accordion Toggle */}
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ fontSize: 11.5, color: 'var(--cyan)', padding: '2px 8px' }}
+                    onClick={() => setShowPoolAPaste(!showPoolAPaste)}
+                  >
+                    {showPoolAPaste ? '▲ Hide Quick Paste' : '✍️ Or Quick Paste multiple questions for Pool A'}
+                  </button>
+                </div>
+
+                {showPoolAPaste && (
+                  <div style={{ background: 'var(--bg-deep)', padding: 12, borderRadius: 10, border: '1px solid rgba(6, 182, 212, 0.3)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <textarea
+                      rows={3}
+                      className="inp"
+                      placeholder="Paste questions here (e.g.&#10;1. Define Information Retrieval&#10;2. Differentiate between search engine and web browser)..."
+                      value={poolAPasteText}
+                      onChange={e => setPoolAPasteText(e.target.value)}
+                      style={{ fontSize: 13, resize: 'vertical' }}
+                    />
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        style={{ padding: '6px 14px', fontSize: 12 }}
+                        onClick={handleQuickPasteToPoolA}
+                        disabled={uploadLoading}
+                      >
+                        ⚡ Extract & Add to Pool Part A
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Pool A Render: Table or Cards */}
               {builderViewMode === 'table' ? (
                 <div className="builder-grid-wrapper">
@@ -2236,6 +2382,68 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
                     ➕ Add 5-Mark Main Question
                   </button>
                 </div>
+              </div>
+
+              {/* ── INLINE DROPZONE & QUICK PASTE FOR POOL PART B ── */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, margin: '4px 0 10px 0' }}>
+                <div
+                  className="pool-drop-zone pool-b-drop"
+                  onClick={() => poolBPdfRef.current?.click()}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (e.dataTransfer.files?.length) {
+                      handlePoolBPdfUpload({ target: { files: e.dataTransfer.files } });
+                    }
+                  }}
+                  title="Click or drag PDF/file here to extract questions for Pool Part B"
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span style={{ fontSize: 24 }}>📥</span>
+                    <span style={{ fontSize: 13.5, fontWeight: 800, color: 'var(--violet)' }}>
+                      Upload Question Bank PDF / Word / Image for Pool Part B (5 Marks)
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    Drop files here or click to browse. 5-mark descriptive questions are auto-extracted into rows below without manual typing.
+                  </div>
+                </div>
+
+                {/* Quick Paste Accordion Toggle */}
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ fontSize: 11.5, color: 'var(--violet)', padding: '2px 8px' }}
+                    onClick={() => setShowPoolBPaste(!showPoolBPaste)}
+                  >
+                    {showPoolBPaste ? '▲ Hide Quick Paste' : '✍️ Or Quick Paste multiple questions for Pool B'}
+                  </button>
+                </div>
+
+                {showPoolBPaste && (
+                  <div style={{ background: 'var(--bg-deep)', padding: 12, borderRadius: 10, border: '1px solid rgba(139, 92, 246, 0.3)', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <textarea
+                      rows={3}
+                      className="inp"
+                      placeholder="Paste 5-mark questions here (e.g.&#10;1. Explain Vector Space Model with diagram&#10;2. Discuss taxonomy of classic IR models)..."
+                      value={poolBPasteText}
+                      onChange={e => setPoolBPasteText(e.target.value)}
+                      style={{ fontSize: 13, resize: 'vertical' }}
+                    />
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        style={{ padding: '6px 14px', fontSize: 12 }}
+                        onClick={handleQuickPasteToPoolB}
+                        disabled={uploadLoading}
+                      >
+                        ⚡ Extract & Add to Pool Part B
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Pool B Render: Table or Cards */}
