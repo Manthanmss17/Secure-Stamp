@@ -504,6 +504,12 @@ export default function App() {
   const [entropy, setEntropy] = useState('');
   const [clock, setClock] = useState(now());
 
+  // ── Controller of Examinations (COE) Academic Hierarchy State ──
+  const [controllerDept, setControllerDept] = useState("Department of Information Technology");
+  const [controllerYear, setControllerYear] = useState("Final Year (BE)");
+  const [controllerSem, setControllerSem] = useState("Semester VII");
+  const [controllerSubject, setControllerSubject] = useState("Computer Science");
+
   // Modern Interface Theme State: 'bento' (Warm EdTech) | 'light' | 'emerald' | 'indigo' | 'dark'
   const [theme, setTheme] = useState(() => {
     const saved = localStorage.getItem('securestamp_theme');
@@ -843,13 +849,39 @@ export default function App() {
       <ErrorBoundary>
         <div className="tab-panels">
           {activeTab === 'vault' && (
-            <VaultTab vaultStats={vaultStats} refreshVault={refreshVault} addLog={addLog} />
+            <VaultTab
+              vaultStats={vaultStats}
+              refreshVault={refreshVault}
+              addLog={addLog}
+              controllerDept={controllerDept}
+              setControllerDept={setControllerDept}
+              controllerYear={controllerYear}
+              setControllerYear={setControllerYear}
+              controllerSem={controllerSem}
+              setControllerSem={setControllerSem}
+              controllerSubject={controllerSubject}
+              setControllerSubject={setControllerSubject}
+              onGoToEdge={() => setActiveTab('edge')}
+            />
           )}
           {activeTab === 'entropy' && (
             <EntropyTab addLog={addLog} entropy={entropy} setEntropy={setEntropy} serverOnline={serverOnline} vaultStats={vaultStats} />
           )}
           {activeTab === 'edge' && (
-            <EdgeNodeTab addLog={addLog} serverOnline={serverOnline} clock={clock} vaultStats={vaultStats} />
+            <EdgeNodeTab
+              addLog={addLog}
+              serverOnline={serverOnline}
+              clock={clock}
+              vaultStats={vaultStats}
+              controllerDept={controllerDept}
+              setControllerDept={setControllerDept}
+              controllerYear={controllerYear}
+              setControllerYear={setControllerYear}
+              controllerSem={controllerSem}
+              setControllerSem={setControllerSem}
+              controllerSubject={controllerSubject}
+              setControllerSubject={setControllerSubject}
+            />
           )}
           {activeTab === 'ingestion' && (
             <IngestionTab addLog={addLog} refreshVault={refreshVault} serverOnline={serverOnline} teacherUser={currentUser} />
@@ -4934,12 +4966,399 @@ function BlueprintTab({ addLog, serverOnline, vaultStats }) {
   );
 }
 
+// ── ACADEMIC CURRICULUM HIERARCHY (DEPARTMENT -> YEAR -> SEMESTER -> SUBJECT) ──
+export const ACADEMIC_CURRICULUM = {
+  "Department of Information Technology": {
+    code: "IT",
+    icon: "💻",
+    years: {
+      "First Year (FE)": {
+        semesters: {
+          "Semester I": ["Engineering Mathematics - I", "Engineering Physics", "Basic Electrical Engineering", "Engineering Mechanics"],
+          "Semester II": ["Engineering Mathematics - II", "Engineering Chemistry", "Programming in C", "Professional Communication"]
+        }
+      },
+      "Second Year (SE)": {
+        semesters: {
+          "Semester III": ["Data Structures & Algorithms", "Database Management Systems", "Digital Logic & Computer Architecture", "Discrete Mathematics"],
+          "Semester IV": ["Operating Systems", "Automata Theory", "Computer Networks", "Computer Organization & Architecture"]
+        }
+      },
+      "Third Year (TE)": {
+        semesters: {
+          "Semester V": ["Software Engineering", "Internet Programming", "Advanced Database Systems", "Cryptography & System Security"],
+          "Semester VI": ["Data Mining & Business Intelligence", "Cloud Computing", "Wireless Networks", "AI & Knowledge Representation"]
+        }
+      },
+      "Final Year (BE)": {
+        semesters: {
+          "Semester VII": ["Information Retrieval", "Computer Science", "Network Security", "Artificial Intelligence & Soft Computing", "Mobile Application Development"],
+          "Semester VIII": ["Big Data Analytics", "Deep Learning", "Blockchain Technology", "Internet of Everything", "Cyber Forensics"]
+        }
+      }
+    }
+  },
+  "Department of Computer Engineering": {
+    code: "CE",
+    icon: "🖥️",
+    years: {
+      "First Year (FE)": {
+        semesters: {
+          "Semester I": ["Engineering Mathematics - I", "Engineering Physics", "Basic Electrical Engineering", "Engineering Mechanics"],
+          "Semester II": ["Engineering Mathematics - II", "Engineering Chemistry", "Programming in C", "Engineering Graphics"]
+        }
+      },
+      "Second Year (SE)": {
+        semesters: {
+          "Semester III": ["Data Structures", "Digital Logic Design", "Discrete Structures", "Object Oriented Programming Java"],
+          "Semester IV": ["Analysis of Algorithms", "Database Management Systems", "Operating Systems", "Microprocessors"]
+        }
+      },
+      "Third Year (TE)": {
+        semesters: {
+          "Semester V": ["Theoretical Computer Science", "Software Engineering", "Computer Networks", "Data Warehousing & Mining"],
+          "Semester VI": ["System Programming & Compiler Construction", "Cryptography & Network Security", "Mobile Computing", "Artificial Intelligence"]
+        }
+      },
+      "Final Year (BE)": {
+        semesters: {
+          "Semester VII": ["Machine Learning", "Big Data Analytics", "Distributed Computing", "Computer Science", "Natural Language Processing"],
+          "Semester VIII": ["High Performance Computing", "Social Media Analytics", "Robotics & Automation", "Cloud Computing"]
+        }
+      }
+    }
+  },
+  "Department of Artificial Intelligence & Data Science": {
+    code: "AIDS",
+    icon: "🧠",
+    years: {
+      "First Year (FE)": {
+        semesters: {
+          "Semester I": ["Engineering Mathematics - I", "Engineering Physics", "Basic Electronics", "Engineering Mechanics"],
+          "Semester II": ["Engineering Mathematics - II", "Engineering Chemistry", "Python for Data Science", "Engineering Graphics"]
+        }
+      },
+      "Second Year (SE)": {
+        semesters: {
+          "Semester III": ["Data Structures & Algorithms", "Discrete Mathematics", "Database Systems", "Foundations of AI"],
+          "Semester IV": ["Operating Systems", "Design & Analysis of Algorithms", "Computer Networks", "Probability & Statistics for AI"]
+        }
+      },
+      "Third Year (TE)": {
+        semesters: {
+          "Semester V": ["Machine Learning Algorithms", "Big Data Engineering", "Natural Language Processing", "Computer Vision"],
+          "Semester VI": ["Deep Learning & Neural Networks", "Data Mining & Business Intelligence", "Cloud AI Services", "Ethics in AI"]
+        }
+      },
+      "Final Year (BE)": {
+        semesters: {
+          "Semester VII": ["Reinforcement Learning", "Generative AI & LLMs", "AI in Healthcare", "Computer Science", "Cognitive Computing"],
+          "Semester VIII": ["Autonomous Systems", "MLOps & AI Deployment", "Quantum Machine Learning", "Predictive Analytics"]
+        }
+      }
+    }
+  },
+  "Department of Electronics & Telecommunication": {
+    code: "EXTC",
+    icon: "📡",
+    years: {
+      "First Year (FE)": {
+        semesters: {
+          "Semester I": ["Engineering Mathematics - I", "Engineering Physics", "Basic Electrical Engineering", "Engineering Mechanics"],
+          "Semester II": ["Engineering Mathematics - II", "Engineering Chemistry", "C Programming", "Engineering Graphics"]
+        }
+      },
+      "Second Year (SE)": {
+        semesters: {
+          "Semester III": ["Electronic Devices & Circuits", "Digital System Design", "Network Theory", "Signals & Systems"],
+          "Semester IV": ["Microcontrollers & Embedded Systems", "Analog Communication", "Electromagnetic Fields", "Linear Integrated Circuits"]
+        }
+      },
+      "Third Year (TE)": {
+        semesters: {
+          "Semester V": ["Digital Communication", "Digital Signal Processing", "Microprocessor Interfacing", "Antenna & Wave Propagation"],
+          "Semester VI": ["VLSI Design", "Optical Fiber Communication", "Computer Communication Networks", "IoT Systems"]
+        }
+      },
+      "Final Year (BE)": {
+        semesters: {
+          "Semester VII": ["Microwave Engineering", "Wireless Communication (5G)", "Embedded Systems Design", "Computer Science"],
+          "Semester VIII": ["Satellite Communication", "Telecom Network Management", "Radar Engineering", "Nano Electronics"]
+        }
+      }
+    }
+  }
+};
+
+// ── REUSABLE ACADEMIC HIERARCHY SELECTOR COMPONENT ──
+function AcademicHierarchySelector({
+  selectedDept,
+  setSelectedDept,
+  selectedYear,
+  setSelectedYear,
+  selectedSem,
+  setSelectedSem,
+  selectedSubject,
+  setSelectedSubject,
+  vaultStats,
+  title = "🏛️ Academic Curriculum Navigator (Controller Console)",
+  subtitle = "Navigate questions & prepare examination papers: Department → Year → Semester → Subject",
+  onActionClick,
+  actionButtonText,
+  showAllToggle = false,
+  isAllSelected = false,
+  onToggleAll
+}) {
+  const deptData = ACADEMIC_CURRICULUM[selectedDept] || Object.values(ACADEMIC_CURRICULUM)[0];
+  const availableYears = Object.keys(deptData?.years || {});
+  
+  const currentYearData = deptData?.years?.[selectedYear] || deptData?.years?.[availableYears[availableYears.length - 1]];
+  const availableSems = Object.keys(currentYearData?.semesters || {});
+
+  const currentSemSubjects = currentYearData?.semesters?.[selectedSem] || [];
+  
+  // Include any custom subjects vaulted in the database that match or exist
+  const vaultedSubjects = (vaultStats?.subjects || []);
+  const allDisplaySubjects = Array.from(new Set([...currentSemSubjects, ...vaultedSubjects]));
+
+  const getSubjectStats = (subj) => {
+    const recs = (vaultStats?.records || []).filter(r => (r.subject || '').toLowerCase() === (subj || '').toLowerCase());
+    const totalMarks = recs.reduce((acc, r) => acc + (r.marks || 0), 0);
+    return { count: recs.length, marks: totalMarks };
+  };
+
+  return (
+    <div className="glass-card academic-hierarchy-card" style={{ border: '1px solid rgba(139, 92, 246, 0.3)', background: 'var(--bg-glass)', marginBottom: 16 }}>
+      {/* Header */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
+        <div>
+          <h3 style={{ fontSize: 16, fontWeight: 800, color: 'var(--text-primary)', margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+            <span>{title}</span>
+            <span className="badge badge-cyan" style={{ fontSize: 10 }}>COE CURRICULUM CONTROLLER</span>
+          </h3>
+          <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: '4px 0 0' }}>
+            {subtitle}
+          </p>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          {showAllToggle && (
+            <button
+              className={`filter-btn ${isAllSelected ? 'active' : ''}`}
+              onClick={onToggleAll}
+              style={{ fontSize: 12, padding: '7px 12px' }}
+            >
+              🌐 All Vault Subjects
+            </button>
+          )}
+          {onActionClick && (
+            <button className="btn btn-primary" onClick={onActionClick} style={{ padding: '7px 14px', fontSize: 12 }}>
+              <span>⚡</span> {actionButtonText || 'Apply Selection'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* 4-Step Interactive Grid */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        {/* ── STEP 1: DEPARTMENT ── */}
+        <div>
+          <div className="academic-step-title" style={{ color: 'var(--cyan)' }}>
+            <span>🏢 Step 1: Select Department</span>
+            <span style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'none', marginLeft: 'auto' }}>
+              Active: <strong>{selectedDept.replace('Department of ', '')}</strong>
+            </span>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 8 }}>
+            {Object.entries(ACADEMIC_CURRICULUM).map(([deptName, d]) => {
+              const isSelected = selectedDept === deptName && !isAllSelected;
+              return (
+                <button
+                  key={deptName}
+                  type="button"
+                  onClick={() => {
+                    setSelectedDept(deptName);
+                    const years = Object.keys(d.years);
+                    const yr = years[years.length - 1] || years[0];
+                    setSelectedYear(yr);
+                    const sems = Object.keys(d.years[yr]?.semesters || {});
+                    const sm = sems[0];
+                    setSelectedSem(sm);
+                    const subjs = d.years[yr]?.semesters?.[sm] || [];
+                    if (subjs.length > 0) setSelectedSubject(subjs[0]);
+                  }}
+                  className={`academic-dept-btn ${isSelected ? 'selected' : ''}`}
+                >
+                  <span style={{ fontSize: 20 }}>{d.icon}</span>
+                  <div style={{ overflow: 'hidden' }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 700, whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' }}>
+                      {deptName.replace('Department of ', '')}
+                    </div>
+                    <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                      Code: {d.code} · B.Tech 4 Years
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* ── STEP 2 & STEP 3: YEAR & SEMESTER (TWO COLUMNS) ── */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 14 }}>
+          {/* Year */}
+          <div>
+            <div className="academic-step-title" style={{ color: 'var(--amber)' }}>
+              <span>📅 Step 2: Select Academic Year</span>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
+              {availableYears.map(yr => {
+                const isSelected = selectedYear === yr && !isAllSelected;
+                return (
+                  <button
+                    key={yr}
+                    type="button"
+                    onClick={() => {
+                      setSelectedYear(yr);
+                      const sems = Object.keys(deptData.years[yr]?.semesters || {});
+                      const sm = sems[0];
+                      setSelectedSem(sm);
+                      const subjs = deptData.years[yr]?.semesters?.[sm] || [];
+                      if (subjs.length > 0) setSelectedSubject(subjs[0]);
+                    }}
+                    className={`academic-year-btn ${isSelected ? 'selected' : ''}`}
+                  >
+                    <span>📅</span> {yr}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Semester */}
+          <div>
+            <div className="academic-step-title" style={{ color: 'var(--emerald)' }}>
+              <span>📑 Step 3: Select Semester ({selectedYear})</span>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
+              {availableSems.map(sm => {
+                const isSelected = selectedSem === sm && !isAllSelected;
+                return (
+                  <button
+                    key={sm}
+                    type="button"
+                    onClick={() => {
+                      setSelectedSem(sm);
+                      const subjs = currentYearData?.semesters?.[sm] || [];
+                      if (subjs.length > 0) setSelectedSubject(subjs[0]);
+                    }}
+                    className={`academic-sem-btn ${isSelected ? 'selected' : ''}`}
+                  >
+                    <span>📑</span> {sm}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {/* ── STEP 4: SUBJECTS ── */}
+        <div>
+          <div className="academic-step-title" style={{ color: 'var(--violet)' }}>
+            <span>📚 Step 4: Select Subject in {selectedSem}</span>
+            <span style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'none', marginLeft: 'auto' }}>
+              Shows syllabus subjects + vaulted subjects in database
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+            {allDisplaySubjects.map(subj => {
+              const isSelected = selectedSubject === subj && !isAllSelected;
+              const stats = getSubjectStats(subj);
+              const inVault = stats.count > 0;
+
+              return (
+                <button
+                  key={subj}
+                  type="button"
+                  onClick={() => setSelectedSubject(subj)}
+                  className={`academic-subject-pill ${isSelected ? 'selected' : inVault ? 'has-vault' : ''}`}
+                >
+                  <span>{isSelected ? '🎯' : inVault ? '📘' : '📖'}</span>
+                  <span>{subj}</span>
+                  {inVault && (
+                    <span className="badge badge-emerald" style={{ fontSize: 10, padding: '2px 6px' }}>
+                      {stats.count} Qs ({stats.marks}M)
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Active Path Breadcrumb Banner */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+            padding: '10px 16px',
+            background: 'rgba(0,0,0,0.25)',
+            borderRadius: 12,
+            border: '1px solid rgba(255,255,255,0.08)',
+            fontSize: 12
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>Active COE Path:</span>
+            <span className="badge badge-cyan">{selectedDept.replace('Department of ', '')}</span>
+            <span style={{ color: 'var(--text-muted)' }}>›</span>
+            <span className="badge badge-amber">{selectedYear}</span>
+            <span style={{ color: 'var(--text-muted)' }}>›</span>
+            <span className="badge badge-emerald">{selectedSem}</span>
+            <span style={{ color: 'var(--text-muted)' }}>›</span>
+            <strong style={{ color: 'var(--cyan)', fontWeight: 800 }}>{selectedSubject}</strong>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {getSubjectStats(selectedSubject).count > 0 ? (
+              <span style={{ color: 'var(--emerald)', fontWeight: 700, fontSize: 11 }}>
+                ✓ {getSubjectStats(selectedSubject).count} questions ({getSubjectStats(selectedSubject).marks} marks) ready in vault
+              </span>
+            ) : (
+              <span style={{ color: 'var(--amber)', fontSize: 11 }}>
+                ⚠️ No questions uploaded yet for this subject
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ── VAULT TAB ──────────────────────────────────────────────────────────────────
-function VaultTab({ vaultStats, refreshVault, addLog }) {
+function VaultTab({
+  vaultStats,
+  refreshVault,
+  addLog,
+  controllerDept,
+  setControllerDept,
+  controllerYear,
+  setControllerYear,
+  controllerSem,
+  setControllerSem,
+  controllerSubject,
+  setControllerSubject,
+  onGoToEdge
+}) {
   const [loading, setLoading] = useState(false);
   const [filterLevel, setFilterLevel] = useState('All');
-  const [filterSubject, setFilterSubject] = useState('All');
   const [filterCo, setFilterCo] = useState('All');
+  const [showAllVault, setShowAllVault] = useState(false);
 
   const refresh = async () => {
     setLoading(true);
@@ -4962,13 +5381,32 @@ function VaultTab({ vaultStats, refreshVault, addLog }) {
 
   const filteredRecords = records.filter(r => {
     const matchLevel = filterLevel === 'All' || r.difficulty?.toLowerCase() === filterLevel.toLowerCase();
-    const matchSubject = filterSubject === 'All' || r.subject === filterSubject;
+    const matchSubject = showAllVault || !controllerSubject || (r.subject || '').toLowerCase() === (controllerSubject || '').toLowerCase();
     const matchCo = filterCo === 'All' || (r.co_mapping || 'CO1').toUpperCase() === filterCo.toUpperCase();
     return matchLevel && matchSubject && matchCo;
   });
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {/* Controller of Examinations Academic Hierarchy Navigator */}
+      <AcademicHierarchySelector
+        selectedDept={controllerDept}
+        setSelectedDept={setControllerDept}
+        selectedYear={controllerYear}
+        setSelectedYear={setControllerYear}
+        selectedSem={controllerSem}
+        setSelectedSem={setControllerSem}
+        selectedSubject={controllerSubject}
+        setSelectedSubject={setControllerSubject}
+        vaultStats={vaultStats}
+        title="🏛️ Academic Hierarchy & Question Filter (Controller Console)"
+        subtitle="Filter encrypted questions in vault: Department → Year → Semester → Subject"
+        showAllToggle={true}
+        isAllSelected={showAllVault}
+        onToggleAll={() => setShowAllVault(!showAllVault)}
+        onActionClick={onGoToEdge}
+        actionButtonText={`⚡ Prepare Exam for ${controllerSubject}`}
+      />
       {/* Zero-Knowledge Proof Panel */}
       <div className="glass-card" style={{ border: '1px solid rgba(139,92,246,0.25)' }}>
         <div className="section-header">
@@ -5448,7 +5886,20 @@ function EntropyTab({ addLog, entropy, setEntropy, serverOnline, vaultStats }) {
 }
 
 // ── EDGE NODE TAB ──────────────────────────────────────────────────────────────
-function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
+function EdgeNodeTab({
+  addLog,
+  serverOnline,
+  clock,
+  vaultStats,
+  controllerDept,
+  setControllerDept,
+  controllerYear,
+  setControllerYear,
+  controllerSem,
+  setControllerSem,
+  controllerSubject,
+  setControllerSubject
+}) {
   const [keyOn, setKeyOn] = useState(false);
   const [usbMounted, setUsbMounted] = useState(false);
   const [showPinModal, setShowPinModal] = useState(false);
@@ -5465,7 +5916,7 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
   const paperRef = useRef(null);
   const printAbortedRef = useRef(false);
 
-  const activeSubject = vaultStats?.subjects?.[0] || 'Computer Science';
+  const activeSubject = controllerSubject || vaultStats?.subjects?.[0] || 'Computer Science';
   const maxAvailableMarks = vaultStats?.records?.reduce((s, r) => s + (r.marks || 0), 0) || 60;
   const [selectedMarks, setSelectedMarks] = useState(20);
   const [selectedDifficulty, setSelectedDifficulty] = useState('All');
@@ -5481,15 +5932,27 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
   const [showHeaderConfig, setShowHeaderConfig] = useState(false);
   const [instituteName, setInstituteName] = useState("Vasantdada Patil Pratishthan's College of Engineering and Visual Arts");
   const [autonomousStatus, setAutonomousStatus] = useState("An Autonomous Institute | Approved by AICTE, New Delhi | NBA Accredited");
-  const [departmentName, setDepartmentName] = useState("Department of Information Technology");
+  const [departmentName, setDepartmentName] = useState(controllerDept || "Department of Information Technology");
   const [examTitle, setExamTitle] = useState("INTERNAL ASSESSMENT - I (IA-I) EXAMINATION SH-2026");
-  const [branchName, setBranchName] = useState("Information Technology");
-  const [semesterName, setSemesterName] = useState("Class / Sem: BE / VII");
+  const [branchName, setBranchName] = useState(controllerDept ? controllerDept.replace('Department of ', '') : "Information Technology");
+  const [semesterName, setSemesterName] = useState(`Class / Sem: ${controllerYear?.match(/\((.*?)\)/)?.[1] || 'BE'} / ${controllerSem?.replace('Semester ', '') || 'VII'}`);
   const [durationStr, setDurationStr] = useState("1 Hour");
   const [includeInstructions, setIncludeInstructions] = useState(true);
   const [customInstructions, setCustomInstructions] = useState(
     "1. Question No. 1 is compulsory.\n2. Answer any three out of remaining four questions.\n3. Each question carries 05 marks.\n4. Assume suitable data wherever required but justify the same."
   );
+
+  useEffect(() => {
+    if (controllerDept) {
+      setDepartmentName(controllerDept);
+      setBranchName(controllerDept.replace('Department of ', ''));
+    }
+    if (controllerYear && controllerSem) {
+      const yearCode = controllerYear.match(/\((.*?)\)/)?.[1] || 'BE';
+      const semNum = controllerSem.replace('Semester ', '');
+      setSemesterName(`Class / Sem: ${yearCode} / ${semNum}`);
+    }
+  }, [controllerDept, controllerYear, controllerSem]);
 
   const handleMarksChange = (newMarks) => {
     const m = Math.max(1, parseInt(newMarks) || 20);
@@ -5742,6 +6205,21 @@ function EdgeNodeTab({ addLog, serverOnline, clock, vaultStats }) {
           ))}
         </div>
       </div>
+
+      {/* ── Controller Academic Hierarchy Selection (Department -> Year -> Sem -> Subject) ── */}
+      <AcademicHierarchySelector
+        selectedDept={controllerDept}
+        setSelectedDept={setControllerDept}
+        selectedYear={controllerYear}
+        setSelectedYear={setControllerYear}
+        selectedSem={controllerSem}
+        setSelectedSem={setControllerSem}
+        selectedSubject={controllerSubject}
+        setSelectedSubject={setControllerSubject}
+        vaultStats={vaultStats}
+        title="🏛️ Examination Target Hierarchy (Department → Year → Semester → Subject)"
+        subtitle="Select the curriculum context for live physical decryption and ephemeral printing."
+      />
 
       {/* Active Vaulted Paper & Target Marks Configuration Banner */}
       <div className="proof-card" style={{ borderColor: 'rgba(0, 242, 254, 0.35)', background: 'rgba(0, 242, 254, 0.05)', display: 'flex', flexDirection: 'column', gap: 12 }}>
