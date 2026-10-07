@@ -1038,6 +1038,10 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
   const [running, setRunning] = useState(false);
   const [cipherPreview, setCipherPreview] = useState('');
   const fileInputRef = useRef(null);
+  const fullPaperPdfRef = useRef(null);
+  const poolAPdfRef = useRef(null);
+  const poolBPdfRef = useRef(null);
+  const [uploadLoading, setUploadLoading] = useState(false);
 
   const getFileIcon = (file) => {
     if (!file) return '📄';
@@ -1062,6 +1066,154 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
 
   const removeFile = (idx) => {
     setSelectedFiles(prev => prev.filter((_, i) => i !== idx));
+  };
+
+  // ── AUTO-SPLIT UPLOADED QUESTION PDF INTO POOL A (2M/1M) & POOL B (5M) ──
+  const handleAutoSplitPdfUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setUploadLoading(true);
+    toast.loading(`Extracting questions from ${file.name}...`, { id: 'pdf-split' });
+
+    try {
+      const coList = coOption === 'custom' ? customCos : null;
+      const res = await api.previewUpload([file], typedSubject, coList);
+      const extracted = res.questions || [];
+
+      if (extracted.length === 0) {
+        toast.error('No readable questions found in the uploaded file.', { id: 'pdf-split' });
+        setUploadLoading(false);
+        return;
+      }
+
+      // Separate into Pool Part A (<= 2 Marks) and Pool Part B (>= 5 Marks)
+      const newPartA = [];
+      const newPartB = [];
+
+      extracted.forEach((q, idx) => {
+        const marks = Number(q.marks) || 5;
+        const isPartA = marks <= 2 || (q.q_label && q.q_label.startsWith('1.'));
+
+        if (isPartA) {
+          const subChar = String.fromCharCode(97 + newPartA.length);
+          newPartA.push({
+            id: `A-${Date.now()}-${idx}`,
+            q_label: q.q_label || `1.${subChar}`,
+            content: q.content,
+            marks: marks <= 1 ? 1 : 2,
+            difficulty: q.difficulty || 'Easy',
+            bloom_level: q.bloom_level || (marks <= 1 ? 'L1-Remember' : 'L3-Apply'),
+            co_mapping: q.co_mapping || 'CO1'
+          });
+        } else {
+          newPartB.push({
+            id: `B-${Date.now()}-${idx}`,
+            q_label: q.q_label || `${newPartB.length + 2}`,
+            content: q.content,
+            marks: 5,
+            difficulty: q.difficulty || 'Medium',
+            bloom_level: q.bloom_level || 'L2-Understand',
+            co_mapping: q.co_mapping || 'CO2'
+          });
+        }
+      });
+
+      if (newPartA.length > 0) setPoolAQuestions(newPartA);
+      if (newPartB.length > 0) setPoolBQuestions(newPartB);
+
+      toast.success(
+        `Extracted ${extracted.length} questions: ${newPartA.length} assigned to Pool Part A (2 & 1 Marks) and ${newPartB.length} assigned to Pool Part B (5 Marks)!`,
+        { id: 'pdf-split', duration: 5000 }
+      );
+    } catch (err) {
+      toast.error(`Extraction failed: ${err.message}`, { id: 'pdf-split' });
+    } finally {
+      setUploadLoading(false);
+      e.target.value = null;
+    }
+  };
+
+  // Upload dedicated PDF for Pool Part A (2M & 1M)
+  const handlePoolAPdfUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setUploadLoading(true);
+    toast.loading(`Extracting 2M/1M questions from ${file.name}...`, { id: 'pdf-part-a' });
+
+    try {
+      const coList = coOption === 'custom' ? customCos : null;
+      const res = await api.previewUpload([file], typedSubject, coList);
+      const extracted = res.questions || [];
+
+      if (extracted.length === 0) {
+        toast.error('No questions found in file.', { id: 'pdf-part-a' });
+        setUploadLoading(false);
+        return;
+      }
+
+      const formatted = extracted.map((q, idx) => {
+        const subChar = String.fromCharCode(97 + poolAQuestions.length + idx);
+        const marks = Number(q.marks) || 2;
+        return {
+          id: `A-${Date.now()}-${idx}`,
+          q_label: q.q_label || `1.${subChar}`,
+          content: q.content,
+          marks: marks <= 1 ? 1 : 2,
+          difficulty: q.difficulty || 'Easy',
+          bloom_level: q.bloom_level || 'L3-Apply',
+          co_mapping: q.co_mapping || 'CO1'
+        };
+      });
+
+      setPoolAQuestions(prev => [...prev, ...formatted]);
+      toast.success(`Added ${formatted.length} questions to Pool Part A!`, { id: 'pdf-part-a' });
+    } catch (err) {
+      toast.error(`Failed: ${err.message}`, { id: 'pdf-part-a' });
+    } finally {
+      setUploadLoading(false);
+      e.target.value = null;
+    }
+  };
+
+  // Upload dedicated PDF for Pool Part B (5M)
+  const handlePoolBPdfUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setUploadLoading(true);
+    toast.loading(`Extracting 5-mark questions from ${file.name}...`, { id: 'pdf-part-b' });
+
+    try {
+      const coList = coOption === 'custom' ? customCos : null;
+      const res = await api.previewUpload([file], typedSubject, coList);
+      const extracted = res.questions || [];
+
+      if (extracted.length === 0) {
+        toast.error('No questions found in file.', { id: 'pdf-part-b' });
+        setUploadLoading(false);
+        return;
+      }
+
+      const formatted = extracted.map((q, idx) => ({
+        id: `B-${Date.now()}-${idx}`,
+        q_label: q.q_label || `${poolBQuestions.length + idx + 2}`,
+        content: q.content,
+        marks: 5,
+        difficulty: q.difficulty || 'Medium',
+        bloom_level: q.bloom_level || 'L2-Understand',
+        co_mapping: q.co_mapping || 'CO2'
+      }));
+
+      setPoolBQuestions(prev => [...prev, ...formatted]);
+      toast.success(`Added ${formatted.length} 5-mark questions to Pool Part B!`, { id: 'pdf-part-b' });
+    } catch (err) {
+      toast.error(`Failed: ${err.message}`, { id: 'pdf-part-b' });
+    } finally {
+      setUploadLoading(false);
+      e.target.value = null;
+    }
   };
 
   // ── POOL A HELPER FUNCTIONS (Q.1 Compulsory: 2, 2, 1 Marks) ──
@@ -1729,6 +1881,66 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
         {/* ── MODE 1: INTERACTIVE QUESTION BUILDER (TWO SEPARATE POOLS) ── */}
         {inputMode === 'builder' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+            {/* Hidden File Inputs for Direct PDF Extraction */}
+            <input
+              type="file"
+              ref={fullPaperPdfRef}
+              onChange={handleAutoSplitPdfUpload}
+              accept=".pdf,.docx,.doc,image/*,.txt"
+              style={{ display: 'none' }}
+            />
+            <input
+              type="file"
+              ref={poolAPdfRef}
+              onChange={handlePoolAPdfUpload}
+              accept=".pdf,.docx,.doc,image/*,.txt"
+              style={{ display: 'none' }}
+            />
+            <input
+              type="file"
+              ref={poolBPdfRef}
+              onChange={handlePoolBPdfUpload}
+              accept=".pdf,.docx,.doc,image/*,.txt"
+              style={{ display: 'none' }}
+            />
+
+            {/* ── CENTRAL QUESTION PDF AUTO-SPLIT BANNER ── */}
+            <div className="pdf-upload-banner">
+              <div className="pdf-upload-content">
+                <div className="pdf-upload-icon">📄</div>
+                <div className="pdf-upload-text">
+                  <h4>Upload Question Bank or Paper PDF (Auto-Populate Both Pools)</h4>
+                  <p>
+                    Directly upload a Question Bank or Paper PDF. AI will extract and automatically assign:
+                    <br />
+                    <strong style={{ color: 'var(--cyan)' }}>• 2M & 1M questions → Pool Part A (Q.1)</strong> &nbsp;|&nbsp; 
+                    <strong style={{ color: 'var(--violet)' }}>• 5M questions → Pool Part B (Q.2-Q.5)</strong>
+                  </p>
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ padding: '12px 22px', fontSize: 13, fontWeight: 800, display: 'flex', alignItems: 'center', gap: 8, whiteSpace: 'nowrap' }}
+                  onClick={() => fullPaperPdfRef.current?.click()}
+                  disabled={uploadLoading}
+                >
+                  {uploadLoading ? (
+                    <>
+                      <span style={{ display: 'inline-block', animation: 'spin 1s linear infinite' }}>↻</span>
+                      <span>Extracting Questions...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>📂</span>
+                      <span>Upload Question PDF (Auto-Split Pools)</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
             {/* Top Toolbar: Template Load & View Mode Switcher */}
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'var(--bg-glass-h)', padding: '12px 18px', borderRadius: 12, border: '1px solid var(--border)', flexWrap: 'wrap', gap: 12 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -1790,11 +2002,21 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
                   <button
                     type="button"
                     className="btn btn-ghost"
+                    style={{ border: '1px solid rgba(6, 182, 212, 0.6)', background: 'rgba(6, 182, 212, 0.08)', color: 'var(--cyan)', fontSize: 12, padding: '6px 12px', display: 'flex', alignItems: 'center', gap: 6 }}
+                    onClick={() => poolAPdfRef.current?.click()}
+                    disabled={uploadLoading}
+                    title="Upload a PDF specifically with 2M & 1M questions into Pool Part A"
+                  >
+                    <span>📁</span> Upload 2M/1M PDF for Pool A
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
                     style={{ border: '1px solid rgba(6, 182, 212, 0.4)', color: 'var(--cyan)', fontSize: 12, padding: '6px 12px' }}
                     onClick={() => addPoolAQuestion(2)}
                     title="Add a 2-Mark sub-question to Pool A"
                   >
-                    ➕ Add 2M Sub-Question (e.g. 1.{String.fromCharCode(97 + poolAQuestions.length)})
+                    ➕ Add 2M Sub-Question
                   </button>
                   <button
                     type="button"
@@ -1997,11 +2219,21 @@ function IngestionTab({ addLog, refreshVault, serverOnline, teacherUser, onVault
                   <button
                     type="button"
                     className="btn btn-ghost"
+                    style={{ border: '1px solid rgba(139, 92, 246, 0.6)', background: 'rgba(139, 92, 246, 0.08)', color: 'var(--violet)', fontSize: 12, padding: '6px 12px', display: 'flex', alignItems: 'center', gap: 6 }}
+                    onClick={() => poolBPdfRef.current?.click()}
+                    disabled={uploadLoading}
+                    title="Upload a PDF specifically with 5-mark descriptive questions into Pool Part B"
+                  >
+                    <span>📁</span> Upload 5M PDF for Pool B
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
                     style={{ border: '1px solid rgba(139, 92, 246, 0.4)', color: 'var(--violet)', fontSize: 12, padding: '6px 12px' }}
                     onClick={addPoolBQuestion}
                     title="Add another 5-Mark question to Pool B"
                   >
-                    ➕ Add 5-Mark Main Question (Q.{poolBQuestions.length + 2})
+                    ➕ Add 5-Mark Main Question
                   </button>
                 </div>
               </div>
