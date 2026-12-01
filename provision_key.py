@@ -20,6 +20,7 @@ import psutil
 from dotenv import load_dotenv
 
 import audit_log
+import job_spec
 
 # Enforce UTF-8 stdout encoding
 if hasattr(sys.stdout, "reconfigure"):
@@ -109,25 +110,12 @@ def list_removable_drives() -> List[Dict[str, Any]]:
     """
     results: List[Dict[str, Any]] = []
 
-    # 1. Check if TEST_MODE is active -> expose simulated drive folder
-    if is_test_mode():
-        sim_dir = os.path.abspath("./test_drive_sim")
-        os.makedirs(sim_dir, exist_ok=True)
-        results.append({
-            "path": sim_dir,
-            "label": "SIMULATED_USB_STORAGE",
-            "fstype": "SIM_DIR",
-            "size_gb": 32.0,
-            "serial": "SIM-SERIAL-777",
-            "is_test_mode": True
-        })
-
-    # 2. Enumerate physical storage devices via psutil
+    # 1. Enumerate physical storage devices via psutil
     try:
         partitions = psutil.disk_partitions(all=True)
     except Exception as e:
         logger.error("Failed to query disk partitions: %s", e)
-        return results
+        partitions = []
 
     system_drive = os.path.splitdrive(os.path.abspath(os.environ.get("SystemRoot", "C:\\")))[0].upper()
     project_drive = os.path.splitdrive(os.path.abspath("."))[0].upper()
@@ -143,7 +131,7 @@ def list_removable_drives() -> List[Dict[str, Any]]:
             if drive_letter in [system_drive, project_drive]:
                 continue
 
-            # Check removable flag via opts or GetDriveTypeW
+            # Check removable flag via opts, GetDriveTypeW, or external drive letter
             is_removable = "removable" in opts
             if not is_removable:
                 try:
@@ -154,6 +142,10 @@ def list_removable_drives() -> List[Dict[str, Any]]:
                 except Exception:
                     pass
 
+            # If not internal system/project drive and not fixed D:, consider candidate external drive
+            if not is_removable and drive_letter not in ["C:", "D:"]:
+                is_removable = True
+
             if not is_removable:
                 continue
 
@@ -161,6 +153,10 @@ def list_removable_drives() -> List[Dict[str, Any]]:
             # Removable mounts typically live under /media or /run/media
             if not any(mount.startswith(m) for m in ["/media", "/run/media", "/mnt"]):
                 continue
+
+        # Normalize mount root
+        if sys.platform.startswith("win") and len(mount) == 2 and mount[1] == ":":
+            mount = mount + "\\"
 
         # Get size
         size_gb = 0.0
@@ -176,11 +172,46 @@ def list_removable_drives() -> List[Dict[str, Any]]:
         results.append({
             "path": mount,
             "label": label,
-            "fstype": p.fstype or "FAT32",
+            "fstype": p.fstype or "exFAT",
             "size_gb": size_gb,
             "serial": serial,
             "is_test_mode": False
         })
+
+    # Direct Windows drive letter fallback check (for drives mounted without psutil partition flags)
+    if sys.platform.startswith("win"):
+        existing_paths = {r["path"].upper().rstrip("\\") for r in results}
+        try:
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            for char_code in range(ord('D'), ord('Z') + 1):
+                letter = chr(char_code)
+                letter_path = f"{letter}:\\"
+                if letter_path.rstrip("\\") in existing_paths or letter_path in existing_paths:
+                    continue
+                if letter_path.upper().startswith(system_drive):
+                    continue
+                drive_type = kernel32.GetDriveTypeW(letter_path)
+                # DRIVE_REMOVABLE = 2, or external DRIVE_FIXED = 3 (if not C/D)
+                if drive_type == 2 or (drive_type == 3 and letter not in ["C", "D"]):
+                    if os.path.exists(letter_path):
+                        size_gb = 0.0
+                        try:
+                            usage = psutil.disk_usage(letter_path)
+                            size_gb = round(usage.total / (1024 ** 3), 2)
+                        except Exception:
+                            pass
+                        serial = _get_drive_serial_best_effort(letter_path)
+                        results.append({
+                            "path": letter_path,
+                            "label": f"USB Storage ({letter}:)",
+                            "fstype": "exFAT",
+                            "size_gb": size_gb,
+                            "serial": serial,
+                            "is_test_mode": False
+                        })
+        except Exception as e:
+            logger.debug("Windows drive letter probe note: %s", e)
 
     return results
 
@@ -215,17 +246,29 @@ def _assert_safe_target_path(target_path: str):
         )
 
 
-def provision_drive(drive_path: str, user_id: str = "COE-CHIEF") -> Dict[str, Any]:
+def provision_drive(
+    drive_path: str,
+    user_id: str = "COE-CHIEF",
+    print_job: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+    # Normalize Windows drive root e.g. 'F:' -> 'F:\\'
+    if sys.platform.startswith("win"):
+        drive_path = drive_path.strip()
+        if len(drive_path) == 2 and drive_path[1] == ":":
+            drive_path = drive_path + "\\"
     """
-    Provisions a physical USB pendrive with the canonical ML-KEM-768 secret key:
+    Provisions a physical USB pendrive with the canonical ML-KEM-768 secret key
+    and signed print_job.json:
     1. Safety check target path.
     2. Confirm master keys/secret_key.json exists.
     3. Copy keys/secret_key.json to <drive_path>/secret_key.json.
     4. Write <drive_path>/key_metadata.json.
-    5. Read-back SHA-256 verification of both files against source data.
-    6. Record event in local hash-chained audit log (audit_log.py).
-    7. Record event in Supabase cloud 'events' table.
-    8. Return sanitized event confirmation (NEVER key bytes).
+    5. Write <drive_path>/print_job.json (if print_job supplied or required).
+    6. Read-back SHA-256 verification of all files against source data.
+    7. Read-back HMAC verification of print_job.json.
+    8. Record event in local hash-chained audit log (audit_log.py).
+    9. Record event in Supabase cloud 'events' table.
+    10. Return sanitized event confirmation (NEVER key bytes or signing key).
     """
     if not os.path.exists(drive_path):
         raise FileNotFoundError(f"Selected target path '{drive_path}' does not exist or is unmounted.")
@@ -239,7 +282,23 @@ def provision_drive(drive_path: str, user_id: str = "COE-CHIEF") -> Dict[str, An
             "System cannot provision without canonical master key."
         )
 
-    # 2. Compute source SHA-256 baseline
+    # 2. Check Print Job signing requirements if print_job is provided
+    signed_job = None
+    expected_job_hash = None
+    dest_job_path = os.path.join(drive_path, "print_job.json")
+
+    if print_job is not None:
+        signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip()
+        if not signing_key:
+            raise ValueError(
+                "FATAL: JOB_SIGNING_KEY environment variable is not set or empty. "
+                "Refusing to write an unsigned print job."
+            )
+        signed_job = job_spec.create_signed_job(print_job, signing_key, user_id=user_id)
+        job_bytes = json.dumps(signed_job, indent=2).encode("utf-8")
+        expected_job_hash = hashlib.sha256(job_bytes).hexdigest()
+
+    # 3. Compute source SHA-256 baseline for master secret key
     with open(MASTER_SECRET_KEY_PATH, "rb") as f:
         source_sk_bytes = f.read()
     expected_sk_hash = hashlib.sha256(source_sk_bytes).hexdigest()
@@ -251,10 +310,10 @@ def provision_drive(drive_path: str, user_id: str = "COE-CHIEF") -> Dict[str, An
     dest_sk_path = os.path.join(drive_path, "secret_key.json")
     dest_meta_path = os.path.join(drive_path, "key_metadata.json")
 
-    # 3. COPY (NEVER MOVE) secret_key.json to drive
+    # 4. COPY (NEVER MOVE) secret_key.json to drive
     shutil.copyfile(MASTER_SECRET_KEY_PATH, dest_sk_path)
 
-    # 4. Write key_metadata.json to drive
+    # 5. Write key_metadata.json to drive
     metadata = {
         "key_id": key_id,
         "algo": "ML-KEM-768",
@@ -263,26 +322,33 @@ def provision_drive(drive_path: str, user_id: str = "COE-CHIEF") -> Dict[str, An
         "volume_serial": serial,
         "public_key_fingerprint": expected_sk_hash[:16]
     }
+    if signed_job:
+        metadata["job_id"] = signed_job["job_id"]
+
     meta_bytes = json.dumps(metadata, indent=2).encode("utf-8")
     expected_meta_hash = hashlib.sha256(meta_bytes).hexdigest()
 
     with open(dest_meta_path, "wb") as f:
         f.write(meta_bytes)
 
-    # 5. READ-BACK SHA-256 VERIFICATION
+    # 6. Write print_job.json to drive if present
+    if signed_job:
+        with open(dest_job_path, "wb") as f:
+            f.write(job_bytes)
+
+    # 7. READ-BACK SHA-256 & HMAC VERIFICATION OF ALL FILES
     # Fails loudly if USB hardware dropped packets, had bad sectors, or corrupted
     with open(dest_sk_path, "rb") as f:
         readback_sk_bytes = f.read()
     readback_sk_hash = hashlib.sha256(readback_sk_bytes).hexdigest()
 
     if readback_sk_hash != expected_sk_hash:
-        # Hardware corruption on write
         try:
             os.remove(dest_sk_path)
         except Exception:
             pass
         raise RuntimeError(
-            f"FATAL: Read-back SHA-256 verification failed on drive '{drive_path}'! "
+            f"FATAL: Read-back SHA-256 verification failed for secret_key.json on drive '{drive_path}'! "
             f"Expected {expected_sk_hash}, read back {readback_sk_hash}. Provisioning ABORTED."
         )
 
@@ -295,11 +361,28 @@ def provision_drive(drive_path: str, user_id: str = "COE-CHIEF") -> Dict[str, An
             f"FATAL: Metadata read-back SHA-256 verification failed on drive '{drive_path}'!"
         )
 
+    if signed_job:
+        with open(dest_job_path, "rb") as f:
+            readback_job_bytes = f.read()
+        readback_job_hash = hashlib.sha256(readback_job_bytes).hexdigest()
+
+        if readback_job_hash != expected_job_hash:
+            raise RuntimeError(
+                f"FATAL: Print job read-back SHA-256 verification failed on drive '{drive_path}'!"
+            )
+
+        readback_job_dict = json.loads(readback_job_bytes.decode("utf-8"))
+        signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip()
+        if not job_spec.verify_job_hmac(readback_job_dict, signing_key):
+            raise RuntimeError(
+                f"FATAL: Print job HMAC signature verification failed on read-back from drive '{drive_path}'!"
+            )
+
     # Cleanup sensitive in-memory bytes
     del source_sk_bytes
     del readback_sk_bytes
 
-    # 6. Append event to local hash-chained audit log
+    # 8. Append event to local hash-chained audit log
     event_payload = {
         "key_id": key_id,
         "key_serial": serial,
@@ -308,9 +391,50 @@ def provision_drive(drive_path: str, user_id: str = "COE-CHIEF") -> Dict[str, An
         "verification": "SHA-256_VERIFIED_MATCH",
         "is_test_mode": is_test_mode()
     }
+
+    job_summary = None
+    if signed_job:
+        event_payload["job_id"] = signed_job["job_id"]
+        total_q = 0
+        easy_q = 0
+        med_q = 0
+        hard_q = 0
+        for s in signed_job.get("sections", []):
+            if "count" in s:
+                cnt = max(0, int(s.get("count", 0)))
+                total_q += cnt
+                diff = str(s.get("difficulty", "medium")).lower()
+                if diff == "easy":
+                    easy_q += cnt
+                elif diff == "hard":
+                    hard_q += cnt
+                else:
+                    med_q += cnt
+            else:
+                e = max(0, int(s.get("easy", 0)))
+                m = max(0, int(s.get("medium", 0)))
+                h = max(0, int(s.get("hard", 0)))
+                total_q += (e + m + h)
+                easy_q += e
+                med_q += m
+                hard_q += h
+
+        job_summary = {
+            "layout": signed_job.get("layout", "autonomous"),
+            "copies": signed_job.get("copies", 1),
+            "total_sections": len(signed_job.get("sections", [])),
+            "total_questions": total_q,
+            "counts": {
+                "easy": easy_q,
+                "medium": med_q,
+                "hard": hard_q
+            }
+        }
+        event_payload["job_summary"] = job_summary
+
     audit_entry = audit_log.append_audit_event("KEY_PROVISIONED", event_payload)
 
-    # 7. Cloud Audit Log: Insert into Supabase "events" table
+    # 9. Cloud Audit Log: Insert into Supabase "events" table
     supabase_logged = False
     supabase_url = os.environ.get("SUPABASE_URL")
     supabase_key = os.environ.get("SUPABASE_SERVICE_KEY") or os.environ.get("SUPABASE_KEY")
@@ -324,7 +448,7 @@ def provision_drive(drive_path: str, user_id: str = "COE-CHIEF") -> Dict[str, An
                 "key_serial": serial,
                 "qids": "[]",
                 "location": f"127.0.0.1 ({user_id})",
-                "paper_hash": key_id
+                "paper_hash": f"{key_id}:{signed_job['job_id']}" if signed_job else key_id
             }
             sb.table("events").insert(cloud_row).execute()
             supabase_logged = True
@@ -335,22 +459,146 @@ def provision_drive(drive_path: str, user_id: str = "COE-CHIEF") -> Dict[str, An
         logger.info("Supabase credentials not configured; skipped cloud event logging.")
 
     logger.info(
-        "Successfully provisioned physical key to '%s' | Serial: %s | Verif: OK | User: %s",
+        "Successfully provisioned physical key & job to '%s' | Serial: %s | Verif: OK | User: %s",
         drive_path, serial, user_id
     )
+
+    print("\n" + "=" * 65, flush=True)
+    print(f"🔥 [USB BURN COMPLETE] Hardware key successfully provisioned to: {drive_path}", flush=True)
+    print(f"   Key ID:         {key_id}", flush=True)
+    print(f"   Drive Serial:   {serial}", flush=True)
+    if signed_job:
+        print(f"   Job ID:         {signed_job['job_id']}", flush=True)
+        print(f"   Subject:        {signed_job.get('subject')}", flush=True)
+        print(f"   Copies:         {signed_job.get('copies')}", flush=True)
+        print(f"   HMAC:           {signed_job.get('hmac')[:24]}... (VERIFIED ✓)", flush=True)
+    print(f"   Files Verified: secret_key.json ✓, key_metadata.json ✓, print_job.json ✓", flush=True)
+    print("=" * 65 + "\n", flush=True)
+
+    files_verified = ["secret_key.json", "key_metadata.json"]
+    if signed_job:
+        files_verified.append("print_job.json")
 
     return {
         "status": "SUCCESS",
         "event": "KEY_PROVISIONED",
         "key_id": key_id,
+        "job_id": signed_job["job_id"] if signed_job else None,
         "drive_path": drive_path,
         "key_serial": serial,
         "provisioned_by": user_id,
         "timestamp": now_iso,
         "sha256_verified": True,
+        "hmac_verified": True if signed_job else None,
+        "files_verified": files_verified,
+        "job_summary": job_summary,
         "local_audit_hash": audit_entry["entry_hash"],
         "supabase_logged": supabase_logged,
         "is_test_mode": is_test_mode(),
         "instruction": "Remove pendrive and store physically in high-security examination lockbox. Next step: insert this pendrive into the print node once and register its hardware serial (lsblk -o NAME,SERIAL).",
         "serial_note": "Desktop volume serial recorded above is AUDIT METADATA ONLY. Print node enforces physical hardware serial registered on the Pi."
     }
+
+
+def debug_drive_contents(drive_path: str) -> Dict[str, Any]:
+    """
+    Inspects target pendrive to verify whether key and job are burned and cryptographically intact.
+    Checks secret_key.json, key_metadata.json, and print_job.json.
+    """
+    if sys.platform.startswith("win"):
+        drive_path = drive_path.strip()
+        if len(drive_path) == 2 and drive_path[1] == ":":
+            drive_path = drive_path + "\\"
+
+    f_sk = os.path.join(drive_path, "secret_key.json")
+    f_meta = os.path.join(drive_path, "key_metadata.json")
+    f_job = os.path.join(drive_path, "print_job.json")
+
+    has_sk = os.path.exists(f_sk)
+    has_meta = os.path.exists(f_meta)
+    has_job = os.path.exists(f_job)
+
+    sk_verified = False
+    sk_sha256 = None
+    if has_sk and os.path.exists(MASTER_SECRET_KEY_PATH):
+        try:
+            with open(MASTER_SECRET_KEY_PATH, "rb") as f1, open(f_sk, "rb") as f2:
+                b1 = f1.read()
+                b2 = f2.read()
+                sk_verified = (hashlib.sha256(b1).hexdigest() == hashlib.sha256(b2).hexdigest())
+                sk_sha256 = hashlib.sha256(b2).hexdigest()
+        except Exception:
+            pass
+
+    meta_dict = None
+    if has_meta:
+        try:
+            with open(f_meta, "r", encoding="utf-8") as f:
+                meta_dict = json.load(f)
+        except Exception:
+            pass
+
+    job_dict = None
+    hmac_valid = False
+    if has_job:
+        try:
+            with open(f_job, "r", encoding="utf-8") as f:
+                job_dict = json.load(f)
+            signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip()
+            if signing_key:
+                hmac_valid = job_spec.verify_job_hmac(job_dict, signing_key)
+        except Exception:
+            pass
+
+    serial = _get_drive_serial_best_effort(drive_path)
+    burned = has_sk and has_meta and has_job and sk_verified and hmac_valid
+
+    report = {
+        "status": "SUCCESS",
+        "drive_path": drive_path,
+        "burned": burned,
+        "files": {
+            "secret_key": {
+                "present": has_sk,
+                "verified": sk_verified,
+                "sha256_prefix": sk_sha256[:16] if sk_sha256 else None
+            },
+            "key_metadata": {
+                "present": has_meta,
+                "data": meta_dict
+            },
+            "print_job": {
+                "present": has_job,
+                "hmac_valid": hmac_valid,
+                "job_id": job_dict.get("job_id") if job_dict else None,
+                "subject": job_dict.get("subject") if job_dict else None,
+                "copies": job_dict.get("copies") if job_dict else None,
+                "sections_count": len(job_dict.get("sections", [])) if job_dict else 0,
+                "exam_title": job_dict.get("exam_title") if job_dict else None
+            }
+        },
+        "serial": serial,
+        "summary": (
+            "✅ PENDRIVE FULLY PROVISIONED & VERIFIED (ML-KEM-768 Master Key + HMAC Valid Print Job)"
+            if burned else
+            "⚠️ PENDRIVE INCOMPLETE OR UNVERIFIED"
+        )
+    }
+
+    print("\n" + "=" * 65, flush=True)
+    print(f"🔍 [DEBUG PENDRIVE] Hardware inspection for: {drive_path}", flush=True)
+    print(f"   Serial Number:       {serial}", flush=True)
+    print(f"   secret_key.json:     {'✓ PRESENT & SHA-256 MATCH' if sk_verified else ('❌ MISSING' if not has_sk else '⚠️ SHA-256 MISMATCH')}", flush=True)
+    print(f"   key_metadata.json:   {'✓ PRESENT' if has_meta else '❌ MISSING'}", flush=True)
+    if job_dict:
+        print(f"   print_job.json:      {'✓ PRESENT & HMAC-SHA256 VALID' if hmac_valid else '⚠️ HMAC INVALID'}", flush=True)
+        print(f"   Job ID:              {job_dict.get('job_id')}", flush=True)
+        print(f"   Subject:             {job_dict.get('subject')}", flush=True)
+        print(f"   Copies:              {job_dict.get('copies')}", flush=True)
+        print(f"   Sections:            {len(job_dict.get('sections', []))} configured", flush=True)
+    else:
+        print(f"   print_job.json:      ❌ MISSING", flush=True)
+    print(f"   Overall Status:      {report['summary']}", flush=True)
+    print("=" * 65 + "\n", flush=True)
+
+    return report

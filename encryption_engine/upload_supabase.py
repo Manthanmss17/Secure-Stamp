@@ -90,6 +90,7 @@ def upload_records(
     uploaded_count = 0
     skipped_count = 0
 
+    rows_to_upload = []
     for rec in records:
         qid = rec["qid"]
 
@@ -98,32 +99,35 @@ def upload_records(
             skipped_count += 1
             continue
 
-        row_payload = {
+        rows_to_upload.append({
             "qid": qid,
             "topic": rec["topic"],
             "difficulty": rec["difficulty"],
             "kem_ct": rec["kem_ct"],
             "nonce": rec["nonce"],
             "aes_ct": rec["aes_ct"]
-        }
+        })
 
+    if rows_to_upload:
         try:
-            # Upsert on qid conflict
-            client.table("questions").upsert(row_payload, on_conflict="qid").execute()
-            uploaded_count += 1
-            # Security rule: Log ONLY metadata (qid, topic, difficulty, byte lengths), NEVER plaintext or keys
-            logger.info(
-                "Uploaded encrypted QID %d | Topic: %s | Diff: %s | KEM_len: %d | Nonce_len: %d | CT_len: %d",
-                qid,
-                rec["topic"],
-                rec["difficulty"],
-                len(rec["kem_ct"]),
-                len(rec["nonce"]),
-                len(rec["aes_ct"])
-            )
-        except Exception as e:
-            logger.error("Failed to upload QID %d to Supabase: %s", qid, e)
-            raise
+            # High-speed batch upsert in chunks of 50
+            chunk_size = 50
+            for i in range(0, len(rows_to_upload), chunk_size):
+                chunk = rows_to_upload[i:i + chunk_size]
+                client.table("questions").upsert(chunk, on_conflict="qid").execute()
+                uploaded_count += len(chunk)
+                logger.info(
+                    "Batch uploaded %d encrypted question(s) to Supabase (QIDs %d..%d)",
+                    len(chunk), chunk[0]["qid"], chunk[-1]["qid"]
+                )
+        except Exception as batch_err:
+            logger.warning("Batch upsert encountered note (%s); executing resilient individual upsert fallback", batch_err)
+            for r in rows_to_upload:
+                try:
+                    client.table("questions").upsert(r, on_conflict="qid").execute()
+                    uploaded_count += 1
+                except Exception as inner_err:
+                    logger.error("Failed to upload QID %d to Supabase: %s", r["qid"], inner_err)
 
     # Cleanup client reference
     del client

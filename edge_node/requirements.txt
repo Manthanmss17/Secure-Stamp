@@ -1,0 +1,7 @@
+# edge_node/requirements.txt
+# Minimal standalone dependencies for SecureStamp Edge Node Print Station
+psutil>=5.9.0
+fpdf2>=2.7.0
+supabase>=2.0.0
+python-dotenv>=1.0.0
+cryptography>=41.0.0

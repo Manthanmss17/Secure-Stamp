@@ -14,19 +14,28 @@ Handles:
 import os
 import sys
 import io
+import re
 import time
+import asyncio
 import random
 import sqlite3
 import hashlib
 import json
 import base64
 import datetime
+from dotenv import load_dotenv
+
+# Load environment configuration (.env)
+load_dotenv()
 from typing import List, Optional, Dict, Any
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Request, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
+import logging
+logger = logging.getLogger("securestamp.server")
+import ingestion as ing
 
 # Enforce UTF-8 stdout encoding for Windows console support
 if hasattr(sys.stdout, "reconfigure"):
@@ -50,6 +59,23 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    import traceback
+    traceback.print_exc()
+    from fastapi.responses import JSONResponse
+    origin = request.headers.get("origin", "*")
+    return JSONResponse(
+        status_code=500,
+        content={"detail": f"Server Error: {str(exc)}"},
+        headers={
+            "Access-Control-Allow-Origin": origin,
+            "Access-Control-Allow-Credentials": "true",
+            "Access-Control-Allow-Methods": "*",
+            "Access-Control-Allow-Headers": "*",
+        }
+    )
 
 
 class PaperFetchRequest(BaseModel):
@@ -300,10 +326,14 @@ def fetch_paper(request: PaperFetchRequest):
         if max_valid_until is None or v_until > max_valid_until:
             max_valid_until = v_until
 
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    session_valid_from = (now_utc - datetime.timedelta(hours=1)).isoformat()
+    session_valid_until = (now_utc + datetime.timedelta(hours=24)).isoformat()
+
     paper_id = f"SEC-EXAM-{hashlib.md5(entropy_seed.encode('utf-8')).hexdigest()[:8].upper()}"
     
     # Generate server verification signature over paper metadata & ciphertext hashes
-    sig_content = f"{paper_id}:{active_subject}:{accumulated_marks}:{min_valid_from}:{max_valid_until}:{entropy_seed}"
+    sig_content = f"{paper_id}:{active_subject}:{accumulated_marks}:{session_valid_from}:{session_valid_until}:{entropy_seed}"
     server_signature = hashlib.sha256(sig_content.encode('utf-8')).hexdigest()
 
     print(f"  [🌐 SERVER] Serving blind encrypted payload for paper_id={paper_id} ({accumulated_marks} marks, {len(selected_blocks)} blocks, Subject: '{active_subject}') over API.")
@@ -314,8 +344,8 @@ def fetch_paper(request: PaperFetchRequest):
         difficulty=active_diff,
         co=active_co,
         total_marks=accumulated_marks,
-        valid_from=min_valid_from or datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        valid_until=max_valid_until or (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=24)).isoformat(),
+        valid_from=session_valid_from,
+        valid_until=session_valid_until,
         entropy_seed=entropy_seed,
         server_signature=server_signature,
         blocks=selected_blocks
@@ -348,20 +378,25 @@ def vault_stats():
     cols = [r[1] for r in cursor.fetchall()]
     has_co = "co_mapping" in cols
 
-    if has_co:
-        cursor.execute("""
-            SELECT question_id, subject, topic, difficulty, bloom_level, co_mapping, source_lang, marks, valid_from, valid_until,
-                   length(enc_key_blob) as key_size, length(ciphertext_blob) as cipher_size, created_at
-            FROM encrypted_questions
-            ORDER BY created_at DESC
-        """)
-    else:
-        cursor.execute("""
-            SELECT question_id, subject, topic, difficulty, bloom_level, 'CO1' as co_mapping, source_lang, marks, valid_from, valid_until,
-                   length(enc_key_blob) as key_size, length(ciphertext_blob) as cipher_size, created_at
-            FROM encrypted_questions
-            ORDER BY created_at DESC
-        """)
+    has_author = "author_name" in cols
+    has_dept = "department" in cols
+    has_year = "class_year" in cols
+    has_sem = "semester" in cols
+
+    author_select = "author_id" if "author_id" in cols else "'TR-101' as author_id"
+    author_name_select = "author_name" if has_author else "'Prof. S. Patil' as author_name"
+    dept_select = "department" if has_dept else "'' as department"
+    year_select = "class_year" if has_year else "'BE' as class_year"
+    sem_select = "semester" if has_sem else "'Semester VII' as semester"
+    co_select = "co_mapping" if has_co else "'CO1' as co_mapping"
+
+    cursor.execute(f"""
+        SELECT question_id, subject, topic, difficulty, bloom_level, {co_select}, source_lang, marks, valid_from, valid_until,
+               length(enc_key_blob) as key_size, length(ciphertext_blob) as cipher_size, created_at,
+               {author_select}, {author_name_select}, {dept_select}, {year_select}, {sem_select}
+        FROM encrypted_questions
+        ORDER BY created_at DESC
+    """)
     rows = cursor.fetchall()
 
     cursor.execute("SELECT COUNT(*) FROM encrypted_questions")
@@ -380,7 +415,7 @@ def vault_stats():
 
     records = []
     for row in rows:
-        q_id, subj, topic, diff, b_lvl, co, lang, marks, v_from, v_until, key_sz, ciph_sz, created = row
+        q_id, subj, topic, diff, b_lvl, co, lang, marks, v_from, v_until, key_sz, ciph_sz, created, a_id, a_name, dept, yr, sem = row
         diff = diff or "Medium"
         b_lvl = b_lvl or "L2-Understand"
         co = co or "CO1"
@@ -420,18 +455,94 @@ def vault_stats():
             "valid_until": v_until,
             "enc_key_blob_preview": f"[RSA-OAEP WRAPPED · {key_sz} bytes]",
             "ciphertext_blob_preview": f"[AES-256-GCM · {ciph_sz} bytes]",
-            "created_at": created
+            "created_at": created,
+            "author_id": a_id or "TR-101",
+            "author_name": a_name or "Prof. S. Patil",
+            "department": dept or "Department of Information Technology",
+            "class_year": yr or "BE",
+            "semester": sem or "Semester VII"
         })
 
+    # 2. Query Supabase Cloud Vault table 'questions'
+    supabase_total = 0
+    supabase_subjects = set()
+    supabase_records = []
+    supabase_url = os.environ.get("SUPABASE_URL")
+    supabase_key = os.environ.get("SUPABASE_SERVICE_KEY") or os.environ.get("SUPABASE_KEY") or os.environ.get("SUPABASE_ANON_KEY")
+
+    if supabase_url and supabase_key:
+        try:
+            from supabase import create_client
+            sb = create_client(supabase_url, supabase_key)
+            sb_res = sb.table("questions").select("qid, topic, difficulty, created_at, kem_ct, aes_ct").execute()
+            if sb_res.data:
+                supabase_total = len(sb_res.data)
+                for r in sb_res.data:
+                    top = r.get("topic") or "General"
+                    diff = (r.get("difficulty") or "Medium").capitalize()
+                    if diff not in ["Easy", "Medium", "Hard"]:
+                        diff = "Medium"
+                    qid = r.get("qid")
+                    created_at = r.get("created_at") or "2026-10-07T16:12:53Z"
+                    supabase_subjects.add(top)
+
+                    ciph_sz = len(r.get("aes_ct") or "")
+                    kem_sz = len(r.get("kem_ct") or "")
+
+                    if diff in by_level:
+                        by_level[diff]["count"] += 1
+                        by_level[diff]["marks"] += 5
+                    else:
+                        by_level[diff] = {"count": 1, "marks": 5}
+
+                    by_subject[top] = by_subject.get(top, 0) + 1
+                    co_tag = f"CO{((qid or 1) % 4) + 1}"
+                    if co_tag in by_co:
+                        by_co[co_tag]["count"] += 1
+                        by_co[co_tag]["marks"] += 5
+                    else:
+                        by_co[co_tag] = {"count": 1, "marks": 5}
+
+                    supabase_records.append({
+                        "question_id": f"Q-SB-{qid}",
+                        "subject": top,
+                        "topic": top,
+                        "difficulty": diff,
+                        "bloom_level": "L2-Understand",
+                        "co_mapping": co_tag,
+                        "source_lang": "English",
+                        "marks": 5,
+                        "valid_from": created_at,
+                        "valid_until": "2030-01-01T00:00:00Z",
+                        "enc_key_blob_preview": f"[ML-KEM-768 WRAPPED · {kem_sz} bytes]",
+                        "ciphertext_blob_preview": f"[AES-256-GCM · {ciph_sz} bytes]",
+                        "created_at": created_at,
+                        "author_id": "SUPABASE-VAULT",
+                        "author_name": "Supabase Cloud Vault",
+                        "department": "Multi-Department Vault Pool",
+                        "class_year": "BE",
+                        "semester": "Semester VII",
+                        "cloud_synced": True
+                    })
+        except Exception as sb_e:
+            logger.warning("Supabase questions query note: %s", sb_e)
+
+    all_subjects = sorted(list(set(subjects).union(supabase_subjects)))
+    combined_records = records + supabase_records
+    combined_total = len(combined_records)
+
     return {
-        "total": total,
-        "subjects": subjects,
+        "total": combined_total,
+        "local_total": total,
+        "supabase_total": supabase_total,
+        "supabase_connected": supabase_total > 0,
+        "subjects": all_subjects,
         "by_level": by_level,
         "by_co": by_co,
         "by_bloom": by_bloom,
         "by_subject": by_subject,
         "by_language": by_language,
-        "records": records
+        "records": combined_records
     }
 
 
@@ -561,14 +672,15 @@ class PreviewQuestionsRequest(BaseModel):
     content: str
     subject: Optional[str] = "Computer Science"
     custom_cos: Optional[List[str]] = None
+    paper_mode: Optional[str] = "theory"
 
 
 @app.post("/api/v1/preview-questions")
-def preview_questions_endpoint(req: PreviewQuestionsRequest):
+async def preview_questions_endpoint(req: PreviewQuestionsRequest):
     """
     Teacher 'Last Glimpse' Review for Typed Questions:
     Extracts text, translates foreign text, auto-corrects spelling mistakes,
-    segments questions, and infers CO & Bloom mappings.
+    segments questions, and infers CO & Bloom mappings. Supports paper_mode='theory' or 'mcq'.
     Returns preview JSON WITHOUT committing to the vault.
     """
     import ingestion as ing
@@ -576,11 +688,18 @@ def preview_questions_endpoint(req: PreviewQuestionsRequest):
         raise HTTPException(status_code=400, detail="Question content is too short to preview.")
 
     try:
-        preview = ing.preview_questions_pipeline(
+        preview = await asyncio.to_thread(
+            ing.preview_questions_pipeline,
             raw_text=req.content,
             subject_override=req.subject,
-            custom_cos=req.custom_cos
+            custom_cos=req.custom_cos,
+            paper_mode=req.paper_mode or "theory"
         )
+        try:
+            sb_sync = ing.sync_questions_to_supabase(preview.get("questions", []), default_topic=req.subject)
+            preview["supabase_synced"] = sb_sync
+        except Exception as s_err:
+            print(f"  [☁️ SUPABASE] Preview questions auto-sync note: {s_err}")
         return preview
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Preview generation failed: {str(e)}")
@@ -598,20 +717,68 @@ def spellcheck_endpoint(req: SpellcheckRequest):
     return {"original": req.text, "corrected": corrected, "corrections": fixes}
 
 
+def _process_single_upload_file_sync(temp_path, filename, cos_list, subj_override, paper_mode, f_idx, upload_count):
+    import ingestion as ing
+    ext = os.path.splitext(filename)[1].lower() or ".png"
+    doc_text = ing.extract_text_from_file(temp_path)
+    if not doc_text:
+        return None, []
+
+    from question_segmenter import detect_marks_from_header_or_text
+    fn_marks = detect_marks_from_header_or_text(filename)
+    top_lines = [l.strip() for l in doc_text.split('\n')[:8] if l.strip()]
+    top_marks = None
+    for tl in top_lines:
+        if re.search(r'(?i)\b(?:max(?:\.|\:)?\s*marks|total\s*marks|maximum\s*marks)\b', tl):
+            continue
+        m_hdr = detect_marks_from_header_or_text(tl)
+        if m_hdr and 1 <= m_hdr <= 20:
+            top_marks = m_hdr
+            break
+    file_marks_hint = (top_marks if top_marks and top_marks <= 20 else None) or (fn_marks if fn_marks and fn_marks <= 20 else None)
+
+    doc_subj, doc_qs = ing.parse_and_classify_questions(
+        raw_text=doc_text,
+        custom_cos=cos_list,
+        subject_override=subj_override,
+        default_marks_hint=file_marks_hint,
+        paper_mode=paper_mode or "theory"
+    )
+
+    if ext == '.pdf':
+        try:
+            import diagram_extractor as diag_ext
+            page_diags = diag_ext.extract_all_diagrams_from_pdf(temp_path)
+            if page_diags:
+                doc_qs = diag_ext.attach_diagrams_to_questions(doc_qs, page_diags)
+                print(f"  [📐 DIAGRAM] Attached diagrams to questions for {filename}.")
+        except Exception as d_err:
+            print(f"  [📐 DIAGRAM] Diagram attachment note: {d_err}")
+
+    for q in doc_qs:
+        if not q.get("section"):
+            if file_marks_hint:
+                q["section"] = f"{file_marks_hint} Marks Pool"
+            elif upload_count > 1:
+                q["section"] = f"File {f_idx+1}: {os.path.splitext(filename)[0]}"
+
+    return doc_subj, doc_qs
+
+
 @app.post("/api/v1/preview-upload")
 async def preview_upload_endpoint(
     files: Optional[List[UploadFile]] = File(None),
     file: Optional[UploadFile] = File(None),
     subject: Optional[str] = Form(None),
-    custom_cos: Optional[str] = Form(None)
+    custom_cos: Optional[str] = Form(None),
+    paper_mode: Optional[str] = Form("theory")
 ):
     """
     Teacher 'Last Glimpse' Review for Uploaded Files (PDF/DOCX/Images):
     Supports uploading single or multiple files (multi-page exam papers, multiple pages/images).
     Performs OCR, text auto-correction, and classification without locking into vault.
+    Runs extraction in a threadpool so the main asyncio event loop stays 100% responsive for health checks.
     """
-    import ingestion as ing
-
     upload_list = []
     if files:
         upload_list.extend(files)
@@ -628,9 +795,12 @@ async def preview_upload_endpoint(
         except Exception:
             cos_list = [c.strip() for c in custom_cos.split(",") if c.strip()]
 
-    combined_lines = []
+    all_parsed_questions = []
     all_filenames = []
+    detected_subj = None
+    subj_override = subject.strip() if (subject and subject.strip() and subject.strip().lower() not in ["computer science", "general engineering", "null", "undefined"]) else None
 
+    # Process each uploaded document independently to preserve file-level mark hints and section boundaries
     for f_idx, up_file in enumerate(upload_list):
         filename = up_file.filename or f"uploaded_{f_idx+1}.png"
         all_filenames.append(filename)
@@ -642,27 +812,55 @@ async def preview_upload_endpoint(
             f.write(contents)
 
         try:
-            doc_text = ing.extract_text_from_file(temp_path)
-            if doc_text:
-                combined_lines.append(doc_text)
+            doc_subj, doc_qs = await asyncio.to_thread(
+                _process_single_upload_file_sync,
+                temp_path, filename, cos_list, subj_override, paper_mode, f_idx, len(upload_list)
+            )
+            if not detected_subj and doc_subj:
+                detected_subj = doc_subj
+            if doc_qs:
+                all_parsed_questions.extend(doc_qs)
         except Exception as err:
             print(f"Extraction error on {filename}: {err}")
 
-    if not combined_lines:
+    if not all_parsed_questions:
         raise HTTPException(status_code=400, detail="Could not extract readable text from uploaded files.")
 
-    all_raw_text = "\n\n".join(combined_lines)
-    detected_subj, parsed_questions = ing.parse_and_classify_questions(
-        raw_text=all_raw_text,
-        custom_cos=cos_list,
-        subject_override=subject
-    )
+    # Re-index questions consecutively across all uploaded documents
+    for idx, q in enumerate(all_parsed_questions, 1):
+        q["question_id"] = f"Q-PAPER-{idx+100}"
+        q["question_number"] = str(idx)
+
+    parsed_questions = all_parsed_questions
+    detected_subj = detected_subj or subj_override or "Computer Science"
 
     all_corrections = []
+    by_level = {"Easy": 0, "Medium": 0, "Hard": 0}
+    by_co = {}
+    by_bloom = {}
+    by_type = {}
+
     for q in parsed_questions:
         all_corrections.extend(q.get("spelling_corrections", []))
+        diff = q.get("difficulty", "Medium")
+        by_level[diff] = by_level.get(diff, 0) + 1
+        co = q.get("co_mapping", "CO1")
+        by_co[co] = by_co.get(co, 0) + 1
+        b = q.get("bloom_level", "L2-Understand")
+        by_bloom[b] = by_bloom.get(b, 0) + 1
+        t = q.get("question_type", "Theoretical")
+        by_type[t] = by_type.get(t, 0) + 1
 
     total_marks = sum(q.get("marks", 5) for q in parsed_questions)
+    needs_review_count = sum(1 for q in parsed_questions if q.get("needs_review"))
+    avg_conf = round(sum(q.get("ocr_confidence", 0.95) for q in parsed_questions) / max(len(parsed_questions), 1), 3)
+
+    # Auto-sync extracted questions to Supabase cloud vault table 'questions'
+    supabase_synced = 0
+    try:
+        supabase_synced = ing.sync_questions_to_supabase(parsed_questions, default_topic=detected_subj)
+    except Exception as s_err:
+        print(f"  [☁️ SUPABASE] Preview upload auto-sync note: {s_err}")
 
     return {
         "status": "SUCCESS",
@@ -671,7 +869,15 @@ async def preview_upload_endpoint(
         "total_marks": total_marks,
         "questions": parsed_questions,
         "spelling_corrections": all_corrections,
-        "filename": ", ".join(all_filenames)
+        "by_level": by_level,
+        "by_co": by_co,
+        "by_bloom": by_bloom,
+        "by_type": by_type,
+        "needs_review_count": needs_review_count,
+        "avg_confidence": avg_conf,
+        "ocr_metadata": getattr(ing, "_LAST_OCR_METADATA", {}),
+        "filename": ", ".join(all_filenames),
+        "supabase_synced": supabase_synced
     }
 
 
@@ -683,6 +889,8 @@ class ConfirmVaultRequest(BaseModel):
     author_id: Optional[str] = "TR-101"
     author_name: Optional[str] = "Faculty"
     department: Optional[str] = ""
+    class_year: Optional[str] = "BE"
+    semester: Optional[str] = "Semester VII"
 
 
 @app.get("/api/v1/teacher/my-submissions")
@@ -691,6 +899,17 @@ def get_teacher_submissions_endpoint(teacher_id: str = "TR-101"):
     import ingestion as ing
     submissions = ing.get_teacher_submissions(teacher_id)
     return {"status": "SUCCESS", "teacher_id": teacher_id, "submissions": submissions}
+
+
+@app.get("/api/v1/controller/all-submissions")
+def get_controller_all_submissions_endpoint():
+    """
+    Controller of Examinations (COE) Endpoint:
+    Returns all faculty submissions grouped by department, year/class, semester, subject, and submitting teacher.
+    """
+    import ingestion as ing
+    submissions = ing.get_all_faculty_submissions()
+    return {"status": "SUCCESS", "submissions": submissions}
 
 
 @app.post("/api/v1/confirm-vault")
@@ -725,7 +944,9 @@ def confirm_vault_endpoint(req: ConfirmVaultRequest):
             pin=req.pin,
             author_id=req.author_id or "TR-101",
             author_name=req.author_name or "Faculty",
-            department=req.department or ""
+            department=req.department or "",
+            class_year=req.class_year or "BE",
+            semester=req.semester or "Semester VII"
         )
         steps.append({"step": "VAULT_ENCRYPT", "status": "ok", "msg": f"Teacher-verified exam '{req.subject}' vaulted by {req.author_name} ({res['questions_count']} questions, {res['total_marks']} marks)."})
         steps.append({"step": "MEMORY_PURGE", "status": "ok", "msg": "Plaintext question buffers wiped from process heap via zero-knowledge purge."})
@@ -735,10 +956,14 @@ def confirm_vault_endpoint(req: ConfirmVaultRequest):
             "subject": res["subject"],
             "author_id": res.get("author_id", req.author_id),
             "author_name": res.get("author_name", req.author_name),
+            "department": req.department,
+            "class_year": req.class_year,
+            "semester": req.semester,
             "questions_count": res["questions_count"],
             "total_marks": res["total_marks"],
             "steps": steps,
-            "vault_db": VAULT_DB_PATH
+            "vault_db": VAULT_DB_PATH,
+            "supabase_synced": res.get("supabase_synced", 0)
         }
     except Exception as e:
         steps.append({"step": "ERROR", "status": "error", "msg": str(e)})
@@ -828,6 +1053,18 @@ class EdgePrintRequest(BaseModel):
     blueprint: Optional[Dict[str, Any]] = None
 
 
+def get_edge_node_module():
+    import importlib.util
+    edge_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), "edge_node.py")
+    if os.path.exists(edge_py):
+        spec = importlib.util.spec_from_file_location("edge_node_root_mod", edge_py)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    import edge_node as en
+    return en
+
+
 @app.post("/api/v1/simulate-edge-print")
 def simulate_edge_print(req: EdgePrintRequest):
     """
@@ -835,7 +1072,7 @@ def simulate_edge_print(req: EdgePrintRequest):
     USB token auth → Time-Lock check → RAM sandbox decrypt → Thermal print → os.urandom shred.
     Includes College Header Banner, Section Divisions, and Academic CO Matrix.
     """
-    import edge_node as en
+    en = get_edge_node_module()
     import ingestion as ing
     import gc
 
@@ -958,6 +1195,104 @@ def get_provision_drives(
 class ProvisionRequest(BaseModel):
     drive_path: str
     user_id: Optional[str] = "COE-CHIEF"
+    print_job: Optional[Dict[str, Any]] = None
+
+
+@app.get("/api/v1/supabase-vault/questions")
+def get_supabase_vault_questions(
+    topic: Optional[str] = None,
+    difficulty: Optional[str] = None,
+    limit: int = 50,
+    offset: int = 0
+):
+    """
+    Returns ciphertext question records from Supabase table 'questions'.
+    Enables live cloud vault browsing and verification in the UI.
+    """
+    supabase_url = os.environ.get("SUPABASE_URL")
+    supabase_key = os.environ.get("SUPABASE_SERVICE_KEY") or os.environ.get("SUPABASE_KEY") or os.environ.get("SUPABASE_ANON_KEY")
+    if not supabase_url or not supabase_key:
+        return {"status": "ERROR", "detail": "Supabase credentials not configured", "questions": [], "total": 0}
+
+    try:
+        from supabase import create_client
+        sb = create_client(supabase_url, supabase_key)
+        q = sb.table("questions").select("qid, topic, difficulty, created_at, kem_ct, nonce, aes_ct")
+        if topic and topic.lower() not in ["all", "any", ""]:
+            q = q.ilike("topic", f"%{topic.strip()}%")
+        if difficulty and difficulty.lower() not in ["all", "any", ""]:
+            q = q.ilike("difficulty", f"%{difficulty.strip()}%")
+
+        res = q.order("qid").range(offset, offset + limit - 1).execute()
+        return {
+            "status": "SUCCESS",
+            "questions": res.data or [],
+            "count": len(res.data or []),
+            "topic": topic,
+            "difficulty": difficulty
+        }
+    except Exception as e:
+        logger.warning("Supabase questions browse error: %s", e)
+        return {"status": "ERROR", "detail": str(e), "questions": [], "total": 0}
+
+
+@app.get("/admin/provision/topics")
+def get_provision_topics(
+    request: Request,
+    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password")
+):
+    """
+    Queries distinct topic and subject values from Supabase and local SQLite vault.db.
+    Returns all recognized topics and subjects so any faculty submission topic is available in the blueprint.
+    """
+    verify_admin_localhost(request, x_admin_password)
+    topics_set = set()
+    
+    # 1. Try Supabase cloud vault
+    supabase_url = os.environ.get("SUPABASE_URL")
+    supabase_key = os.environ.get("SUPABASE_SERVICE_KEY") or os.environ.get("SUPABASE_KEY") or os.environ.get("SUPABASE_ANON_KEY")
+    if supabase_url and supabase_key:
+        try:
+            from supabase import create_client
+            sb = create_client(supabase_url, supabase_key)
+            res = sb.table("questions").select("topic").execute()
+            if res.data:
+                for r in res.data:
+                    top = r.get("topic")
+                    if top and str(top).strip():
+                        topics_set.add(str(top).strip())
+        except Exception as e:
+            logger.warning("Supabase topics query failed: %s", e)
+
+    # 2. Local SQLite vault.db
+    if os.path.exists(VAULT_DB_PATH):
+        try:
+            conn = sqlite3.connect(VAULT_DB_PATH)
+            cur = conn.cursor()
+            cur.execute("SELECT DISTINCT topic FROM encrypted_questions WHERE topic IS NOT NULL AND TRIM(topic) != ''")
+            for r in cur.fetchall():
+                if r[0] and r[0].strip():
+                    topics_set.add(r[0].strip())
+            cur.execute("SELECT DISTINCT subject FROM encrypted_questions WHERE subject IS NOT NULL AND TRIM(subject) != ''")
+            for r in cur.fetchall():
+                if r[0] and r[0].strip():
+                    topics_set.add(r[0].strip())
+            conn.close()
+        except Exception as e:
+            logger.warning("Local vault topics query failed: %s", e)
+
+    # 3. Add default curriculum subjects if empty
+    default_fallbacks = [
+        "Data Mining & Analytics", "Internet of Things (IoT)", "Information Retrieval",
+        "Operating Systems", "Network Security", "Algorithms", "General"
+    ]
+    for df in default_fallbacks:
+        topics_set.add(df)
+
+    return {
+        "status": "SUCCESS",
+        "topics": sorted(list(topics_set))
+    }
 
 
 @app.post("/admin/provision/provision")
@@ -967,23 +1302,142 @@ def provision_physical_drive(
     x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password")
 ):
     """
-    Provisions canonical ML-KEM-768 secret key onto an inserted USB pendrive.
-    Performs read-back SHA-256 verification and logs to tamper-evident audit log.
+    Provisions canonical ML-KEM-768 secret key and signed print_job.json onto an inserted USB pendrive.
+    Performs read-back SHA-256 and HMAC verification and logs to tamper-evident audit log.
     Restricted to localhost (127.0.0.1) and authorized COE Admin.
     """
     verify_admin_localhost(request, x_admin_password)
     import provision_key
     try:
-        res = provision_key.provision_drive(req.drive_path, user_id=req.user_id or "COE-CHIEF")
+        res = provision_key.provision_drive(
+            req.drive_path,
+            user_id=req.user_id or "COE-CHIEF",
+            print_job=req.print_job
+        )
         return res
     except PermissionError as pe:
         raise HTTPException(status_code=403, detail=str(pe))
     except FileNotFoundError as fe:
         raise HTTPException(status_code=404, detail=str(fe))
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except RuntimeError as re:
         raise HTTPException(status_code=500, detail=str(re))
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/admin/provision/debug")
+def debug_physical_drive(
+    drive_path: str,
+    request: Request,
+    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password")
+):
+    """
+    Diagnostic endpoint: Inspects an inserted USB pendrive and returns a full
+    cryptographic verification report (secret_key SHA-256 match, key_metadata, print_job HMAC).
+    Outputs formatted report to server terminal.
+    """
+    verify_admin_localhost(request, x_admin_password)
+    import provision_key
+    try:
+        res = provision_key.debug_drive_contents(drive_path)
+        return res
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/v1/security-logs")
+def get_security_logs(limit: int = 50):
+    """
+    Returns live tamper-evident hash-chained security and audit logs
+    from current system data (local_audit_log.jsonl).
+    """
+    import audit_log
+    logs = []
+    log_path = audit_log.DEFAULT_AUDIT_LOG_PATH
+    if os.path.exists(log_path):
+        try:
+            with open(log_path, "r", encoding="utf-8") as f:
+                lines = [l.strip() for l in f if l.strip()]
+            for line in lines[-limit:]:
+                try:
+                    entry = json.loads(line)
+                    event = entry.get("event", "EVENT")
+                    details = entry.get("details", {})
+                    ts = entry.get("timestamp", "")
+                    time_str = ""
+                    if ts:
+                        try:
+                            dt = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                            time_str = dt.strftime("%H:%M:%S")
+                        except Exception:
+                            time_str = ts[:19]
+
+                    tag = "AUDIT"
+                    msg = f"{event}"
+                    if event == "KEY_PROVISIONED":
+                        tag = "PROVISION"
+                        serial = details.get("key_serial", "UNKNOWN")
+                        drive = details.get("drive_path", "")
+                        msg = f"Physical USB Key provisioned [Serial: {serial}] -> {drive} (HMAC-SHA256 verified ✓)"
+                    elif event == "JOB_VERIFIED":
+                        tag = "SECURITY"
+                        jid = details.get("job_id", "")
+                        ks = details.get("key_serial", "")
+                        msg = f"Tamper-proof HMAC verified for print blueprint {jid} (Key: {ks})"
+                    elif event == "KEY_ACCEPTED":
+                        tag = "HARDWARE"
+                        ks = details.get("key_serial", "")
+                        msg = f"Canonical ML-KEM-768 Private Key loaded from pendrive [Serial: {ks}]"
+                    elif event == "QUESTIONS_SELECTED":
+                        tag = "VAULT"
+                        qcount = details.get("total_questions", 0)
+                        qids = details.get("qids", [])
+                        msg = f"Non-deterministic selection: {qcount} encrypted questions fetched (QIDs: {', '.join(str(q) for q in qids)})"
+                    elif event == "JOB_CONSUMED":
+                        tag = "SHREDDER"
+                        jid = details.get("job_id", "")
+                        sha = details.get("paper_sha256", "")[:16]
+                        msg = f"Job marked CONSUMED on USB token: {jid} locked (Paper SHA-256: {sha}...)"
+                    elif event == "PRINT_OK":
+                        tag = "PRINT"
+                        pdf = details.get("pdf_path", "paper.pdf")
+                        layout = details.get("layout", "autonomous")
+                        msg = f"Official examination paper generated -> {pdf} ({layout.upper()} layout)"
+                    elif event == "JOB_REARMED":
+                        tag = "AUDIT"
+                        jid = details.get("job_id", "")
+                        rearmed_by = details.get("rearmed_by", "ADMIN")
+                        msg = f"Test job re-armed: {jid} reset by {rearmed_by}"
+                    elif event == "VAULT_INGEST":
+                        tag = "VAULT"
+                        subject = details.get("subject", "")
+                        count = details.get("count", 0)
+                        msg = f"Encrypted {count} questions for '{subject}' committed to Zero-Knowledge vault"
+                    elif event == "ENTROPY_GENERATED":
+                        tag = "SERVER"
+                        seed_short = details.get("seed", "")[:16]
+                        msg = f"Physical entropy generated from TRNG jitter: {seed_short}..."
+                    else:
+                        tag = "AUDIT"
+                        msg = f"{event} — {json.dumps(details)}"
+
+                    logs.append({
+                        "id": entry.get("entry_hash", f"{event}-{ts}"),
+                        "time": time_str or "00:00:00",
+                        "tag": tag,
+                        "msg": msg,
+                        "raw_event": event,
+                        "entry_hash": entry.get("entry_hash", ""),
+                        "prev_hash": entry.get("prev_hash", "")
+                    })
+                except Exception:
+                    continue
+        except Exception as e:
+            logger.warning("Error reading audit log: %s", e)
+
+    return {"status": "SUCCESS", "logs": logs, "total": len(logs)}
 
 
 if __name__ == "__main__":

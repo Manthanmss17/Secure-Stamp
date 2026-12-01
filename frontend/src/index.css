@@ -3,8 +3,68 @@
    ============================================================ */
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Outfit:wght@300;400;500;600;700;800&family=Fira+Code:wght@300;400;500;600&display=swap');
 
-/* Default Theme: Warm EdTech Bento / Cream & Terracotta (from user templates) */
-:root, [data-theme="light"], [data-theme="bento"] {
+/* ============================================================
+   DEFAULT THEME: MODERN EDTECH / MINT & SLATE (Inspired by Learn-e / Studyhub)
+   ============================================================ */
+:root, [data-theme="edtech"], [data-theme="securestamp"] {
+  --theme-name: 'securestamp';
+  --bg-void:    #F1F5F9;   /* Clean Academic Canvas */
+  --bg-deep:    #E2E8F0;   /* Soft Sapphire-tinted Depth */
+  --bg-panel:   #FFFFFF;   /* Pure White Floating Cards */
+  --bg-card:    #FFFFFF;   /* Crisp White Card */
+  --bg-glass:   #FFFFFF;   /* Pure White Surfaces */
+  --bg-glass-h: #F8FAFC;   /* Delicate Card Hover */
+
+  --primary:    #1E40AF;   /* Royal Sapphire Blue - Project SecureStamp Brand */
+  --primary-h:  #1D4ED8;   /* Vibrant University Blue Hover */
+  --forest:     #047857;   /* Clean Forest Green */
+  --forest-h:   #065F46;
+
+  --cyan:       #0284C7;   /* Academic Sky Blue */
+  --emerald:    #059669;   /* Cryptographic Verification Green */
+  --pink:       #EF4444;   /* Alert Crimson */
+  --amber:      #D97706;   /* University Crest Amber Gold */
+  --violet:     #6366F1;   /* Modern Indigo / Violet */
+  --blue:       #2563EB;   /* Royal Blue */
+
+  /* Pastel Institutional Accents */
+  --bento-coral:    #FEF2F2;
+  --bento-coral-b:  #FECACA;
+  --bento-coral-t:  #991B1B;
+
+  --bento-mint:     #ECFDF5;
+  --bento-mint-b:   #A7F3D0;
+  --bento-mint-t:   #065F46;
+
+  --bento-lavender: #EEF2FF;
+  --bento-lavender-b: #C7D2FE;
+  --bento-lavender-t: #1E40AF;
+
+  --bento-amber:    #FFFBEB;
+  --bento-amber-b:  #FDE68A;
+  --bento-amber-t:  #92400E;
+
+  --text-primary:   #0F2547;   /* Deep Scholarly Navy (Prestigious, NOT harsh pitch black) */
+  --text-secondary: #334E68;   /* Slate Blue Secondary */
+  --text-muted:     #627D98;   /* Soft Steel Muted */
+
+  --border:      #CBD5E1;   /* Crisp Academic Border */
+  --border-glow: rgba(30, 64, 175, 0.25);
+  --shadow-card: 0 10px 30px rgba(30, 64, 175, 0.05), 0 2px 8px rgba(15, 23, 42, 0.03);
+  --shadow-glow: 0 0 25px rgba(30, 64, 175, 0.15);
+  --transition:  all 0.22s cubic-bezier(0.4, 0, 0.2, 1);
+
+  --pill-active-bg:    #1E40AF;   /* Royal Sapphire Pill Active */
+  --pill-active-color: #FFFFFF;
+
+  --radius-sm: 10px;
+  --radius-md: 16px;
+  --radius-lg: 22px;
+  --radius-xl: 30px;
+}
+
+/* Theme 1b: Warm EdTech Bento / Cream & Terracotta */
+[data-theme="light"], [data-theme="bento"] {
   --theme-name: 'bento';
   --bg-void:    #FAF7F2;   /* Soft Warm Linen / Milk Canvas */
   --bg-deep:    #F2ECE1;   /* Warm Sand / Oat surface */
@@ -25,7 +85,7 @@
   --violet:     #7C3AED;   /* Soft Royal Plum */
   --blue:       #2563EB;   /* Classic Academic Indigo */
 
-  /* Pastel Bento Card Tints (Template 4) */
+  /* Pastel Bento Card Tints */
   --bento-coral:    #FFF1ED;
   --bento-coral-b:  #FED7AA;
   --bento-coral-t:  #9A3412;
@@ -164,22 +224,24 @@ body {
   transition: background 0.3s ease, color 0.3s ease;
 }
 
-/* Background subtle ambient warmth */
+/* Background subtle ambient mint & sky glow (Learn-e / Studyhub style) */
 body::before {
   content: '';
   position: fixed; inset: 0;
   background:
-    linear-gradient(var(--border) 1px, transparent 1px),
-    linear-gradient(90deg, var(--border) 1px, transparent 1px);
-  background-size: 56px 56px;
-  opacity: 0.035;
+    radial-gradient(circle at 12% 14%, rgba(220, 252, 231, 0.55) 0%, transparent 45%),
+    radial-gradient(circle at 88% 18%, rgba(224, 242, 254, 0.55) 0%, transparent 45%);
   pointer-events: none; z-index: 0;
 }
 
 body::after {
   content: '';
-  position: fixed; top:-10%; right:-5%; width:55%; height:60%;
-  background: radial-gradient(ellipse at center, rgba(234, 88, 12, 0.06) 0%, transparent 70%);
+  position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+  background:
+    linear-gradient(var(--border) 1px, transparent 1px),
+    linear-gradient(90deg, var(--border) 1px, transparent 1px);
+  background-size: 64px 64px;
+  opacity: 0.025;
   pointer-events: none; z-index: 0;
 }
 

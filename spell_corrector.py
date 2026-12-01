@@ -398,6 +398,17 @@ OCR_FIXES = [
     (r'\ba architectures\b', 'architectures'),
     (r'[\'"]\.of\b', ' of'),
     (r'a[-_\'\s]+$', ''),
+    # Light OCR noise, speckle, and word-boundary artifact corrections
+    (r'\b([a-zA-Z]{3,})\.[nN]\b', r'\1.'),                     # Fixes 'brief.n' -> 'brief.'
+    (r'\s+\.[a-zA-Z0-9]{1,2}(?=\s|$)', '.'),                  # Fixes 'clustering .l' -> 'clustering.'
+    (r'(?<=\w)\s+\.([a-zA-Z])', r' \1'),                       # Fixes 'Decision .support' -> 'Decision support'
+    (r'(?i)\*ittt\b', 'with'),                                 # Fixes '*ittt' -> 'with'
+    (r'(?i)\bop6rationt?\b', 'operations'),                    # Fixes 'op6rationt' -> 'operations'
+    (r"\b([a-zA-Z]{3,})'(\s|$)", r"\1\2"),                     # Fixes 'with\' example' -> 'with example'
+    (r'\s+([,.:;?!])', r'\1'),                                 # Fixes 'example .' -> 'example.'
+    (r'([,;:])(?=[a-zA-Z])', r'\1 '),                          # Ensures space after punctuation
+    (r'\.{2,}', '.'),                                          # Collapse duplicate periods '..' -> '.'
+    (r'\s*[;:]\s*$', '.'),                                     # Clean trailing stray semicolons / colons
     (r'([a-zA-Z])\s*,\s*([a-zA-Z])', r'\1, \2'),
     (r'([a-zA-Z])\s*\.\s*([A-Z])', r'\1. \2'),
     (r'\s{2,}', ' '),
@@ -421,6 +432,10 @@ def autocorrect_text(text: str) -> Tuple[str, List[Dict[str, str]]]:
 
     def replace_word(match):
         w = match.group(0)
+        # Fix accidental mid-word capitalization e.g. 'claSsification' -> 'classification'
+        if len(w) >= 5 and sum(1 for c in w if c.isupper()) == 1 and not w[0].isupper():
+            w = w.lower()
+
         # Skip acronyms like RSA, AES, TCP, IP, CO1, L2, etc.
         if len(w) <= 4 and w.isupper():
             return w
