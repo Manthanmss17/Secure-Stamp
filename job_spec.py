@@ -48,6 +48,59 @@ def verify_job_hmac(job_dict: Dict[str, Any], signing_key: str) -> bool:
     return hmac.compare_digest(job_dict["hmac"], expected_mac)
 
 
+DIFFICULTY_QUOTA_KEYS = ("easy", "medium", "hard")
+
+
+def normalize_difficulty_quota(
+    raw_quota: Optional[Dict[str, Any]],
+    sections: Optional[List[Dict[str, Any]]] = None
+) -> Dict[str, int]:
+    """
+    Produces a canonical {"easy": int, "medium": int, "hard": int} quota dict.
+    Normalizes keys with .strip().lower() (accepting 'moderate' as alias for 'medium'),
+    otherwise aggregates section counts.
+    """
+    if raw_quota is not None:
+        if not isinstance(raw_quota, dict):
+            raise ValueError("difficulty_quota must be a dictionary.")
+
+        lowered = {str(k).strip().lower(): v for k, v in raw_quota.items()}
+
+        def _extract(aliases: List[str]) -> int:
+            for k in aliases:
+                if k in lowered and lowered[k] is not None:
+                    val = lowered[k]
+                    if isinstance(val, bool) or not isinstance(val, int):
+                        try:
+                            val = int(val)
+                        except (TypeError, ValueError) as exc:
+                            raise ValueError(f"Invalid non-integer quota value for '{k}'.") from exc
+                    if val < 0:
+                        raise ValueError(f"Quota for '{k}' cannot be negative.")
+                    return val
+            return 0
+
+        return {
+            "easy": _extract(["easy", "ez", "low"]),
+            "medium": _extract(["medium", "moderate", "med", "mod", "intermediate"]),
+            "hard": _extract(["hard", "difficult", "high"]),
+        }
+
+    easy_sum = 0
+    mod_sum = 0
+    hard_sum = 0
+    for sec in (sections or []):
+        easy_sum += max(0, int(sec.get("easy", 0)))
+        mod_sum += max(0, int(sec.get("medium", sec.get("moderate", 0))))
+        hard_sum += max(0, int(sec.get("hard", 0)))
+
+    return {
+        "easy": easy_sum,
+        "medium": mod_sum,
+        "hard": hard_sum,
+    }
+
+
 def create_signed_job(
     job_params: Dict[str, Any],
     signing_key: str,
@@ -67,6 +120,8 @@ def create_signed_job(
       "sections": [
         {"topic": "...", "easy": 2, "medium": 3, "hard": 1}
       ],
+      "total_questions": 6,
+      "difficulty_quota": {"Easy": 2, "Moderate": 3, "Hard": 1},
       "copies": 1,
       "created_at": "<ISO 8601 UTC>",
       "provisioned_by": "<admin identity>",
@@ -98,6 +153,8 @@ def create_signed_job(
                 sec_dict["instructions"] = str(s["instructions"]).strip()
             sec_dict["topic"] = str(s.get("topic") or subject_val or "Data Mining & Analytics").strip()
             diff = str(s.get("difficulty", "medium")).strip().lower()
+            if diff == "moderate":
+                diff = "medium"
             sec_dict["difficulty"] = diff
             cnt = max(0, int(s.get("count", 1)))
             sec_dict["count"] = cnt
@@ -113,7 +170,7 @@ def create_signed_job(
             sec_dict = {
                 "topic": str(s.get("topic", subject_val or "General")).strip(),
                 "easy": max(0, int(s.get("easy", 0))),
-                "medium": max(0, int(s.get("medium", 0))),
+                "medium": max(0, int(s.get("medium", s.get("moderate", 0)))),
                 "hard": max(0, int(s.get("hard", 0))),
             }
             sec_dict["count"] = sec_dict["easy"] + sec_dict["medium"] + sec_dict["hard"]
@@ -128,6 +185,9 @@ def create_signed_job(
                 "topic": subject_val or "Data Mining & Analytics",
                 "difficulty": "easy",
                 "count": 2,
+                "easy": 2,
+                "medium": 0,
+                "hard": 0,
                 "marks_per_question": 2
             },
             {
@@ -136,6 +196,9 @@ def create_signed_job(
                 "topic": subject_val or "Data Mining & Analytics",
                 "difficulty": "medium",
                 "count": 3,
+                "easy": 0,
+                "medium": 3,
+                "hard": 0,
                 "marks_per_question": 5
             },
             {
@@ -144,9 +207,26 @@ def create_signed_job(
                 "topic": subject_val or "Data Mining & Analytics",
                 "difficulty": "hard",
                 "count": 1,
+                "easy": 0,
+                "medium": 0,
+                "hard": 1,
                 "marks_per_question": 10
             }
         ]
+
+    difficulty_quota = normalize_difficulty_quota(
+        job_params.get("difficulty_quota"),
+        cleaned_sections
+    )
+    quota_total = sum(difficulty_quota.values())
+    if "total_questions" in job_params and job_params["total_questions"] is not None:
+        total_questions = int(job_params["total_questions"])
+        if total_questions != quota_total:
+            raise ValueError(
+                f"difficulty_quota sum ({quota_total}) does not match total_questions ({total_questions})."
+            )
+    else:
+        total_questions = quota_total
 
     job = {
         "job_id": job_id,
@@ -159,6 +239,8 @@ def create_signed_job(
         "branch_name": str(job_params.get("branch_name", "Information Technology")).strip(),
         "subject": subject_val or "Data Mining & Analytics",
         "sections": cleaned_sections,
+        "total_questions": total_questions,
+        "difficulty_quota": difficulty_quota,
         "copies": max(1, int(job_params.get("copies", 5))),
         "created_at": created_at,
         "provisioned_by": str(user_id or "COE-CHIEF").strip(),

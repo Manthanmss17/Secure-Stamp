@@ -26,8 +26,232 @@ load_dotenv()
 import provision_key
 import audit_log
 import job_spec
+import server
 
 SIM_DIR = os.path.abspath("./test_drive_sim")
+
+
+def test_difficulty_rounding_and_vault_rejection():
+    print("\n[TEST 6] Percentage-to-quota rounding & insufficient-stock rejection...")
+    import sqlite3
+    import tempfile
+    from fastapi.testclient import TestClient
+
+    # 1. Largest-remainder rounding unit checks
+    q_bal = server.percentages_to_quota(20, 30, 50, 20)
+    assert q_bal == {"easy": 6, "medium": 10, "hard": 4}, f"Unexpected Balanced quota: {q_bal}"
+
+    q_rig = server.percentages_to_quota(10, 15, 45, 40)
+    assert sum(q_rig.values()) == 10 and q_rig == {"easy": 1, "medium": 5, "hard": 4}, (
+        f"Unexpected Rigorous rounding for 10 Qs: {q_rig}"
+    )
+
+    q_odd = server.percentages_to_quota(7, 60, 30, 10)
+    assert sum(q_odd.values()) == 7 and q_odd == {"easy": 4, "medium": 2, "hard": 1}, (
+        f"Unexpected Foundation rounding for 7 Qs: {q_odd}"
+    )
+
+    assert server.normalize_difficulty_tier("Moderate") == "medium"
+    assert server.normalize_difficulty_tier(" MEDIUM ") == "medium"
+
+    try:
+        server.percentages_to_quota(10, 50, 30, 10)
+        raise AssertionError("Expected ValueError when percentages do not sum to 100")
+    except ValueError:
+        pass
+    print("  [PASS] Largest-remainder rounding & canonical lowercase normalization verified")
+
+    # 2. Integration test against FastAPI endpoints with isolated temporary vault.db
+    tmp_dir = tempfile.mkdtemp(prefix="securestamp_vault_test_")
+    tmp_db = os.path.join(tmp_dir, "vault.db")
+    old_db_path = server.VAULT_DB_PATH
+    old_sb_url = os.environ.get("SUPABASE_URL")
+    old_test_mode = os.environ.get("PROVISION_TEST_MODE")
+    try:
+        server.VAULT_DB_PATH = tmp_db
+        os.environ["PROVISION_TEST_MODE"] = "1"
+        if "SUPABASE_URL" in os.environ:
+            del os.environ["SUPABASE_URL"]
+
+        conn = sqlite3.connect(tmp_db)
+        cur = conn.cursor()
+        cur.execute("""
+            CREATE TABLE encrypted_questions (
+                question_id TEXT PRIMARY KEY,
+                subject TEXT,
+                topic TEXT,
+                difficulty TEXT,
+                bloom_level TEXT,
+                co_mapping TEXT,
+                source_lang TEXT,
+                marks INTEGER,
+                valid_from TEXT,
+                valid_until TEXT,
+                enc_key_blob BLOB,
+                ciphertext_blob BLOB,
+                created_at TEXT
+            )
+        """)
+        seed_rows = [
+            ("Q-OS-E1", "Operating Systems", "Operating Systems", "easy", 2),
+            ("Q-OS-E2", "Operating Systems", "Operating Systems", "Easy", 2),
+            ("Q-OS-M1", "Operating Systems", "Operating Systems", "medium", 5),
+            ("Q-OS-M2", "Operating Systems", "Operating Systems", "Moderate", 5),
+            ("Q-OS-H1", "Operating Systems", "Operating Systems", "hard", 10),
+        ]
+        for qid, subj, top, diff, marks in seed_rows:
+            cur.execute(
+                "INSERT INTO encrypted_questions VALUES (?, ?, ?, ?, 'L2-Understand', 'CO1', 'English', ?, '2026-01-01T00:00:00Z', '2030-01-01T00:00:00Z', ?, ?, '2026-10-07T00:00:00Z')",
+                (qid, subj, top, diff, marks, b"key", b"cipher"),
+            )
+        conn.commit()
+        conn.close()
+
+        client = TestClient(server.app, client=("127.0.0.1", 50000))
+        admin_pwd = os.environ.get("ADMIN_PASSWORD", "1234")
+        headers = {"X-Admin-Password": admin_pwd}
+
+        # Verify /api/v1/vault-stats & /admin/provision/topics return (topic, difficulty) counts
+        stats_res = client.get("/api/v1/vault-stats")
+        assert stats_res.status_code == 200
+        os_stats = stats_res.json()["by_topic_difficulty"]["Operating Systems"]
+        assert os_stats == {"easy": 2, "medium": 2, "hard": 1, "total": 5}, f"Unexpected stats: {os_stats}"
+
+        topics_res = client.get("/admin/provision/topics", headers=headers)
+        assert topics_res.status_code == 200
+        os_inv = topics_res.json()["topic_inventory"]["Operating Systems"]
+        assert os_inv == {"easy": 2, "medium": 2, "hard": 1, "total": 5}, f"Unexpected topic_inventory: {os_inv}"
+        print("  [PASS] /api/v1/vault-stats & /admin/provision/topics (topic, difficulty) inventory verified")
+
+        # Insufficient stock rejection on POST /admin/provision/provision (request 10 Qs = 3e/5m/2h > 2e/2m/1h)
+        fail_res = client.post(
+            "/admin/provision/provision",
+            headers=headers,
+            json={
+                "drive_path": SIM_DIR,
+                "user_id": "COE-CHIEF",
+                "total_questions": 10,
+                "easy_pct": 30,
+                "medium_pct": 50,
+                "hard_pct": 20,
+                "topics": ["Operating Systems"],
+                "print_job": {"subject": "Operating Systems", "layout": "autonomous", "copies": 1},
+            },
+        )
+        assert fail_res.status_code == 400, f"Expected 400 on insufficient stock, got {fail_res.status_code}: {fail_res.text}"
+        detail = fail_res.json()["detail"]
+        assert "easy" in detail and "medium" in detail and "hard" in detail and "short" in detail.lower(), (
+            f"Expected detailed shortfall breakdown, got: {detail}"
+        )
+        print("  [PASS] Insufficient vault stock rejected with HTTP 400 & per-tier breakdown")
+
+        # Insufficient stock rejection on POST /api/v1/fetch-paper preview parity
+        fetch_fail = client.post(
+            "/api/v1/fetch-paper",
+            json={
+                "subject": "Operating Systems",
+                "total_questions": 10,
+                "easy_pct": 30,
+                "medium_pct": 50,
+                "hard_pct": 20,
+            },
+        )
+        assert fetch_fail.status_code == 400, f"Expected 400 on fetch-paper shortfall, got {fetch_fail.status_code}"
+
+        # Valid quota provisioning succeeds & writes signed difficulty_quota
+        ok_res = client.post(
+            "/admin/provision/provision",
+            headers=headers,
+            json={
+                "drive_path": SIM_DIR,
+                "user_id": "COE-CHIEF",
+                "total_questions": 4,
+                "easy_pct": 50,
+                "medium_pct": 25,
+                "hard_pct": 25,
+                "topics": ["Operating Systems"],
+                "print_job": {"subject": "Operating Systems", "layout": "autonomous", "copies": 1},
+            },
+        )
+        assert ok_res.status_code == 200, f"Expected 200 on valid quota, got {ok_res.status_code}: {ok_res.text}"
+        with open(os.path.join(SIM_DIR, "print_job.json"), "r", encoding="utf-8") as f:
+            written_job = json.load(f)
+        assert written_job["difficulty_quota"] == {"easy": 2, "medium": 1, "hard": 1}
+        assert written_job["total_questions"] == 4
+        assert job_spec.verify_job_hmac(written_job, os.environ["JOB_SIGNING_KEY"]) is True
+        print("  [PASS] Valid quota provisioned & HMAC-signed with difficulty_quota={'easy': 2, 'medium': 1, 'hard': 1}")
+
+        # 3. Verify Supabase path when VAULT_DB_PATH does NOT exist and SUPABASE_SERVICE_KEY is set
+        import base64
+        server.VAULT_DB_PATH = os.path.join(tmp_dir, "nonexistent_vault.db")
+        mock_sb_rows = [
+            {"qid": 1, "topic": "General", "difficulty": "easy", "kem_ct": base64.b64encode(b"k1").decode(), "aes_ct": base64.b64encode(b"c1").decode(), "created_at": "2026-10-07T00:00:00Z"},
+            {"qid": 2, "topic": "General", "difficulty": "easy", "kem_ct": base64.b64encode(b"k2").decode(), "aes_ct": base64.b64encode(b"c2").decode(), "created_at": "2026-10-07T00:00:00Z"},
+            {"qid": 3, "topic": "General", "difficulty": "medium", "kem_ct": base64.b64encode(b"k3").decode(), "aes_ct": base64.b64encode(b"c3").decode(), "created_at": "2026-10-07T00:00:00Z"},
+            {"qid": 4, "topic": "General", "difficulty": "Moderate", "kem_ct": base64.b64encode(b"k4").decode(), "aes_ct": base64.b64encode(b"c4").decode(), "created_at": "2026-10-07T00:00:00Z"},
+            {"qid": 5, "topic": "General", "difficulty": "hard", "kem_ct": base64.b64encode(b"k5").decode(), "aes_ct": base64.b64encode(b"c5").decode(), "created_at": "2026-10-07T00:00:00Z"},
+        ]
+
+        class _FakeExec:
+            def __init__(self, data):
+                self.data = data
+
+        class _FakeQuery:
+            def __init__(self, rows):
+                self._rows = rows
+                self._start = 0
+                self._end = len(rows) - 1
+
+            def select(self, *_args, **_kwargs):
+                return self
+
+            def order(self, *_args, **_kwargs):
+                return self
+
+            def range(self, start, end):
+                self._start = start
+                self._end = end
+                return self
+
+            def execute(self):
+                return _FakeExec(self._rows[self._start:self._end + 1])
+
+        class _FakeSB:
+            def table(self, name):
+                assert name == "questions"
+                return _FakeQuery(mock_sb_rows)
+
+        orig_create_sb = server._create_supabase_client
+        try:
+            server._create_supabase_client = lambda: _FakeSB()
+            sb_stats = client.get("/api/v1/vault-stats").json()
+            assert sb_stats["supabase_connected"] is True
+            assert sb_stats["supabase_total"] == 5
+            assert sb_stats["difficulty_inventory"] == {"easy": 2, "medium": 2, "hard": 1}
+            assert sb_stats["by_topic"]["General"] == {"easy": 2, "medium": 2, "hard": 1, "total": 5}
+
+            sb_topics = client.get("/admin/provision/topics", headers=headers).json()
+            assert sb_topics["by_topic"]["General"] == {"easy": 2, "medium": 2, "hard": 1, "total": 5}
+            assert sb_topics["difficulty_inventory"] == {"easy": 2, "medium": 2, "hard": 1}
+
+            sb_fetch = client.post(
+                "/api/v1/fetch-paper",
+                json={"subject": "General", "total_questions": 4, "easy_pct": 50, "medium_pct": 25, "hard_pct": 25},
+            )
+            assert sb_fetch.status_code == 200, f"Supabase fetch-paper failed: {sb_fetch.text}"
+            assert len(sb_fetch.json()["blocks"]) == 4
+            print("  [PASS] Supabase-backed /vault-stats, /admin/provision/topics, and /fetch-paper verified without vault.db")
+        finally:
+            server._create_supabase_client = orig_create_sb
+    finally:
+        server.VAULT_DB_PATH = old_db_path
+        if old_sb_url is not None:
+            os.environ["SUPABASE_URL"] = old_sb_url
+        if old_test_mode is not None:
+            os.environ["PROVISION_TEST_MODE"] = old_test_mode
+        else:
+            os.environ.pop("PROVISION_TEST_MODE", None)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def run_suite():
@@ -125,6 +349,9 @@ def run_suite():
     git_res = subprocess.run(["git", "status", "-s", "keys/"], capture_output=True, text=True)
     assert git_res.stdout.strip() == "", f"FAIL: keys/ directory modified! {git_res.stdout}"
     print("  [PASS] git status keys/ -> CLEAN! Master keys byte-identical (never moved/modified).")
+
+    # 7. Percentage-to-quota rounding & insufficient-stock rejection
+    test_difficulty_rounding_and_vault_rejection()
 
     print("\n" + "=" * 60)
     print("ALL ACCEPTANCE CRITERIA VERIFIED AND PASSED!")

@@ -69,9 +69,8 @@ def run_pipeline(drive_info: Dict[str, Any], interactive_otp: bool = False) -> b
 
     status.status_info(f"Target storage detected: '{mount}' (Serial: {serial}) [Dev Fallback: {is_dev}]")
 
-    # Inform PC users about memory sandbox characteristics
-    if sys.platform.startswith("win"):
-        logger.info("Host platform: Windows PC (in-memory GC isolation; Linux/Pi honors tmpfs mounts).")
+    # Host platform check (Windows/PC in-memory isolation)
+    logger.info("Host platform: Windows PC (in-memory GC isolation).")
 
     # Step 1: Serial Whitelist Verification
     if not drive_info.get("is_allowed", False):
@@ -149,9 +148,16 @@ def run_pipeline(drive_info: Dict[str, Any], interactive_otp: bool = False) -> b
 
     # Step 6: Select Questions from Live Vault
     sections = job.get("sections", [])
+    difficulty_quota = job.get("difficulty_quota")
     try:
         status.status_info(f"Connecting to vault and sampling {len(sections)} section(s)...")
-        selected_records, selected_qids = selection.select_questions_from_vault(sections)
+        selected_records, selected_qids = selection.select_questions_from_vault(
+            sections,
+            difficulty_quota=difficulty_quota,
+            key_serial=serial,
+            job_id=job_id,
+            emit_shortfall_audit=False,
+        )
         audit_emitter.emit_event(
             "QUESTIONS_SELECTED",
             key_serial=serial,
@@ -190,7 +196,8 @@ def run_pipeline(drive_info: Dict[str, Any], interactive_otp: bool = False) -> b
                 "marks": 5
             })
     except Exception as e:
-        status.status_err(f"Cryptographic decryption failed: {e}")
+        err_detail = f"{type(e).__name__}: {e}" if str(e) else f"{type(e).__name__} (secret key on drive does not match vault encryption key or AAD/ciphertext mismatch)"
+        status.status_err(f"Cryptographic decryption failed: {err_detail}")
         key_source.purge_secret_key(sk_bytes)
         return False
     finally:
@@ -232,9 +239,9 @@ def run_pipeline(drive_info: Dict[str, Any], interactive_otp: bool = False) -> b
     print(f"  🗝️ USB Drive Serial:  {serial}")
     print("=" * 70 + "\n")
 
-    # Automatically open PDF viewer on desktop if on Windows/macOS
+    # Automatically open PDF viewer on Windows desktop unless suppressed by EDGE_NO_OPEN_PDF=1
     try:
-        if sys.platform.startswith("win"):
+        if os.environ.get("EDGE_NO_OPEN_PDF", "0").strip() != "1":
             os.startfile(os.path.abspath(pdf_path))
     except Exception:
         pass

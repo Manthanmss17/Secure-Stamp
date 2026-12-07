@@ -28,6 +28,66 @@ class JobVerificationError(Exception):
     pass
 
 
+DIFFICULTY_QUOTA_KEYS = ("easy", "medium", "hard")
+
+
+def validate_difficulty_quota(job_dict: Dict[str, Any]) -> None:
+    """
+    Validates difficulty_quota when present in print_job.json.
+    Expects canonical lowercase keys {"easy", "medium", "hard"}.
+    Legacy jobs that omit difficulty_quota remain valid for backwards compatibility.
+    """
+    if "difficulty_quota" not in job_dict or job_dict["difficulty_quota"] is None:
+        return
+
+    quota = job_dict["difficulty_quota"]
+    if not isinstance(quota, dict):
+        raise JobVerificationError(
+            "Invalid difficulty_quota in print_job.json: expected object with easy, medium, hard."
+        )
+
+    normalized_quota: Dict[str, Any] = {}
+    for raw_k, raw_v in quota.items():
+        k_norm = str(raw_k).strip().lower()
+        if k_norm == "moderate":
+            k_norm = "medium"
+        normalized_quota[k_norm] = raw_v
+
+    missing = [k for k in DIFFICULTY_QUOTA_KEYS if k not in normalized_quota]
+    if missing:
+        raise JobVerificationError(
+            f"Invalid difficulty_quota in print_job.json: missing required key(s) {missing}."
+        )
+
+    quota_sum = 0
+    for key in DIFFICULTY_QUOTA_KEYS:
+        val = normalized_quota[key]
+        if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+            raise JobVerificationError(
+                f"Invalid difficulty_quota['{key}']={val!r}: must be a non-negative integer."
+            )
+        quota_sum += val
+
+    if "total_questions" in job_dict and job_dict["total_questions"] is not None:
+        total_q = job_dict["total_questions"]
+        if isinstance(total_q, bool) or not isinstance(total_q, int) or total_q < 0:
+            raise JobVerificationError(
+                f"Invalid total_questions={total_q!r}: must be a non-negative integer."
+            )
+        expected_total = total_q
+    else:
+        sections = job_dict.get("sections") or []
+        expected_total = sum(
+            max(0, int(s.get("count", int(s.get("easy", 0)) + int(s.get("medium", s.get("moderate", 0))) + int(s.get("hard", 0)))))
+            for s in sections
+        )
+
+    if quota_sum != expected_total:
+        raise JobVerificationError(
+            f"Invalid difficulty_quota sum ({quota_sum}) != total_questions ({expected_total})."
+        )
+
+
 def load_and_verify_job(drive_mount: str) -> Dict[str, Any]:
     """
     Loads print_job.json from the drive root and validates its HMAC-SHA256 signature.
@@ -37,7 +97,7 @@ def load_and_verify_job(drive_mount: str) -> Dict[str, Any]:
     - If signature does not match canonical payload, hard REJECT immediately.
 
     Args:
-        drive_mount: Root path of the pendrive (e.g. 'E:\\' or '/media/usb')
+        drive_mount: Root path of the pendrive (e.g. 'E:\\' or 'F:\\')
 
     Returns:
         Verified print job dictionary.
@@ -75,6 +135,9 @@ def load_and_verify_job(drive_mount: str) -> Dict[str, Any]:
             f"JOB_TAMPERED: HMAC-SHA256 signature mismatch on drive '{drive_mount}'! "
             f"The print job blueprint has been modified or corrupted. Execution ABORTED."
         )
+
+    # Validate difficulty_quota structural integrity when present
+    validate_difficulty_quota(job_dict)
 
     logger.info("Successfully verified print job %s (HMAC valid)", job_dict.get("job_id"))
     return job_dict

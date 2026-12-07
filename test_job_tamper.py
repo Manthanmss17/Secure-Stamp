@@ -19,6 +19,7 @@ if hasattr(sys.stdout, "reconfigure"):
 load_dotenv()
 
 import job_spec
+from edge_node import job_verify
 
 SIGNING_KEY = os.environ.get("JOB_SIGNING_KEY", "securestamp-job-signing-key-dev-secret-32b")
 
@@ -43,18 +44,53 @@ def test_hmac_tamper_detection():
 
     # 1. Create valid signed job
     job = job_spec.create_signed_job(sample_job_params, SIGNING_KEY, user_id="COE-CHIEF")
-    print(f"  [+] Created signed job: {job['job_id']}")
+    assert job["difficulty_quota"] == {"easy": 3, "medium": 5, "hard": 2}, (
+        f"Unexpected difficulty_quota: {job.get('difficulty_quota')}"
+    )
+    assert job["total_questions"] == 10
+    print(f"  [+] Created signed job: {job['job_id']} | difficulty_quota={job['difficulty_quota']}")
     print(f"  [+] HMAC Signature: {job['hmac']}")
 
-    # 2. Verify unmodified job passes
+    # 2. Verify unmodified job passes HMAC & quota validation
     assert job_spec.verify_job_hmac(job, SIGNING_KEY) is True, "FAIL: Unmodified job should pass HMAC verification!"
-    print("  [PASS] Unmodified print_job.json verification -> PASSED (Valid HMAC)")
+    job_verify.validate_difficulty_quota(job)
+    print("  [PASS] Unmodified print_job.json HMAC + difficulty_quota verification -> PASSED")
 
     # 3. Tamper test: Flip one count in sections (easy: 2 -> 3)
     tampered_job = copy.deepcopy(job)
     tampered_job["sections"][0]["easy"] = 3
     assert job_spec.verify_job_hmac(tampered_job, SIGNING_KEY) is False, "FAIL: Tampered section count should be detected!"
     print("  [PASS] Tampered section count ('easy': 2 -> 3) -> REJECTED (HMAC Mismatch)")
+
+    # 3b. Tamper test: Modify difficulty_quota values directly (easy, medium, hard)
+    for tier, new_val in (("easy", 4), ("medium", 2), ("hard", 0)):
+        tampered_quota = copy.deepcopy(job)
+        tampered_quota["difficulty_quota"][tier] = new_val
+        assert job_spec.verify_job_hmac(tampered_quota, SIGNING_KEY) is False, (
+            f"FAIL: Tampered difficulty_quota['{tier}'] should be rejected by HMAC!"
+        )
+        print(f"  [PASS] Tampered difficulty_quota['{tier}'] -> REJECTED (HMAC Mismatch)")
+
+    # 3c. Structural validation of difficulty_quota in job_verify (and legacy compatibility)
+    legacy_job = copy.deepcopy(job)
+    legacy_job.pop("difficulty_quota", None)
+    legacy_job.pop("total_questions", None)
+    job_verify.validate_difficulty_quota(legacy_job)
+    print("  [PASS] Legacy job omitting difficulty_quota -> ACCEPTED (Backwards Compatible)")
+
+    for bad_label, mutator in (
+        ("missing hard key", lambda j: j["difficulty_quota"].pop("hard")),
+        ("negative count", lambda j: j["difficulty_quota"].update({"easy": -1})),
+        ("boolean count", lambda j: j["difficulty_quota"].update({"medium": True})),
+        ("sum mismatch vs total_questions", lambda j: j["difficulty_quota"].update({"hard": 99})),
+    ):
+        bad_job = copy.deepcopy(job)
+        mutator(bad_job)
+        try:
+            job_verify.validate_difficulty_quota(bad_job)
+            raise AssertionError(f"FAIL: {bad_label} should raise JobVerificationError!")
+        except job_verify.JobVerificationError:
+            print(f"  [PASS] Invalid difficulty_quota ({bad_label}) -> REJECTED (JobVerificationError)")
 
     # 4. Tamper test: Flip copies count
     tampered_job_copies = copy.deepcopy(job)
@@ -78,6 +114,7 @@ def test_hmac_tamper_detection():
         with open(sim_job_path, "r", encoding="utf-8") as f:
             disk_job = json.load(f)
         assert job_spec.verify_job_hmac(disk_job, SIGNING_KEY) is True, f"FAIL: {sim_job_path} failed verification!"
+        job_verify.validate_difficulty_quota(disk_job)
         print(f"  [PASS] Verified existing disk file at {sim_job_path} -> PASSED")
 
     print("\n[SUCCESS] ALL TAMPER TESTS PASSED PERFECTLY!\n")

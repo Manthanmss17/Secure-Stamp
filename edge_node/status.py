@@ -1,12 +1,9 @@
 """
 edge_node/status.py
-Status indicator subsystem:
+Status indicator subsystem (Windows/PC):
 - Console ANSI colored banners ([GREEN], [RED], [YELLOW], [CYAN])
-- Lazy-imported RPi.GPIO for Raspberry Pi deployment (Pin 17 Green, Pin 27 Red)
-- PC-safe: no-op when RPi.GPIO is unavailable.
 """
 
-import sys
 import logging
 
 logger = logging.getLogger("edge_node.status")
@@ -19,44 +16,14 @@ YELLOW = "\033[93m"
 CYAN = "\033[96m"
 BOLD = "\033[1m"
 
-# RPi.GPIO lazy initialization
-_GPIO_AVAILABLE = False
-_PIN_GREEN = 17
-_PIN_RED = 27
-
-try:
-    import RPi.GPIO as GPIO  # type: ignore
-    GPIO.setmode(GPIO.BCM)
-    GPIO.setwarnings(False)
-    GPIO.setup(_PIN_GREEN, GPIO.OUT, initial=GPIO.LOW)
-    GPIO.setup(_PIN_RED, GPIO.OUT, initial=GPIO.LOW)
-    _GPIO_AVAILABLE = True
-    logger.info("RPi.GPIO hardware status indicators enabled (Pins %d, %d)", _PIN_GREEN, _PIN_RED)
-except Exception:
-    _GPIO_AVAILABLE = False
-
-
-def set_hardware_led(green: bool = False, red: bool = False):
-    """Controls physical GPIO LEDs on Raspberry Pi if present."""
-    if not _GPIO_AVAILABLE:
-        return
-    try:
-        import RPi.GPIO as GPIO
-        GPIO.output(_PIN_GREEN, GPIO.HIGH if green else GPIO.LOW)
-        GPIO.output(_PIN_RED, GPIO.HIGH if red else GPIO.LOW)
-    except Exception as e:
-        logger.debug("GPIO set error: %s", e)
-
 
 def status_ok(message: str):
-    """Outputs [GREEN] success status and energizes Green LED."""
-    set_hardware_led(green=True, red=False)
+    """Outputs [GREEN] success status."""
     print(f"{BOLD}{GREEN}[GREEN / SUCCESS]{RESET} {message}")
 
 
 def status_err(message: str):
-    """Outputs [RED] error status and energizes Red LED."""
-    set_hardware_led(green=False, red=True)
+    """Outputs [RED] error status."""
     print(f"{BOLD}{RED}[RED / REJECTED]{RESET} {message}")
 
 
@@ -71,10 +38,10 @@ def status_info(message: str):
 
 
 def cleanup_status():
-    """Cleans up GPIO pins on process termination."""
-    if _GPIO_AVAILABLE:
-        try:
-            import RPi.GPIO as GPIO
-            GPIO.cleanup()
-        except Exception:
-            pass
+    """No-op status cleanup hook on process termination."""
+    pass
+
+
+if __name__ == "__main__":
+    status_info("SecureStamp Edge Node Status Subsystem: Windows/PC Console Ready")
+    status_ok("ANSI status output verified")

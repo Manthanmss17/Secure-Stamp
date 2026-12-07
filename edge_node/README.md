@@ -1,6 +1,6 @@
 # SecureStamp Edge Node Print Station
 
-Standalone Zero-Trust Ephemeral Exam Decryption & Physical Printing Engine.
+Standalone Zero-Trust Ephemeral Exam Decryption & Printing Engine for Windows/PC.
 
 ---
 
@@ -12,7 +12,7 @@ Standalone Zero-Trust Ephemeral Exam Decryption & Physical Printing Engine.
 
 ---
 
-## 10-Line Quickstart Runbook (Windows Today)
+## Quickstart Runbook (Windows/PC)
 
 ```powershell
 # 1. Provision a pendrive in the web UI at http://localhost:5173 (Edge Print Node)
@@ -51,7 +51,6 @@ ALLOWED_SERIALS=32EACE9F,SIM-SERIAL-777
 # Optional Security Gates
 OTP_REQUIRED=0
 ADMIN_PASSWORD=1234
-EDGE_PLATFORM=pc
 
 # Dev Fallback (Only used if no physical USB is attached)
 # EDGE_DRIVE_PATH=./test_drive_sim
@@ -61,52 +60,23 @@ EDGE_PLATFORM=pc
 
 ## First-Time Hardware Registration Flow
 1. Insert an unwhitelisted pendrive and run:
-   ```bash
+   ```powershell
    python edge_node/edge_main.py --once
    ```
 2. The terminal displays a prominent alert:
-   ```
+   ```text
    ======================================================================
      🚨 [HARDWARE REGISTRATION REQUIRED] UNRECOGNIZED PENDRIVE DETECTED
    ======================================================================
-     Observed Volume Serial:  4A2C-9F10
+     Observed Volume Serial:  4A2C9F10
      Drive Mount Point:       E:\
-     To authorize: Add '4A2C-9F10' to ALLOWED_SERIALS in .env
+     To authorize: Add '4A2C9F10' to ALLOWED_SERIALS in .env
    ======================================================================
    ```
-3. Add the observed serial to `ALLOWED_SERIALS` in `.env` to authorize the hardware.
+3. Add the observed Windows volume serial to `ALLOWED_SERIALS` in `.env` (you can also check it with `vol E:` in Command Prompt) to authorize the hardware.
 
 ---
 
-## Raspberry Pi Zero 2W / 4 / 5 Deployment (Tomorrow)
-
-### 1. In-Memory tmpfs Sandbox (RAM Disk)
-On the Pi, ensure volatile operations occur strictly in RAM:
-```bash
-sudo mkdir -p /tmp/securestamp_ram
-sudo mount -t tmpfs -o size=64M,mode=0700 tmpfs /tmp/securestamp_ram
-export EDGE_TMP=/tmp/securestamp_ram
-```
-
-### 2. CUPS Thermal Printer Configuration
-List and configure the default thermal receipt / A4 printer:
-```bash
-lpstat -p -d
-# Set default printer
-sudo lpoptions -d POS58_Thermal_Printer
-```
-CUPS will print the generated PDF automatically:
-```bash
-lp -d POS58_Thermal_Printer ./out/<job_id>.pdf
-```
-
-### 3. Identify Physical Drive Serial on Linux
-```bash
-lsblk -o NAME,SERIAL,MOUNTPOINT
-# Copy the serial (e.g. 07072E2F) into ALLOWED_SERIALS
-```
-
-### 4. udev Automated Execution on Insertion (`/etc/udev/rules.d/99-securestamp.rules`)
-```udev
-ACTION=="add", SUBSYSTEMS=="usb", KERNEL=="sd[a-z][0-9]", RUN+="/usr/bin/systemctl start securestamp-print.service"
-```
+## Windows/PC Printing Output
+- Decrypted questions reside strictly in volatile process memory and are compiled into an A4 examination PDF at `./out/<job_id>.pdf`.
+- On Windows, the compiled PDF opens automatically via `os.startfile` for immediate printing, and sensitive key buffers are purged via `gc.collect()`.

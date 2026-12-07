@@ -1,7 +1,7 @@
 """
 edge_node/drive_detect.py
-Hardware pendrive detection and volume serial extraction:
-- Detects physical removable USB drives (Windows ctypes + psutil, Linux /media mounts)
+Hardware pendrive detection and volume serial extraction (Windows/PC):
+- Detects physical removable USB drives via Windows ctypes + psutil
 - Captures hardware volume serial number
 - Matches against ALLOWED_SERIALS environment configuration
 - Highlights unknown serials prominently for first-time hardware registration flow
@@ -19,58 +19,50 @@ import psutil
 logger = logging.getLogger("edge_node.drive_detect")
 
 
+def _normalize_serial(val: Any) -> str:
+    """Normalizes a Windows volume serial by stripping whitespace/hyphens and uppercasing."""
+    return str(val or "").strip().replace("-", "").replace(" ", "").upper()
+
+
 def get_allowed_serials() -> List[str]:
-    """Reads comma-separated allowed serials from environment."""
+    """Reads comma-separated allowed serials from environment, normalized without hyphens."""
     raw = os.environ.get("ALLOWED_SERIALS", "")
     if not raw.strip():
         return []
-    return [s.strip().upper() for s in raw.split(",") if s.strip()]
+    return [_normalize_serial(s) for s in raw.split(",") if _normalize_serial(s)]
 
 
 def get_drive_serial(mount_path: str) -> str:
     """
-    Extracts the volume serial number of the drive.
-    Windows: GetVolumeInformationW with subprocess vol X: fallback.
-    Linux: lsblk -no SERIAL.
+    Extracts the Windows volume serial number of the drive using
+    GetVolumeInformationW with subprocess `vol X:` fallback.
     """
     mount_clean = os.path.abspath(mount_path)
 
-    if sys.platform.startswith("win"):
-        try:
-            drive_root = mount_clean.rstrip("\\/ ") + "\\"
-            kernel32 = ctypes.windll.kernel32
-            vol_serial = ctypes.c_ulong()
-            res = kernel32.GetVolumeInformationW(
-                drive_root,
-                None, 0,
-                ctypes.byref(vol_serial),
-                None, None,
-                None, 0
-            )
-            if res and vol_serial.value:
-                return f"{vol_serial.value:08X}"
+    try:
+        drive_root = mount_clean.rstrip("\\/ ") + "\\"
+        kernel32 = ctypes.windll.kernel32
+        vol_serial = ctypes.c_ulong()
+        res = kernel32.GetVolumeInformationW(
+            drive_root,
+            None, 0,
+            ctypes.byref(vol_serial),
+            None, None,
+            None, 0
+        )
+        if res and vol_serial.value:
+            return f"{vol_serial.value:08X}"
 
-            # Subprocess fallback: vol X:
-            drive_letter = drive_root[0].upper()
-            cmd = ["cmd", "/c", f"vol {drive_letter}:"]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=2)
-            for line in proc.stdout.splitlines():
-                if "Serial Number is" in line:
-                    return line.split("Serial Number is")[-1].strip().replace("-", "").upper()
+        # Subprocess fallback: vol X:
+        drive_letter = drive_root[0].upper()
+        cmd = ["cmd", "/c", f"vol {drive_letter}:"]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=2)
+        for line in proc.stdout.splitlines():
+            if "Serial Number is" in line:
+                return line.split("Serial Number is")[-1].strip().replace("-", "").upper()
 
-        except Exception as e:
-            logger.debug("Windows volume serial query note: %s", e)
-
-    elif sys.platform.startswith("linux"):
-        try:
-            proc = subprocess.run(
-                ["lsblk", "-no", "SERIAL", mount_clean],
-                capture_output=True, text=True, timeout=2
-            )
-            if proc.returncode == 0 and proc.stdout.strip():
-                return proc.stdout.strip().splitlines()[0].upper()
-        except Exception as e:
-            logger.debug("Linux lsblk serial query note: %s", e)
+    except Exception as e:
+        logger.debug("Windows volume serial query note: %s", e)
 
     return "SERIAL_UNAVAILABLE"
 
@@ -96,7 +88,7 @@ def find_removable_drive() -> Optional[Dict[str, Any]]:
     """
     allowed_serials = get_allowed_serials()
 
-    # 1. Physical drive detection via psutil
+    # 1. Physical drive detection via psutil (prefer drives provisioned with SecureStamp files)
     try:
         partitions = psutil.disk_partitions(all=True)
     except Exception as e:
@@ -104,6 +96,7 @@ def find_removable_drive() -> Optional[Dict[str, Any]]:
         partitions = []
 
     system_drive = os.path.splitdrive(os.path.abspath(os.environ.get("SystemRoot", "C:\\")))[0].upper()
+    physical_candidates: List[Dict[str, Any]] = []
 
     for p in partitions:
         mount = p.mountpoint
@@ -112,29 +105,24 @@ def find_removable_drive() -> Optional[Dict[str, Any]]:
 
         is_removable = False
 
-        if sys.platform.startswith("win"):
-            # Never scan system drive (C:)
-            if drive_letter == system_drive:
-                continue
+        # Never scan system drive (C:)
+        if drive_letter == system_drive:
+            continue
 
-            drive_root = mount.rstrip("\\/ ") + "\\"
-            try:
-                # DRIVE_REMOVABLE = 2
-                drive_type = ctypes.windll.kernel32.GetDriveTypeW(drive_root)
-                if drive_type == 2:
-                    is_removable = True
-            except Exception:
-                pass
-
-            if "removable" in opts:
+        drive_root = mount.rstrip("\\/ ") + "\\"
+        try:
+            # DRIVE_REMOVABLE = 2
+            drive_type = ctypes.windll.kernel32.GetDriveTypeW(drive_root)
+            if drive_type == 2:
                 is_removable = True
+        except Exception:
+            pass
 
-        elif sys.platform.startswith("linux"):
-            if any(mount.startswith(m) for m in ["/media", "/run/media", "/mnt"]):
-                is_removable = True
+        if "removable" in opts:
+            is_removable = True
 
         if is_removable and os.path.exists(mount):
-            serial = get_drive_serial(mount).upper()
+            serial = _normalize_serial(get_drive_serial(mount)) or "SERIAL_UNAVAILABLE"
             label = os.path.basename(mount.rstrip("\\/")) or mount
 
             # Check if this drive contains SecureStamp keys/job
@@ -145,7 +133,7 @@ def find_removable_drive() -> Optional[Dict[str, Any]]:
             # If ALLOWED_SERIALS is empty, allow with prominent registration prompt.
             is_allowed = (serial in allowed_serials) if allowed_serials else True
 
-            return {
+            physical_candidates.append({
                 "mount": mount,
                 "serial": serial,
                 "label": label,
@@ -154,15 +142,19 @@ def find_removable_drive() -> Optional[Dict[str, Any]]:
                 "is_dev_fallback": False,
                 "has_secret_key": has_secret_key,
                 "has_print_job": has_print_job
-            }
+            })
+
+    if physical_candidates:
+        provisioned = [d for d in physical_candidates if d["has_secret_key"] and d["has_print_job"]]
+        return provisioned[0] if provisioned else physical_candidates[0]
 
     # 2. Dev Fallback: EDGE_DRIVE_PATH (clearly labeled for local simulation)
     dev_path = os.environ.get("EDGE_DRIVE_PATH", "").strip()
     if dev_path and os.path.exists(dev_path):
         abs_dev = os.path.abspath(dev_path)
-        serial = get_drive_serial(abs_dev).upper()
+        serial = _normalize_serial(get_drive_serial(abs_dev))
         if serial == "SERIAL_UNAVAILABLE" or not serial:
-            serial = "DEV-FALLBACK-SIM"
+            serial = "DEVFALLBACKSIM"
 
         is_allowed = (serial in allowed_serials) if allowed_serials else True
 

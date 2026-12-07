@@ -22,7 +22,7 @@ def load_secret_key_from_drive(drive_mount: str) -> bytes:
     Plaintext key bytes live in RAM only; never copied to local disk.
 
     Args:
-        drive_mount: Filesystem path to drive root (e.g. 'E:\\' or '/media/usb')
+        drive_mount: Filesystem path to drive root (e.g. 'E:\\' or 'F:\\')
 
     Returns:
         Raw secret key bytes (2400 bytes for ML-KEM-768).

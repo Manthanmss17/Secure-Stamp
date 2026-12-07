@@ -60,7 +60,7 @@ python encryption_engine/keygen.py --out-keys ./keys
 ```
 * **Output:**
   * `./keys/public_key.json` (Used by the ingestion workstation)
-  * `./keys/secret_key.json` (Move to an air-gapped USB pendrive for Raspberry Pi decryption, then delete from workstation)
+  * `./keys/secret_key.json` (Move to an air-gapped USB pendrive for Windows/PC Edge Print Station decryption, then delete from workstation)
 
 ### Step 3: Run Standalone Cryptographic Verification Suite
 Verify roundtrip decryption, bit-flip tamper resistance, and AAD metadata swap detection:

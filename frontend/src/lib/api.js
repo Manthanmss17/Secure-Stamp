@@ -94,14 +94,19 @@ export const api = {
     }
     return res.json();
   },
-  provisionPhysicalKey: async (drivePath, adminPassword = '1234', userId = 'COE-CHIEF', printJob = null) => {
+  provisionPhysicalKey: async (drivePath, adminPassword = '1234', userId = 'COE-CHIEF', printJob = null, extra = {}) => {
     const res = await fetch(`${BASE}/admin/provision/provision`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'X-Admin-Password': adminPassword
       },
-      body: JSON.stringify({ drive_path: drivePath, user_id: userId, print_job: printJob })
+      body: JSON.stringify({
+        drive_path: drivePath,
+        user_id: userId,
+        print_job: printJob,
+        ...extra
+      })
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));

@@ -15,7 +15,9 @@ import os
 import sys
 import io
 import re
+import math
 import time
+import secrets
 import asyncio
 import random
 import sqlite3
@@ -27,7 +29,7 @@ from dotenv import load_dotenv
 
 # Load environment configuration (.env)
 load_dotenv()
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Request, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -78,12 +80,282 @@ async def global_exception_handler(request: Request, exc: Exception):
     )
 
 
+DIFFICULTY_TIERS = ("easy", "medium", "hard")
+
+
+def _create_supabase_client():
+    """
+    Initializes Supabase client using SUPABASE_SERVICE_KEY (falling back to
+    SUPABASE_ANON_KEY only if service key is unset) so RLS does not block
+    server-side inventory or fetch queries.
+    """
+    supabase_url = os.environ.get("SUPABASE_URL")
+    supabase_key = os.environ.get("SUPABASE_SERVICE_KEY") or os.environ.get("SUPABASE_ANON_KEY")
+    if not supabase_url or not supabase_key:
+        return None
+    from supabase import create_client
+    return create_client(supabase_url, supabase_key)
+
+
+def _fetch_all_supabase_questions(sb, columns: str = "qid, topic, difficulty") -> List[Dict[str, Any]]:
+    """Fetches all rows from Supabase 'questions' table using 1000-row range pagination."""
+    rows: List[Dict[str, Any]] = []
+    batch_size = 1000
+    offset = 0
+    while True:
+        res = sb.table("questions").select(columns).order("qid").range(offset, offset + batch_size - 1).execute()
+        batch = res.data or []
+        rows.extend(batch)
+        if len(batch) < batch_size:
+            break
+        offset += batch_size
+    return rows
+
+
+def _decode_b64_safe(val: Any) -> bytes:
+    """Decodes a base64 string into raw bytes, falling back to UTF-8 encoding if needed."""
+    if isinstance(val, (bytes, bytearray)):
+        return bytes(val)
+    s = str(val or "")
+    try:
+        return base64.b64decode(s)
+    except Exception:
+        return s.encode("utf-8")
+
+
+def normalize_difficulty_tier(raw_diff: Any) -> str:
+    """
+    Maps raw classifier/vault difficulty strings onto canonical lowercase
+    'easy', 'medium', 'hard' tiers (mapping 'moderate' -> 'medium').
+    """
+    val = str(raw_diff or "").strip().lower()
+    if val in ("easy", "ez", "low"):
+        return "easy"
+    if val in ("hard", "difficult", "high"):
+        return "hard"
+    if val in ("medium", "moderate", "med", "mod", "intermediate", ""):
+        return "medium"
+    return "medium"
+
+
+def percentages_to_quota(
+    total_questions: int,
+    easy_pct: float,
+    moderate_pct: float,
+    hard_pct: float
+) -> Dict[str, int]:
+    """
+    Converts difficulty percentages into integer question counts summing to total_questions
+    using largest-remainder (Hamilton) rounding with canonical keys ('easy', 'medium', 'hard').
+    """
+    if isinstance(total_questions, bool) or not isinstance(total_questions, int) or total_questions <= 0:
+        raise ValueError("total_questions must be a positive integer.")
+
+    pcts = {"easy": float(easy_pct), "medium": float(moderate_pct), "hard": float(hard_pct)}
+    for tier, pct in pcts.items():
+        if pct < 0 or pct > 100:
+            raise ValueError(f"{tier} percentage must be between 0 and 100 (got {pct}).")
+
+    pct_sum = sum(pcts.values())
+    if abs(pct_sum - 100.0) > 1e-6:
+        raise ValueError(f"Difficulty percentages must sum to 100 (got {pct_sum:.2f}).")
+
+    exact = {tier: (total_questions * pcts[tier]) / 100.0 for tier in DIFFICULTY_TIERS}
+    quota = {tier: int(math.floor(exact[tier])) for tier in DIFFICULTY_TIERS}
+    remainder = total_questions - sum(quota.values())
+
+    if remainder > 0:
+        # Sort by fractional part descending; break ties deterministically medium -> easy -> hard
+        tie_priority = {"medium": 0, "easy": 1, "hard": 2}
+        ranked = sorted(
+            DIFFICULTY_TIERS,
+            key=lambda t: (-(exact[t] - quota[t]), tie_priority[t])
+        )
+        for tier in ranked[:remainder]:
+            quota[tier] += 1
+
+    return quota
+
+
+def resolve_difficulty_quota(
+    total_questions: Optional[int] = None,
+    difficulty_quota: Optional[Dict[str, Any]] = None,
+    easy_pct: Optional[float] = None,
+    moderate_pct: Optional[float] = None,
+    hard_pct: Optional[float] = None,
+    sections: Optional[List[Dict[str, Any]]] = None
+) -> Tuple[Dict[str, int], int]:
+    """
+    Resolves a canonical {"easy": int, "medium": int, "hard": int} quota and total_questions
+    from percentages, an explicit quota dict, or section definitions.
+    """
+    has_pct = any(p is not None for p in (easy_pct, moderate_pct, hard_pct))
+    if has_pct:
+        if any(p is None for p in (easy_pct, moderate_pct, hard_pct)):
+            raise ValueError("All three percentages (easy_pct, moderate_pct/medium_pct, hard_pct) must be provided together.")
+        if total_questions is None:
+            if sections:
+                total_questions = sum(
+                    max(0, int(s.get("count", int(s.get("easy", 0)) + int(s.get("medium", s.get("moderate", 0))) + int(s.get("hard", 0)))))
+                    for s in sections
+                )
+        if total_questions is None or int(total_questions) <= 0:
+            raise ValueError("total_questions must be a positive integer when specifying difficulty percentages.")
+        quota = percentages_to_quota(int(total_questions), float(easy_pct), float(moderate_pct), float(hard_pct))
+        return quota, int(total_questions)
+
+    if difficulty_quota is not None:
+        if not isinstance(difficulty_quota, dict):
+            raise ValueError("difficulty_quota must be a dictionary.")
+        lowered_q = {str(k).strip().lower(): v for k, v in difficulty_quota.items()}
+        parsed = {}
+        for tier, aliases in (
+            ("easy", ("easy", "ez", "low")),
+            ("medium", ("medium", "moderate", "med", "mod", "intermediate")),
+            ("hard", ("hard", "difficult", "high")),
+        ):
+            val = None
+            for k in aliases:
+                if k in lowered_q and lowered_q[k] is not None:
+                    val = lowered_q[k]
+                    break
+            if val is None:
+                val = 0
+            if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                raise ValueError(f"Quota for '{tier}' must be a non-negative integer (got {val!r}).")
+            parsed[tier] = val
+
+        quota_sum = sum(parsed.values())
+        if total_questions is not None:
+            if isinstance(total_questions, bool) or not isinstance(total_questions, int) or total_questions <= 0:
+                raise ValueError("total_questions must be a positive integer.")
+            if quota_sum != total_questions:
+                raise ValueError(
+                    f"difficulty_quota counts ({parsed}) sum to {quota_sum}, expected {total_questions}."
+                )
+        elif quota_sum <= 0:
+            raise ValueError("difficulty_quota must request at least 1 question.")
+        return parsed, quota_sum
+
+    # Derive from sections when no explicit quota or percentage is passed
+    derived = {"easy": 0, "medium": 0, "hard": 0}
+    for s in (sections or []):
+        if any(k in s for k in ("easy", "medium", "moderate", "hard")):
+            derived["easy"] += max(0, int(s.get("easy", 0)))
+            derived["medium"] += max(0, int(s.get("medium", s.get("moderate", 0))))
+            derived["hard"] += max(0, int(s.get("hard", 0)))
+        else:
+            cnt = max(0, int(s.get("count", 0)))
+            tier = normalize_difficulty_tier(s.get("difficulty"))
+            derived[tier] += cnt
+    return derived, sum(derived.values())
+
+
+def get_vault_topic_difficulty_inventory() -> Tuple[Dict[str, Dict[str, int]], str]:
+    """
+    Returns (inventory_by_topic, source) where each topic maps to
+    {"easy": int, "medium": int, "hard": int, "total": int}.
+    Queries Supabase cloud vault when configured and populated; otherwise uses local vault.db.
+    """
+    inventory: Dict[str, Dict[str, int]] = {}
+
+    def _bump(topic_val: Any, diff_val: Any):
+        t = str(topic_val or "General").strip() or "General"
+        tier = normalize_difficulty_tier(diff_val)
+        if t not in inventory:
+            inventory[t] = {"easy": 0, "medium": 0, "hard": 0, "total": 0}
+        inventory[t][tier] += 1
+        inventory[t]["total"] += 1
+
+    sb = _create_supabase_client()
+    if sb is not None:
+        try:
+            sb_rows = _fetch_all_supabase_questions(sb, "qid, topic, difficulty")
+            if sb_rows:
+                for r in sb_rows:
+                    _bump(r.get("topic"), r.get("difficulty"))
+                return inventory, "supabase"
+        except Exception as e:
+            logger.warning("Supabase inventory query failed: %s", e)
+
+    if os.path.exists(VAULT_DB_PATH):
+        try:
+            conn = sqlite3.connect(VAULT_DB_PATH)
+            cur = conn.cursor()
+            cur.execute("SELECT topic, subject, difficulty FROM encrypted_questions")
+            for top, subj, diff in cur.fetchall():
+                label = (top or "").strip() or (subj or "").strip() or "General"
+                _bump(label, diff)
+            conn.close()
+            if inventory:
+                return inventory, "sqlite"
+        except Exception as e:
+            logger.warning("SQLite vault inventory query failed: %s", e)
+
+    return inventory, "empty"
+
+
+def aggregate_inventory_for_topics(
+    inventory: Dict[str, Dict[str, int]],
+    selected_topics: Optional[List[str]]
+) -> Dict[str, int]:
+    """Aggregates available easy/medium/hard counts across the requested topics."""
+    totals = {"easy": 0, "medium": 0, "hard": 0}
+    norm_selected = [" ".join(str(t).strip().lower().split()) for t in (selected_topics or []) if str(t).strip()]
+    match_all = (not norm_selected) or ("general" in norm_selected) or ("all" in norm_selected)
+
+    for topic_name, counts in inventory.items():
+        t_norm = " ".join(topic_name.strip().lower().split())
+        if match_all or any(s == t_norm or s in t_norm or t_norm in s for s in norm_selected):
+            for tier in DIFFICULTY_TIERS:
+                totals[tier] += counts.get(tier, 0)
+    return totals
+
+
+def validate_vault_stock_for_quota(
+    quota: Dict[str, int],
+    selected_topics: Optional[List[str]]
+) -> Dict[str, int]:
+    """
+    Verifies the vault contains at least quota[tier] questions per difficulty tier
+    for selected_topics. Raises HTTPException(400) with a tier breakdown if insufficient.
+    """
+    inventory, _ = get_vault_topic_difficulty_inventory()
+    available = aggregate_inventory_for_topics(inventory, selected_topics)
+    shortfalls = {
+        tier: quota[tier] - available[tier]
+        for tier in DIFFICULTY_TIERS
+        if quota.get(tier, 0) > available.get(tier, 0)
+    }
+    if shortfalls:
+        topic_label = ", ".join(selected_topics) if selected_topics else "All Topics"
+        parts = [
+            f"{tier}: requested {quota[tier]}, available {available[tier]} (short {shortfalls[tier]})"
+            for tier in DIFFICULTY_TIERS
+            if tier in shortfalls
+        ]
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Insufficient vault stock for [{topic_label}]: " + "; ".join(parts) +
+                f". Requested={quota}, Available={available}, Shortfall={shortfalls}"
+            )
+        )
+    return available
+
+
 class PaperFetchRequest(BaseModel):
     subject: str = "Computer Science"
     total_marks: int = 20
     difficulty: Optional[str] = None
     co: Optional[str] = None
     current_time: Optional[str] = None
+    total_questions: Optional[int] = None
+    difficulty_quota: Optional[Dict[str, int]] = None
+    easy_pct: Optional[float] = None
+    medium_pct: Optional[float] = None
+    moderate_pct: Optional[float] = None
+    hard_pct: Optional[float] = None
 
 
 class EncryptedQuestionBlock(BaseModel):
@@ -138,166 +410,279 @@ def read_root():
 def fetch_paper(request: PaperFetchRequest):
     """
     Blind Server Endpoint:
-    Queries encrypted ciphertext blocks from vault.db without possessing decryption keys.
-    Uses physical entropy to shuffle questions and selects matching total marks.
+    Queries encrypted ciphertext blocks from Supabase cloud vault or local vault.db
+    without possessing decryption keys. Supports stratified difficulty quotas.
     """
-    if not os.path.exists(VAULT_DB_PATH):
-        raise HTTPException(status_code=500, detail="Vault database not initialized.")
+    has_quota_config = any(
+        v is not None
+        for v in (request.difficulty_quota, request.easy_pct, request.medium_pct, request.moderate_pct, request.hard_pct)
+    )
 
-    conn = sqlite3.connect(VAULT_DB_PATH)
-    cursor = conn.cursor()
+    def _sb_rows_to_tuples(subject_filter: str, diff_filter: Optional[str] = None, strict_subject: bool = False) -> List[Tuple]:
+        sb = _create_supabase_client()
+        if sb is None:
+            return []
+        try:
+            sb_rows = _fetch_all_supabase_questions(sb, "qid, topic, difficulty, kem_ct, aes_ct, created_at")
+        except Exception as e:
+            logger.warning("Supabase fetch-paper query failed: %s", e)
+            return []
 
-    # Dynamic fallback: find matching subject in vault (case-insensitive)
-    cursor.execute("SELECT DISTINCT subject FROM encrypted_questions")
-    avail = [r[0] for r in cursor.fetchall()]
+        subj_norm = subject_filter.strip().lower()
+        match_all = subj_norm in ("general", "all", "")
+        diff_norm = normalize_difficulty_tier(diff_filter) if (diff_filter and diff_filter.lower() not in ["all", "any", ""]) else None
+
+        tuples = []
+        for r in sb_rows:
+            r_topic = str(r.get("topic") or "General").strip() or "General"
+            r_topic_norm = r_topic.lower()
+            if not match_all:
+                if not (r_topic_norm == subj_norm or subj_norm in r_topic_norm or r_topic_norm in subj_norm):
+                    continue
+            r_diff = normalize_difficulty_tier(r.get("difficulty"))
+            if diff_norm and r_diff != diff_norm:
+                continue
+            qid = r.get("qid")
+            created_at = r.get("created_at") or "2026-10-07T16:12:53Z"
+            co_tag = f"CO{((int(qid or 1)) % 4) + 1}"
+            tuples.append((
+                f"Q-SB-{qid}",
+                5,
+                created_at,
+                "2030-01-01T00:00:00Z",
+                _decode_b64_safe(r.get("kem_ct")),
+                _decode_b64_safe(r.get("aes_ct")),
+                r_diff,
+                "L2-Understand",
+                co_tag,
+                r_topic,
+            ))
+        if not tuples and not strict_subject and sb_rows:
+            # Fallback to all Supabase rows only in non-quota legacy mode
+            return _sb_rows_to_tuples("General", diff_filter=None, strict_subject=True)
+        return tuples
+
     active_subject = request.subject
-    matched = None
-    for s in avail:
-        if s.strip().lower() == request.subject.strip().lower():
-            matched = s
-            break
-    if matched:
-        active_subject = matched
-    elif avail:
-        active_subject = avail[0]
-
-    # Query matching encrypted blocks for the subject and optional difficulty & CO filter
     active_diff = request.difficulty or "All"
     active_co = request.co or "All"
-    query = """
-        SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob,
-               COALESCE(difficulty, 'Medium'), COALESCE(bloom_level, 'L2-Understand'),
-               COALESCE(co_mapping, 'CO1'), COALESCE(topic, 'General')
-        FROM encrypted_questions
-        WHERE LOWER(subject) = LOWER(?)
-    """
-    params = [active_subject]
 
-    if request.difficulty and request.difficulty.lower() not in ["all", "any", ""]:
-        query += " AND LOWER(difficulty) = ?"
-        params.append(request.difficulty.lower())
+    if has_quota_config:
+        try:
+            inferred_total = request.total_questions
+            if inferred_total is None and request.difficulty_quota is None:
+                inferred_total = max(1, round(request.total_marks / 5))
+            eff_mod_pct = request.medium_pct if request.medium_pct is not None else request.moderate_pct
+            quota, _ = resolve_difficulty_quota(
+                total_questions=inferred_total,
+                difficulty_quota=request.difficulty_quota,
+                easy_pct=request.easy_pct,
+                moderate_pct=eff_mod_pct,
+                hard_pct=request.hard_pct
+            )
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
 
-    if request.co and request.co.upper() not in ["ALL", "ANY", ""]:
-        query += " AND UPPER(co_mapping) = ?"
-        params.append(request.co.upper())
+        # Prefer Supabase when configured & populated; otherwise query local vault.db
+        quota_rows = _sb_rows_to_tuples(request.subject, strict_subject=True)
+        if not quota_rows and os.path.exists(VAULT_DB_PATH):
+            conn = sqlite3.connect(VAULT_DB_PATH)
+            cursor = conn.cursor()
+            subj_norm = request.subject.strip().lower()
+            q_sql = """
+                SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob,
+                       COALESCE(difficulty, 'Medium'), COALESCE(bloom_level, 'L2-Understand'),
+                       COALESCE(co_mapping, 'CO1'), COALESCE(topic, 'General')
+                FROM encrypted_questions
+                WHERE 1=1
+            """
+            q_params: List[Any] = []
+            if subj_norm not in ("general", "all", ""):
+                q_sql += " AND (LOWER(subject) = LOWER(?) OR LOWER(topic) = LOWER(?))"
+                q_params.extend([request.subject, request.subject])
+            if request.co and request.co.upper() not in ["ALL", "ANY", ""]:
+                q_sql += " AND UPPER(co_mapping) = ?"
+                q_params.append(request.co.upper())
+            cursor.execute(q_sql, tuple(q_params))
+            quota_rows = cursor.fetchall()
+            conn.close()
 
-    cursor.execute(query, tuple(params))
-    rows = cursor.fetchall()
-    if not rows or sum(r[1] for r in rows) < request.total_marks:
-        # Fallback to all questions for the subject if specific filter has insufficient questions/marks
-        cursor.execute("""
-            SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob,
-                   COALESCE(difficulty, 'Medium'), COALESCE(bloom_level, 'L2-Understand'),
-                   COALESCE(co_mapping, 'CO1'), COALESCE(topic, 'General')
-            FROM encrypted_questions
-            WHERE LOWER(subject) = LOWER(?)
-        """, (active_subject,))
-        rows = cursor.fetchall()
-        active_diff = "Comprehensive / Multi-Level"
-        active_co = "Comprehensive / Multi-CO"
+        pools: Dict[str, List[Any]] = {"easy": [], "medium": [], "hard": []}
+        for r in quota_rows:
+            pools[normalize_difficulty_tier(r[6])].append(r)
 
-    if not rows:
-        # Fallback to any questions in the vault if the requested subject doesn't match
-        cursor.execute("""
-            SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob,
-                   COALESCE(difficulty, 'Medium'), COALESCE(bloom_level, 'L2-Understand'),
-                   COALESCE(co_mapping, 'CO1'), COALESCE(topic, 'General'), subject
-            FROM encrypted_questions
-        """)
-        all_vault_rows = cursor.fetchall()
-        if all_vault_rows:
-            active_subject = all_vault_rows[0][10]
-            rows = [r[:10] for r in all_vault_rows]
-            active_diff = "All (Fallback)"
-            active_co = "All (Fallback)"
+        available = {tier: len(pools[tier]) for tier in DIFFICULTY_TIERS}
+        shortfalls = {tier: quota[tier] - available[tier] for tier in DIFFICULTY_TIERS if quota[tier] > available[tier]}
+        if shortfalls:
+            parts = [
+                f"{tier}: requested {quota[tier]}, available {available[tier]} (short {shortfalls[tier]})"
+                for tier in DIFFICULTY_TIERS if tier in shortfalls
+            ]
+            raise HTTPException(
+                status_code=400,
+                detail=f"Insufficient vault stock for '{request.subject}': " + "; ".join(parts) +
+                       f". Requested={quota}, Available={available}, Shortfall={shortfalls}"
+            )
 
-    conn.close()
+        sys_rng = secrets.SystemRandom()
+        chosen_rows = []
+        for tier in DIFFICULTY_TIERS:
+            if quota[tier] > 0:
+                chosen_rows.extend(sys_rng.sample(pools[tier], quota[tier]))
 
-    if not rows:
-        raise HTTPException(
-            status_code=404, 
-            detail=f"No encrypted questions found in vault.db. Run AI Ingestion or upload a paper first."
-        )
-
-    # Generate physical entropy seed
-    entropy_seed = get_physical_entropy()
-    
-    # Seed local pseudo-random generator with entropy seed for selection
-    seed_int = int(entropy_seed[:16], 16)
-    rng = random.Random(seed_int)
-    
-    shuffled_rows = list(rows)
-    rng.shuffle(shuffled_rows)
-
-    # Fast non-deterministic subset selection matching requested marks (<1ms)
-    total_avail = sum(r[1] for r in shuffled_rows)
-    if request.total_marks >= total_avail:
-        chosen_rows = shuffled_rows
-    elif request.total_marks <= 25:
-        # Autonomous / IA Format:
-        # Q.1: Prioritize picking 3 short questions (<= 2M) (ideally 2, 2, 1 marks)
-        # Q.2 to Q.5: MUST ONLY be 5-mark questions (NO 10-mark questions allowed!)
-        short_rows = [r for r in shuffled_rows if r[1] <= 2]
-        
-        # Strictly select 5-mark questions (strictly exclude 10-mark questions)
-        five_mark_rows = [r for r in shuffled_rows if r[1] == 5]
-        if not five_mark_rows:
-            five_mark_rows = [r for r in shuffled_rows if 2 < r[1] < 10]
-        
-        chosen_short = []
-        if short_rows:
-            q_2m = [r for r in short_rows if r[1] == 2]
-            q_1m = [r for r in short_rows if r[1] == 1]
-            if len(q_2m) >= 2 and len(q_1m) >= 1:
-                chosen_short = [q_2m[0], q_2m[1], q_1m[0]]
-            elif len(short_rows) >= 3:
-                chosen_short = short_rows[:3]
-            else:
-                chosen_short = list(short_rows)
-                
-        # For descriptive questions Q.2 to Q.5, pick 4 questions of STRICTLY 5 Marks each
-        chosen_long = []
-        for r in five_mark_rows[:4]:
-            r_list = list(r)
-            r_list[1] = 5  # Strictly enforce 5 marks
-            chosen_long.append(tuple(r_list))
-        
-        if chosen_short or chosen_long:
-            chosen_rows = chosen_short + chosen_long
-        else:
-            chosen_rows = shuffled_rows[:5]
+        entropy_seed = get_physical_entropy()
+        active_subject = request.subject
+        active_diff = f"Quota (E:{quota['easy']}/M:{quota['medium']}/H:{quota['hard']})"
     else:
-        best_rows = []
-        best_sum = 0
-        for _ in range(50):
-            trial = list(shuffled_rows)
-            rng.shuffle(trial)
-            curr = []
-            curr_sum = 0
-            for r in trial:
-                if curr_sum + r[1] <= request.total_marks:
-                    curr.append(r)
-                    curr_sum += r[1]
-                if curr_sum == request.total_marks:
-                    best_rows = curr
-                    best_sum = curr_sum
-                    break
-            if curr_sum > best_sum:
-                best_sum = curr_sum
-                best_rows = curr
-            if best_sum == request.total_marks:
-                break
+        rows: List[Tuple] = []
+        if os.path.exists(VAULT_DB_PATH):
+            conn = sqlite3.connect(VAULT_DB_PATH)
+            cursor = conn.cursor()
 
-        if best_rows and best_sum > 0:
-            chosen_rows = best_rows
-        else:
-            accum = 0
-            chosen_rows = []
-            for r in shuffled_rows:
-                chosen_rows.append(r)
-                accum += r[1]
-                if accum >= request.total_marks:
+            # Dynamic fallback: find matching subject in vault (case-insensitive)
+            cursor.execute("SELECT DISTINCT subject FROM encrypted_questions")
+            avail = [r[0] for r in cursor.fetchall()]
+            matched = None
+            for s in avail:
+                if s.strip().lower() == request.subject.strip().lower():
+                    matched = s
                     break
+            if matched:
+                active_subject = matched
+            elif avail:
+                active_subject = avail[0]
+
+            query = """
+                SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob,
+                       COALESCE(difficulty, 'Medium'), COALESCE(bloom_level, 'L2-Understand'),
+                       COALESCE(co_mapping, 'CO1'), COALESCE(topic, 'General')
+                FROM encrypted_questions
+                WHERE LOWER(subject) = LOWER(?)
+            """
+            params = [active_subject]
+
+            if request.difficulty and request.difficulty.lower() not in ["all", "any", ""]:
+                query += " AND LOWER(difficulty) = ?"
+                params.append(request.difficulty.lower())
+
+            if request.co and request.co.upper() not in ["ALL", "ANY", ""]:
+                query += " AND UPPER(co_mapping) = ?"
+                params.append(request.co.upper())
+
+            cursor.execute(query, tuple(params))
+            rows = cursor.fetchall()
+            if not rows or sum(r[1] for r in rows) < request.total_marks:
+                cursor.execute("""
+                    SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob,
+                           COALESCE(difficulty, 'Medium'), COALESCE(bloom_level, 'L2-Understand'),
+                           COALESCE(co_mapping, 'CO1'), COALESCE(topic, 'General')
+                    FROM encrypted_questions
+                    WHERE LOWER(subject) = LOWER(?)
+                """, (active_subject,))
+                rows = cursor.fetchall()
+                if rows:
+                    active_diff = "Comprehensive / Multi-Level"
+                    active_co = "Comprehensive / Multi-CO"
+
+            if not rows:
+                cursor.execute("""
+                    SELECT question_id, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob,
+                           COALESCE(difficulty, 'Medium'), COALESCE(bloom_level, 'L2-Understand'),
+                           COALESCE(co_mapping, 'CO1'), COALESCE(topic, 'General'), subject
+                    FROM encrypted_questions
+                """)
+                all_vault_rows = cursor.fetchall()
+                if all_vault_rows:
+                    active_subject = all_vault_rows[0][10]
+                    rows = [r[:10] for r in all_vault_rows]
+                    active_diff = "All (Fallback)"
+                    active_co = "All (Fallback)"
+
+            conn.close()
+
+        if not rows:
+            rows = _sb_rows_to_tuples(request.subject, diff_filter=request.difficulty, strict_subject=False)
+            if rows:
+                active_subject = request.subject
+
+        if not rows:
+            raise HTTPException(
+                status_code=404,
+                detail="No encrypted questions found in Supabase or vault.db. Run AI Ingestion or upload a paper first."
+            )
+
+        # Generate physical entropy seed
+        entropy_seed = get_physical_entropy()
+
+        # Seed local pseudo-random generator with entropy seed for selection
+        seed_int = int(entropy_seed[:16], 16)
+        rng = random.Random(seed_int)
+
+        shuffled_rows = list(rows)
+        rng.shuffle(shuffled_rows)
+
+        # Fast non-deterministic subset selection matching requested marks (<1ms)
+        total_avail = sum(r[1] for r in shuffled_rows)
+        if request.total_marks >= total_avail:
+            chosen_rows = shuffled_rows
+        elif request.total_marks <= 25:
+            short_rows = [r for r in shuffled_rows if r[1] <= 2]
+            five_mark_rows = [r for r in shuffled_rows if r[1] == 5]
+            if not five_mark_rows:
+                five_mark_rows = [r for r in shuffled_rows if 2 < r[1] < 10]
+
+            chosen_short = []
+            if short_rows:
+                q_2m = [r for r in short_rows if r[1] == 2]
+                q_1m = [r for r in short_rows if r[1] == 1]
+                if len(q_2m) >= 2 and len(q_1m) >= 1:
+                    chosen_short = [q_2m[0], q_2m[1], q_1m[0]]
+                elif len(short_rows) >= 3:
+                    chosen_short = short_rows[:3]
+                else:
+                    chosen_short = list(short_rows)
+
+            chosen_long = []
+            for r in five_mark_rows[:4]:
+                r_list = list(r)
+                r_list[1] = 5
+                chosen_long.append(tuple(r_list))
+
+            if chosen_short or chosen_long:
+                chosen_rows = chosen_short + chosen_long
+            else:
+                chosen_rows = shuffled_rows[:5]
+        else:
+            best_rows = []
+            best_sum = 0
+            for _ in range(50):
+                trial = list(shuffled_rows)
+                rng.shuffle(trial)
+                curr = []
+                curr_sum = 0
+                for r in trial:
+                    if curr_sum + r[1] <= request.total_marks:
+                        curr.append(r)
+                        curr_sum += r[1]
+                    if curr_sum == request.total_marks:
+                        best_rows = curr
+                        best_sum = curr_sum
+                        break
+                if curr_sum > best_sum:
+                    best_sum = curr_sum
+                    best_rows = curr
+                if best_sum == request.total_marks:
+                    break
+
+            if best_rows and best_sum > 0:
+                chosen_rows = best_rows
+            else:
+                accum = 0
+                chosen_rows = []
+                for r in shuffled_rows:
+                    chosen_rows.append(r)
+                    accum += r[1]
+                    if accum >= request.total_marks:
+                        break
 
     selected_blocks: List[EncryptedQuestionBlock] = []
     accumulated_marks = 0
@@ -367,45 +752,49 @@ def get_entropy():
 
 @app.get("/api/v1/vault-stats")
 def vault_stats():
-    """Returns blind vault statistics (no plaintext, no private keys)."""
-    if not os.path.exists(VAULT_DB_PATH):
-        return {"total": 0, "subjects": [], "records": []}
+    """Returns blind vault statistics from SQLite vault.db and Supabase 'questions' (no plaintext, no keys)."""
+    rows = []
+    total = 0
+    subjects: List[str] = []
 
-    conn = sqlite3.connect(VAULT_DB_PATH)
-    cursor = conn.cursor()
+    if os.path.exists(VAULT_DB_PATH):
+        try:
+            conn = sqlite3.connect(VAULT_DB_PATH)
+            cursor = conn.cursor()
 
-    cursor.execute("PRAGMA table_info(encrypted_questions)")
-    cols = [r[1] for r in cursor.fetchall()]
-    has_co = "co_mapping" in cols
+            cursor.execute("PRAGMA table_info(encrypted_questions)")
+            cols = [r[1] for r in cursor.fetchall()]
+            if cols:
+                has_co = "co_mapping" in cols
+                has_author = "author_name" in cols
+                has_dept = "department" in cols
+                has_year = "class_year" in cols
+                has_sem = "semester" in cols
 
-    has_author = "author_name" in cols
-    has_dept = "department" in cols
-    has_year = "class_year" in cols
-    has_sem = "semester" in cols
+                author_select = "author_id" if "author_id" in cols else "'TR-101' as author_id"
+                author_name_select = "author_name" if has_author else "'Prof. S. Patil' as author_name"
+                dept_select = "department" if has_dept else "'' as department"
+                year_select = "class_year" if has_year else "'BE' as class_year"
+                sem_select = "semester" if has_sem else "'Semester VII' as semester"
+                co_select = "co_mapping" if has_co else "'CO1' as co_mapping"
 
-    author_select = "author_id" if "author_id" in cols else "'TR-101' as author_id"
-    author_name_select = "author_name" if has_author else "'Prof. S. Patil' as author_name"
-    dept_select = "department" if has_dept else "'' as department"
-    year_select = "class_year" if has_year else "'BE' as class_year"
-    sem_select = "semester" if has_sem else "'Semester VII' as semester"
-    co_select = "co_mapping" if has_co else "'CO1' as co_mapping"
+                cursor.execute(f"""
+                    SELECT question_id, subject, topic, difficulty, bloom_level, {co_select}, source_lang, marks, valid_from, valid_until,
+                           length(enc_key_blob) as key_size, length(ciphertext_blob) as cipher_size, created_at,
+                           {author_select}, {author_name_select}, {dept_select}, {year_select}, {sem_select}
+                    FROM encrypted_questions
+                    ORDER BY created_at DESC
+                """)
+                rows = cursor.fetchall()
 
-    cursor.execute(f"""
-        SELECT question_id, subject, topic, difficulty, bloom_level, {co_select}, source_lang, marks, valid_from, valid_until,
-               length(enc_key_blob) as key_size, length(ciphertext_blob) as cipher_size, created_at,
-               {author_select}, {author_name_select}, {dept_select}, {year_select}, {sem_select}
-        FROM encrypted_questions
-        ORDER BY created_at DESC
-    """)
-    rows = cursor.fetchall()
+                cursor.execute("SELECT COUNT(*) FROM encrypted_questions")
+                total = cursor.fetchone()[0]
 
-    cursor.execute("SELECT COUNT(*) FROM encrypted_questions")
-    total = cursor.fetchone()[0]
-
-    cursor.execute("SELECT DISTINCT subject FROM encrypted_questions")
-    subjects = [r[0] for r in cursor.fetchall()]
-
-    conn.close()
+                cursor.execute("SELECT DISTINCT subject FROM encrypted_questions")
+                subjects = [r[0] for r in cursor.fetchall()]
+            conn.close()
+        except Exception as db_e:
+            logger.warning("SQLite vault-stats query note: %s", db_e)
 
     by_level = {"Easy": {"count": 0, "marks": 0}, "Medium": {"count": 0, "marks": 0}, "Hard": {"count": 0, "marks": 0}}
     by_co = {}
@@ -416,11 +805,12 @@ def vault_stats():
     records = []
     for row in rows:
         q_id, subj, topic, diff, b_lvl, co, lang, marks, v_from, v_until, key_sz, ciph_sz, created, a_id, a_name, dept, yr, sem = row
-        diff = diff or "Medium"
+        norm_tier = normalize_difficulty_tier(diff)
+        diff = norm_tier.capitalize()
         b_lvl = b_lvl or "L2-Understand"
         co = co or "CO1"
         lang = lang or "English"
-        
+
         if diff in by_level:
             by_level[diff]["count"] += 1
             by_level[diff]["marks"] += marks
@@ -463,25 +853,23 @@ def vault_stats():
             "semester": sem or "Semester VII"
         })
 
-    # 2. Query Supabase Cloud Vault table 'questions'
+    # 2. Query Supabase Cloud Vault table 'questions' (paginated, prefers SUPABASE_SERVICE_KEY)
     supabase_total = 0
+    supabase_connected = False
     supabase_subjects = set()
     supabase_records = []
-    supabase_url = os.environ.get("SUPABASE_URL")
-    supabase_key = os.environ.get("SUPABASE_SERVICE_KEY") or os.environ.get("SUPABASE_KEY") or os.environ.get("SUPABASE_ANON_KEY")
+    sb = _create_supabase_client()
 
-    if supabase_url and supabase_key:
+    if sb is not None:
         try:
-            from supabase import create_client
-            sb = create_client(supabase_url, supabase_key)
-            sb_res = sb.table("questions").select("qid, topic, difficulty, created_at, kem_ct, aes_ct").execute()
-            if sb_res.data:
-                supabase_total = len(sb_res.data)
-                for r in sb_res.data:
-                    top = r.get("topic") or "General"
-                    diff = (r.get("difficulty") or "Medium").capitalize()
-                    if diff not in ["Easy", "Medium", "Hard"]:
-                        diff = "Medium"
+            sb_rows = _fetch_all_supabase_questions(sb, "qid, topic, difficulty, created_at, kem_ct, aes_ct")
+            supabase_connected = True
+            if sb_rows:
+                supabase_total = len(sb_rows)
+                for r in sb_rows:
+                    top = str(r.get("topic") or "General").strip() or "General"
+                    norm_tier = normalize_difficulty_tier(r.get("difficulty"))
+                    diff = norm_tier.capitalize()
                     qid = r.get("qid")
                     created_at = r.get("created_at") or "2026-10-07T16:12:53Z"
                     supabase_subjects.add(top)
@@ -531,17 +919,32 @@ def vault_stats():
     combined_records = records + supabase_records
     combined_total = len(combined_records)
 
+    by_topic: Dict[str, Dict[str, int]] = {}
+    difficulty_inventory: Dict[str, int] = {"easy": 0, "medium": 0, "hard": 0}
+    for rec in combined_records:
+        rec_topic = str(rec.get("topic") or rec.get("subject") or "General").strip() or "General"
+        rec_tier = normalize_difficulty_tier(rec.get("difficulty"))
+        if rec_topic not in by_topic:
+            by_topic[rec_topic] = {"easy": 0, "medium": 0, "hard": 0, "total": 0}
+        by_topic[rec_topic][rec_tier] += 1
+        by_topic[rec_topic]["total"] += 1
+        difficulty_inventory[rec_tier] += 1
+
     return {
         "total": combined_total,
         "local_total": total,
         "supabase_total": supabase_total,
-        "supabase_connected": supabase_total > 0,
+        "supabase_connected": supabase_connected,
         "subjects": all_subjects,
         "by_level": by_level,
         "by_co": by_co,
         "by_bloom": by_bloom,
         "by_subject": by_subject,
         "by_language": by_language,
+        "by_topic": by_topic,
+        "by_topic_difficulty": by_topic,
+        "difficulty_inventory": difficulty_inventory,
+        "inventory_source": "supabase" if supabase_total > 0 else ("sqlite" if total > 0 else "empty"),
         "records": combined_records
     }
 
@@ -1196,6 +1599,13 @@ class ProvisionRequest(BaseModel):
     drive_path: str
     user_id: Optional[str] = "COE-CHIEF"
     print_job: Optional[Dict[str, Any]] = None
+    difficulty_quota: Optional[Dict[str, int]] = None
+    easy_pct: Optional[float] = None
+    medium_pct: Optional[float] = None
+    moderate_pct: Optional[float] = None
+    hard_pct: Optional[float] = None
+    total_questions: Optional[int] = None
+    topics: Optional[List[str]] = None
 
 
 @app.get("/api/v1/supabase-vault/questions")
@@ -1209,19 +1619,17 @@ def get_supabase_vault_questions(
     Returns ciphertext question records from Supabase table 'questions'.
     Enables live cloud vault browsing and verification in the UI.
     """
-    supabase_url = os.environ.get("SUPABASE_URL")
-    supabase_key = os.environ.get("SUPABASE_SERVICE_KEY") or os.environ.get("SUPABASE_KEY") or os.environ.get("SUPABASE_ANON_KEY")
-    if not supabase_url or not supabase_key:
+    sb = _create_supabase_client()
+    if sb is None:
         return {"status": "ERROR", "detail": "Supabase credentials not configured", "questions": [], "total": 0}
 
     try:
-        from supabase import create_client
-        sb = create_client(supabase_url, supabase_key)
         q = sb.table("questions").select("qid, topic, difficulty, created_at, kem_ct, nonce, aes_ct")
         if topic and topic.lower() not in ["all", "any", ""]:
             q = q.ilike("topic", f"%{topic.strip()}%")
         if difficulty and difficulty.lower() not in ["all", "any", ""]:
-            q = q.ilike("difficulty", f"%{difficulty.strip()}%")
+            norm_diff = normalize_difficulty_tier(difficulty)
+            q = q.ilike("difficulty", f"%{norm_diff}%")
 
         res = q.order("qid").range(offset, offset + limit - 1).execute()
         return {
@@ -1249,12 +1657,9 @@ def get_provision_topics(
     topics_set = set()
     
     # 1. Try Supabase cloud vault
-    supabase_url = os.environ.get("SUPABASE_URL")
-    supabase_key = os.environ.get("SUPABASE_SERVICE_KEY") or os.environ.get("SUPABASE_KEY") or os.environ.get("SUPABASE_ANON_KEY")
-    if supabase_url and supabase_key:
+    sb = _create_supabase_client()
+    if sb is not None:
         try:
-            from supabase import create_client
-            sb = create_client(supabase_url, supabase_key)
             res = sb.table("questions").select("topic").execute()
             if res.data:
                 for r in res.data:
@@ -1289,9 +1694,30 @@ def get_provision_topics(
     for df in default_fallbacks:
         topics_set.add(df)
 
+    inventory, inv_source = get_vault_topic_difficulty_inventory()
+    for t in inventory.keys():
+        topics_set.add(t)
+
+    sorted_topics = sorted(list(topics_set))
+    topic_inventory: Dict[str, Dict[str, int]] = {}
+    for t in sorted_topics:
+        counts = inventory.get(t, {"easy": 0, "medium": 0, "hard": 0, "total": 0})
+        topic_inventory[t] = dict(counts)
+
+    difficulty_totals = {
+        tier: sum(counts.get(tier, 0) for counts in inventory.values())
+        for tier in DIFFICULTY_TIERS
+    }
+
     return {
         "status": "SUCCESS",
-        "topics": sorted(list(topics_set))
+        "total": sum(difficulty_totals.values()),
+        "topics": sorted_topics,
+        "by_topic": topic_inventory,
+        "topic_inventory": topic_inventory,
+        "difficulty_inventory": difficulty_totals,
+        "difficulty_totals": difficulty_totals,
+        "inventory_source": inv_source,
     }
 
 
@@ -1303,16 +1729,116 @@ def provision_physical_drive(
 ):
     """
     Provisions canonical ML-KEM-768 secret key and signed print_job.json onto an inserted USB pendrive.
-    Performs read-back SHA-256 and HMAC verification and logs to tamper-evident audit log.
+    Validates difficulty percentages/quotas against vault stock, signs difficulty_quota inside HMAC,
+    performs read-back SHA-256 and HMAC verification, and logs to tamper-evident audit log.
     Restricted to localhost (127.0.0.1) and authorized COE Admin.
     """
     verify_admin_localhost(request, x_admin_password)
     import provision_key
+
+    print_job_payload: Optional[Dict[str, Any]] = None
+    has_top_level_quota = any(
+        v is not None
+        for v in (req.difficulty_quota, req.easy_pct, req.medium_pct, req.moderate_pct, req.hard_pct, req.total_questions)
+    )
+    if req.print_job is not None or has_top_level_quota:
+        print_job_payload = dict(req.print_job) if req.print_job is not None else {}
+        eff_total = req.total_questions if req.total_questions is not None else print_job_payload.get("total_questions")
+        eff_quota = req.difficulty_quota if req.difficulty_quota is not None else print_job_payload.get("difficulty_quota")
+        eff_easy_pct = req.easy_pct if req.easy_pct is not None else print_job_payload.get("easy_pct")
+        eff_mod_pct = (
+            req.medium_pct if req.medium_pct is not None
+            else (req.moderate_pct if req.moderate_pct is not None
+                  else print_job_payload.get("medium_pct", print_job_payload.get("moderate_pct")))
+        )
+        eff_hard_pct = req.hard_pct if req.hard_pct is not None else print_job_payload.get("hard_pct")
+        sections = print_job_payload.get("sections") or []
+
+        try:
+            quota, resolved_total = resolve_difficulty_quota(
+                total_questions=eff_total,
+                difficulty_quota=eff_quota,
+                easy_pct=eff_easy_pct,
+                moderate_pct=eff_mod_pct,
+                hard_pct=eff_hard_pct,
+                sections=sections
+            )
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
+        # Determine selected topics for stock check
+        selected_topics: List[str] = []
+        if req.topics:
+            selected_topics = [str(t).strip() for t in req.topics if str(t).strip()]
+        elif print_job_payload.get("topics"):
+            selected_topics = [str(t).strip() for t in print_job_payload["topics"] if str(t).strip()]
+        elif sections:
+            seen_t = set()
+            for s in sections:
+                t = str(s.get("topic") or "").strip()
+                if t and t not in seen_t:
+                    seen_t.add(t)
+                    selected_topics.append(t)
+        elif print_job_payload.get("subject"):
+            selected_topics = [str(print_job_payload["subject"]).strip()]
+
+        # Validate vault stock before burning USB
+        if resolved_total > 0:
+            validate_vault_stock_for_quota(quota, selected_topics)
+
+        # Build default sections matching quota if caller omitted sections
+        if not sections and resolved_total > 0:
+            base_topic = selected_topics[0] if selected_topics else str(print_job_payload.get("subject") or "General")
+            auto_sections = []
+            if quota["easy"] > 0:
+                auto_sections.append({
+                    "name": "Section A: Foundation",
+                    "instructions": "Answer all questions",
+                    "topic": base_topic,
+                    "difficulty": "easy",
+                    "count": quota["easy"],
+                    "easy": quota["easy"],
+                    "medium": 0,
+                    "hard": 0,
+                    "marks_per_question": 2,
+                })
+            if quota["medium"] > 0:
+                auto_sections.append({
+                    "name": "Section B: Core Analytical",
+                    "instructions": "Answer all questions",
+                    "topic": base_topic,
+                    "difficulty": "medium",
+                    "count": quota["medium"],
+                    "easy": 0,
+                    "medium": quota["medium"],
+                    "hard": 0,
+                    "marks_per_question": 5,
+                })
+            if quota["hard"] > 0:
+                auto_sections.append({
+                    "name": "Section C: Rigorous & Design",
+                    "instructions": "Answer all questions",
+                    "topic": base_topic,
+                    "difficulty": "hard",
+                    "count": quota["hard"],
+                    "easy": 0,
+                    "medium": 0,
+                    "hard": quota["hard"],
+                    "marks_per_question": 10,
+                })
+            print_job_payload["sections"] = auto_sections
+
+        print_job_payload["difficulty_quota"] = quota
+        print_job_payload["total_questions"] = resolved_total
+        # Strip transient pct fields so canonical print_job stays clean
+        for pct_k in ("easy_pct", "medium_pct", "moderate_pct", "hard_pct", "topics"):
+            print_job_payload.pop(pct_k, None)
+
     try:
         res = provision_key.provision_drive(
             req.drive_path,
             user_id=req.user_id or "COE-CHIEF",
-            print_job=req.print_job
+            print_job=print_job_payload
         )
         return res
     except PermissionError as pe:

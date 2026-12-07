@@ -64,38 +64,28 @@ def _get_drive_serial_best_effort(drive_mount: str) -> str:
     Never raises an exception; returns 'serial_unavailable' if not queryable.
     """
     try:
-        if sys.platform.startswith("win"):
-            # Normalize drive root e.g. 'E:' -> 'E:\\'
-            drive_clean = drive_mount.rstrip("\\/ ") + "\\"
-            import ctypes
-            kernel32 = ctypes.windll.kernel32
-            vol_serial = ctypes.c_ulong()
-            res = kernel32.GetVolumeInformationW(
-                drive_clean,
-                None, 0,
-                ctypes.byref(vol_serial),
-                None, None,
-                None, 0
-            )
-            if res and vol_serial.value:
-                return f"{vol_serial.value:08X}"
+        # Normalize drive root e.g. 'E:' -> 'E:\\'
+        drive_clean = drive_mount.rstrip("\\/ ") + "\\"
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        vol_serial = ctypes.c_ulong()
+        res = kernel32.GetVolumeInformationW(
+            drive_clean,
+            None, 0,
+            ctypes.byref(vol_serial),
+            None, None,
+            None, 0
+        )
+        if res and vol_serial.value:
+            return f"{vol_serial.value:08X}"
 
-            # Subprocess fallback: vol X:
-            drive_letter = drive_mount[0].upper()
-            cmd = ["cmd", "/c", f"vol {drive_letter}:"]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=2)
-            for line in proc.stdout.splitlines():
-                if "Serial Number is" in line:
-                    return line.split("Serial Number is")[-1].strip().replace("-", "")
-
-        elif sys.platform.startswith("linux"):
-            # lsblk -o NAME,SERIAL
-            proc = subprocess.run(
-                ["lsblk", "-no", "SERIAL", drive_mount],
-                capture_output=True, text=True, timeout=2
-            )
-            if proc.returncode == 0 and proc.stdout.strip():
-                return proc.stdout.strip().splitlines()[0]
+        # Subprocess fallback: vol X:
+        drive_letter = drive_mount[0].upper()
+        cmd = ["cmd", "/c", f"vol {drive_letter}:"]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=2)
+        for line in proc.stdout.splitlines():
+            if "Serial Number is" in line:
+                return line.split("Serial Number is")[-1].strip().replace("-", "")
 
     except Exception as e:
         logger.debug("Drive serial query note: %s", e)
@@ -127,35 +117,29 @@ def list_removable_drives() -> List[Dict[str, Any]]:
 
         # Skip system or project drive on Windows
         drive_letter = os.path.splitdrive(mount)[0].upper()
-        if sys.platform.startswith("win"):
-            if drive_letter in [system_drive, project_drive]:
-                continue
+        if drive_letter in [system_drive, project_drive]:
+            continue
 
-            # Check removable flag via opts, GetDriveTypeW, or external drive letter
-            is_removable = "removable" in opts
-            if not is_removable:
-                try:
-                    import ctypes
-                    drive_root = mount.rstrip("\\/ ") + "\\"
-                    # DRIVE_REMOVABLE = 2
-                    is_removable = (ctypes.windll.kernel32.GetDriveTypeW(drive_root) == 2)
-                except Exception:
-                    pass
+        # Check removable flag via opts, GetDriveTypeW, or external drive letter
+        is_removable = "removable" in opts
+        if not is_removable:
+            try:
+                import ctypes
+                drive_root = mount.rstrip("\\/ ") + "\\"
+                # DRIVE_REMOVABLE = 2
+                is_removable = (ctypes.windll.kernel32.GetDriveTypeW(drive_root) == 2)
+            except Exception:
+                pass
 
-            # If not internal system/project drive and not fixed D:, consider candidate external drive
-            if not is_removable and drive_letter not in ["C:", "D:"]:
-                is_removable = True
+        # If not internal system/project drive and not fixed D:, consider candidate external drive
+        if not is_removable and drive_letter not in ["C:", "D:"]:
+            is_removable = True
 
-            if not is_removable:
-                continue
-
-        elif sys.platform.startswith("linux"):
-            # Removable mounts typically live under /media or /run/media
-            if not any(mount.startswith(m) for m in ["/media", "/run/media", "/mnt"]):
-                continue
+        if not is_removable:
+            continue
 
         # Normalize mount root
-        if sys.platform.startswith("win") and len(mount) == 2 and mount[1] == ":":
+        if len(mount) == 2 and mount[1] == ":":
             mount = mount + "\\"
 
         # Get size
@@ -495,8 +479,8 @@ def provision_drive(
         "local_audit_hash": audit_entry["entry_hash"],
         "supabase_logged": supabase_logged,
         "is_test_mode": is_test_mode(),
-        "instruction": "Remove pendrive and store physically in high-security examination lockbox. Next step: insert this pendrive into the print node once and register its hardware serial (lsblk -o NAME,SERIAL).",
-        "serial_note": "Desktop volume serial recorded above is AUDIT METADATA ONLY. Print node enforces physical hardware serial registered on the Pi."
+        "instruction": "Remove pendrive and store physically in high-security examination lockbox. Next step: insert this pendrive into the print node once and register its Windows volume serial in ALLOWED_SERIALS.",
+        "serial_note": "Volume serial recorded above is audited and matched against ALLOWED_SERIALS on the Windows/PC Edge Print Station."
     }
 
 

@@ -64,7 +64,7 @@ def emit_event(
         "event": event_type,
         "key_serial": key_serial,
         "qids": json.dumps(qids or []),
-        "location": f"EDGE-NODE ({os.environ.get('EDGE_PLATFORM', 'PC')})",
+        "location": "EDGE-NODE (PC)",
         "paper_hash": paper_sha256 or job_id or "N/A"
     }
 

@@ -8240,6 +8240,7 @@ function PhysicalKeyProvisioningCard({
   addLog,
   serverOnline,
   currentUser,
+  vaultStats = null,
   defaultInstitute = "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts",
   defaultDepartment = "Department of Information Technology",
   defaultExamTitle = "INTERNAL ASSESSMENT - I (IA-I) EXAMINATION SH-2026",
@@ -8281,6 +8282,69 @@ function PhysicalKeyProvisioningCard({
     'Operating Systems',
     'Network Security'
   ]);
+  const [topicInventory, setTopicInventory] = useState({});
+  const [overallVaultStock, setOverallVaultStock] = useState({ easy: 0, medium: 0, hard: 0 });
+  const [inventoryLoaded, setInventoryLoaded] = useState(false);
+  const hasUserSelectedTopic = useRef(false);
+
+  const normalizeTopicInventory = (rawMap) => {
+    const out = {};
+    if (!rawMap || typeof rawMap !== 'object') return out;
+    Object.entries(rawMap).forEach(([topic, counts]) => {
+      const easy = Number(counts?.easy ?? counts?.Easy ?? 0);
+      const medium = Number(counts?.medium ?? counts?.moderate ?? counts?.Medium ?? counts?.Moderate ?? 0);
+      const hard = Number(counts?.hard ?? counts?.Hard ?? 0);
+      const total = Number(counts?.total ?? (easy + medium + hard));
+      out[topic] = { easy, medium, hard, total };
+    });
+    return out;
+  };
+
+  const sumOverallFromInventory = (inv) => {
+    return Object.values(inv || {}).reduce(
+      (acc, c) => ({
+        easy: acc.easy + Number(c?.easy || 0),
+        medium: acc.medium + Number(c?.medium || 0),
+        hard: acc.hard + Number(c?.hard || 0),
+      }),
+      { easy: 0, medium: 0, hard: 0 }
+    );
+  };
+
+  // ── DIFFICULTY DISTRIBUTION STATE ──
+  const DIFFICULTY_PRESETS = [
+    { id: 'foundation', label: 'Foundation', easy: 60, medium: 30, hard: 10 },
+    { id: 'balanced', label: 'Balanced', easy: 30, medium: 50, hard: 20 },
+    { id: 'rigorous', label: 'Rigorous', easy: 15, medium: 45, hard: 40 },
+  ];
+  const [targetTotalQuestions, setTargetTotalQuestions] = useState(6);
+  const [diffPcts, setDiffPcts] = useState({ easy: 30, medium: 50, hard: 20 });
+
+  const computeDifficultyQuota = (totalQ, easyPct, medPct, hardPct) => {
+    const total = Math.max(0, Math.floor(Number(totalQ) || 0));
+    const pcts = { easy: Number(easyPct) || 0, medium: Number(medPct) || 0, hard: Number(hardPct) || 0 };
+    const exact = {
+      easy: (total * pcts.easy) / 100,
+      medium: (total * pcts.medium) / 100,
+      hard: (total * pcts.hard) / 100,
+    };
+    const quota = {
+      easy: Math.floor(exact.easy),
+      medium: Math.floor(exact.medium),
+      hard: Math.floor(exact.hard),
+    };
+    const rem = total - (quota.easy + quota.medium + quota.hard);
+    const priority = { medium: 0, easy: 1, hard: 2 };
+    const ranked = ['easy', 'medium', 'hard'].sort((a, b) => {
+      const diff = (exact[b] - quota[b]) - (exact[a] - quota[a]);
+      return Math.abs(diff) > 1e-9 ? diff : priority[a] - priority[b];
+    });
+    for (let i = 0; i < rem; i++) {
+      quota[ranked[i]] += 1;
+    }
+    return quota;
+  };
+
   const [jobSections, setJobSections] = useState([
     {
       name: "Section A: Conceptual & Objective",
@@ -8328,6 +8392,24 @@ function PhysicalKeyProvisioningCard({
     }
   }, [defaultSubject]);
 
+  // Sync fallback inventory from parent vaultStats prop if available
+  useEffect(() => {
+    const rawByTopic = vaultStats?.by_topic || vaultStats?.by_topic_difficulty;
+    if (rawByTopic && Object.keys(rawByTopic).length > 0) {
+      const norm = normalizeTopicInventory(rawByTopic);
+      setTopicInventory(prev => (Object.keys(prev).length === 0 ? norm : prev));
+      const invTotals = vaultStats?.difficulty_inventory
+        ? {
+            easy: Number(vaultStats.difficulty_inventory.easy ?? 0),
+            medium: Number(vaultStats.difficulty_inventory.medium ?? vaultStats.difficulty_inventory.moderate ?? 0),
+            hard: Number(vaultStats.difficulty_inventory.hard ?? 0),
+          }
+        : sumOverallFromInventory(norm);
+      setOverallVaultStock(prev => (prev.easy + prev.medium + prev.hard === 0 ? invTotals : prev));
+      setInventoryLoaded(true);
+    }
+  }, [vaultStats]);
+
   useEffect(() => {
     if (defaultBranch) setJobBranch(defaultBranch);
     if (defaultSemester) setJobSemester(defaultSemester);
@@ -8335,35 +8417,168 @@ function PhysicalKeyProvisioningCard({
     if (defaultInstitute) setJobInstitute(defaultInstitute);
   }, [defaultBranch, defaultSemester, defaultExamTitle, defaultInstitute]);
 
-  // Fetch distinct topics from vault on load / password change
+  // Fetch distinct topics & live inventory from vault on load / password change
   useEffect(() => {
     let mounted = true;
+    const applyInventoryAndAutoTopic = (rawInv, rawTotals) => {
+      const norm = normalizeTopicInventory(rawInv);
+      setTopicInventory(norm);
+      const totals = rawTotals
+        ? {
+            easy: Number(rawTotals.easy ?? rawTotals.Easy ?? 0),
+            medium: Number(rawTotals.medium ?? rawTotals.moderate ?? rawTotals.Medium ?? rawTotals.Moderate ?? 0),
+            hard: Number(rawTotals.hard ?? rawTotals.Hard ?? 0),
+          }
+        : sumOverallFromInventory(norm);
+      setOverallVaultStock(totals);
+      setInventoryLoaded(true);
+
+      if (!hasUserSelectedTopic.current) {
+        const curCount = Number(norm[jobSubject]?.total || 0);
+        if (curCount === 0) {
+          const genCount = Number(norm['General']?.total || 0);
+          const firstPopulated = Object.keys(norm).find(t => Number(norm[t]?.total || 0) > 0);
+          const targetTopic = genCount > 0 ? 'General' : firstPopulated;
+          if (targetTopic && targetTopic !== jobSubject) {
+            setJobSubject(targetTopic);
+            setJobSections(prev => prev.map(s => ({ ...s, topic: targetTopic })));
+          }
+        }
+      }
+    };
+
     const loadTopics = async () => {
       try {
         const res = await api.getProvisionTopics(adminPassword);
-        if (mounted && res && res.topics && res.topics.length > 0) {
-          const list = [...res.topics];
-          if (defaultSubject && !list.includes(defaultSubject)) list.unshift(defaultSubject);
-          if (jobSubject && !list.includes(jobSubject)) list.unshift(jobSubject);
-          setVaultTopics(list);
+        if (mounted && res) {
+          if (res.topics && res.topics.length > 0) {
+            const list = [...res.topics];
+            if (defaultSubject && !list.includes(defaultSubject)) list.unshift(defaultSubject);
+            if (jobSubject && !list.includes(jobSubject)) list.unshift(jobSubject);
+            setVaultTopics(list);
+          }
+          const rawInv = res.by_topic || res.topic_inventory;
+          const rawTotals = res.difficulty_inventory || res.difficulty_totals;
+          if (rawInv && Object.keys(rawInv).length > 0) {
+            applyInventoryAndAutoTopic(rawInv, rawTotals);
+            return;
+          }
         }
       } catch (e) {
-        // keep fallback topics
+        // Fallback to /api/v1/vault-stats if admin topics endpoint failed (e.g., auth mismatch)
       }
+
+      try {
+        const statsRes = await api.getVaultStats();
+        if (mounted && statsRes) {
+          const rawInv = statsRes.by_topic || statsRes.by_topic_difficulty;
+          if (rawInv) {
+            if (statsRes.subjects && statsRes.subjects.length > 0) {
+              setVaultTopics(prev => Array.from(new Set([...statsRes.subjects, ...prev])));
+            }
+            applyInventoryAndAutoTopic(rawInv, statsRes.difficulty_inventory);
+          }
+        }
+      } catch (_) {}
     };
     if (serverOnline) {
       loadTopics();
     }
     return () => { mounted = false; };
-  }, [serverOnline, adminPassword, defaultSubject, jobSubject]);
+  }, [serverOnline, adminPassword, defaultSubject]);
+
+  const syncSectionsToQuota = (totalQ, pcts, topicOverride = null) => {
+    const quota = computeDifficultyQuota(totalQ, pcts.easy, pcts.medium, pcts.hard);
+    const activeTopic = topicOverride || jobSubject || jobSections[0]?.topic || 'Data Mining & Analytics';
+    const nextSections = [];
+    if (quota.easy > 0) {
+      nextSections.push({
+        name: "Section A: Conceptual & Objective (Easy)",
+        instructions: "Answer all questions",
+        topic: activeTopic,
+        difficulty: "easy",
+        count: quota.easy,
+        marks_per_question: 2
+      });
+    }
+    if (quota.medium > 0) {
+      nextSections.push({
+        name: `Section ${nextSections.length === 0 ? 'A' : 'B'}: Core Analytical (Medium)`,
+        instructions: "Answer all questions",
+        topic: activeTopic,
+        difficulty: "medium",
+        count: quota.medium,
+        marks_per_question: 5
+      });
+    }
+    if (quota.hard > 0) {
+      const letter = ['A', 'B', 'C'][nextSections.length] || 'C';
+      nextSections.push({
+        name: `Section ${letter}: Advanced Design & Case Study (Hard)`,
+        instructions: "Answer the compulsory design problem",
+        topic: activeTopic,
+        difficulty: "hard",
+        count: quota.hard,
+        marks_per_question: 10
+      });
+    }
+    if (nextSections.length > 0) {
+      setJobSections(nextSections);
+    }
+  };
+
+  const applyDifficultyPreset = (preset) => {
+    const nextPcts = { easy: preset.easy, medium: preset.medium, hard: preset.hard };
+    setDiffPcts(nextPcts);
+    syncSectionsToQuota(targetTotalQuestions, nextPcts);
+  };
+
+  const handleDifficultyPctChange = (tier, rawVal) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(Number(rawVal) || 0)));
+    const others = ['easy', 'medium', 'hard'].filter(t => t !== tier);
+    const remaining = 100 - clamped;
+    const prevOtherSum = diffPcts[others[0]] + diffPcts[others[1]];
+    let val0, val1;
+    if (prevOtherSum === 0) {
+      val0 = Math.floor(remaining / 2);
+      val1 = remaining - val0;
+    } else {
+      val0 = Math.round((diffPcts[others[0]] / prevOtherSum) * remaining);
+      val0 = Math.max(0, Math.min(remaining, val0));
+      val1 = remaining - val0;
+    }
+    const nextPcts = { ...diffPcts, [tier]: clamped, [others[0]]: val0, [others[1]]: val1 };
+    setDiffPcts(nextPcts);
+    syncSectionsToQuota(targetTotalQuestions, nextPcts);
+  };
+
+  const handleTotalQuestionsChange = (rawVal) => {
+    const nextTotal = Math.max(1, Math.min(200, parseInt(rawVal, 10) || 1));
+    setTargetTotalQuestions(nextTotal);
+    syncSectionsToQuota(nextTotal, diffPcts);
+  };
+
+  const syncPctsFromSections = (sections) => {
+    const e = sections.reduce((acc, s) => acc + (s.difficulty === 'easy' ? (Number(s.count) || 0) : (Number(s.easy) || 0)), 0);
+    const m = sections.reduce((acc, s) => acc + ((s.difficulty === 'medium' || s.difficulty === 'moderate') ? (Number(s.count) || 0) : (Number(s.medium) || 0)), 0);
+    const h = sections.reduce((acc, s) => acc + (s.difficulty === 'hard' ? (Number(s.count) || 0) : (Number(s.hard) || 0)), 0);
+    const tot = e + m + h;
+    if (tot > 0) {
+      setTargetTotalQuestions(tot);
+      const ep = Math.round((e / tot) * 100);
+      const mp = Math.round((m / tot) * 100);
+      const hp = Math.max(0, 100 - ep - mp);
+      setDiffPcts({ easy: ep, medium: mp, hard: hp });
+    }
+  };
 
   // Section builder functions
   const addSectionRow = () => {
     const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
     const letter = letters[jobSections.length] || String(jobSections.length + 1);
     const nextTopic = jobSubject || vaultTopics[0] || 'Data Mining & Analytics';
-    setJobSections(prev => [
-      ...prev,
+    const next = [
+      ...jobSections,
       {
         name: `Section ${letter}: Questions`,
         instructions: 'Answer all questions',
@@ -8372,30 +8587,69 @@ function PhysicalKeyProvisioningCard({
         count: 2,
         marks_per_question: 5
       }
-    ]);
+    ];
+    setJobSections(next);
+    syncPctsFromSections(next);
   };
 
   const removeSectionRow = (idx) => {
     if (jobSections.length <= 1) return;
-    setJobSections(prev => prev.filter((_, i) => i !== idx));
+    const next = jobSections.filter((_, i) => i !== idx);
+    setJobSections(next);
+    syncPctsFromSections(next);
   };
 
   const updateSectionRow = (idx, field, value) => {
-    setJobSections(prev => prev.map((s, i) => {
+    const next = jobSections.map((s, i) => {
       if (i !== idx) return s;
       if (field === 'topic' || field === 'name' || field === 'instructions' || field === 'difficulty') {
         return { ...s, [field]: value };
       }
       return { ...s, [field]: Math.max(0, parseInt(value) || 0) };
-    }));
+    });
+    setJobSections(next);
+    if (field === 'difficulty' || field === 'count') {
+      syncPctsFromSections(next);
+    }
   };
 
-  // Live calculation of questions
+  // Live calculation of questions & quota
   const totalEasy = jobSections.reduce((acc, s) => acc + (s.difficulty === 'easy' ? (Number(s.count) || 0) : (Number(s.easy) || 0)), 0);
-  const totalMedium = jobSections.reduce((acc, s) => acc + (s.difficulty === 'medium' ? (Number(s.count) || 0) : (Number(s.medium) || 0)), 0);
+  const totalMedium = jobSections.reduce((acc, s) => acc + ((s.difficulty === 'medium' || s.difficulty === 'moderate') ? (Number(s.count) || 0) : (Number(s.medium) || 0)), 0);
   const totalHard = jobSections.reduce((acc, s) => acc + (s.difficulty === 'hard' ? (Number(s.count) || 0) : (Number(s.hard) || 0)), 0);
-  const totalQuestionsPerPaper = jobSections.reduce((acc, s) => acc + (s.count !== undefined ? (Number(s.count) || 0) : ((Number(s.easy) || 0) + (Number(s.medium) || 0) + (Number(s.hard) || 0))), 0);
+  const totalQuestionsPerPaper = totalEasy + totalMedium + totalHard;
   const totalPrintedQuestions = totalQuestionsPerPaper * Math.max(1, Number(jobCopies) || 1);
+
+  const activeQuota = { easy: totalEasy, medium: totalMedium, hard: totalHard };
+  const selectedTopicsList = Array.from(
+    new Set(jobSections.map(s => String(s.topic || jobSubject || 'General').trim()).filter(Boolean))
+  );
+
+  // Compute real-time vault stock for selected topics using canonical lowercase keys
+  const vaultStock = (() => {
+    const totals = { easy: 0, medium: 0, hard: 0 };
+    const normSelected = selectedTopicsList.map(t => t.toLowerCase().replace(/\s+/g, ' ').trim());
+    const matchAll = normSelected.length === 0 || normSelected.includes('general') || normSelected.includes('all');
+    Object.entries(topicInventory).forEach(([topicName, counts]) => {
+      const tNorm = topicName.toLowerCase().replace(/\s+/g, ' ').trim();
+      const matches = matchAll || normSelected.some(s => s === tNorm || s.includes(tNorm) || tNorm.includes(s));
+      if (matches) {
+        totals.easy += Number(counts?.easy ?? counts?.Easy ?? 0);
+        totals.medium += Number(counts?.medium ?? counts?.moderate ?? counts?.Medium ?? counts?.Moderate ?? 0);
+        totals.hard += Number(counts?.hard ?? counts?.Hard ?? 0);
+      }
+    });
+    return totals;
+  })();
+
+  const tierShortfall = {
+    easy: inventoryLoaded && activeQuota.easy > vaultStock.easy,
+    medium: inventoryLoaded && activeQuota.medium > vaultStock.medium,
+    hard: inventoryLoaded && activeQuota.hard > vaultStock.hard,
+  };
+  const hasStockShortfall = tierShortfall.easy || tierShortfall.medium || tierShortfall.hard;
+  const pctSum = diffPcts.easy + diffPcts.medium + diffPcts.hard;
+  const isQuotaValid = totalQuestionsPerPaper > 0 && pctSum === 100 && !hasStockShortfall;
 
   const handleScan = async () => {
     setScanning(true);
@@ -8484,6 +8738,8 @@ function PhysicalKeyProvisioningCard({
       branch_name: jobBranch,
       subject: jobSubject,
       copies: Math.max(1, parseInt(jobCopies) || 5),
+      total_questions: totalQuestionsPerPaper,
+      difficulty_quota: activeQuota,
       sections: jobSections.map(s => ({
         name: s.name || 'Section',
         instructions: s.instructions || 'Answer all questions',
@@ -8497,7 +8753,17 @@ function PhysicalKeyProvisioningCard({
     try {
       addLog('PROVISION', `Provisioning canonical ML-KEM-768 secret key + signed print job to '${selectedDrive}'...`);
       const userId = currentUser?.id || 'COE-CHIEF';
-      const res = await api.provisionPhysicalKey(selectedDrive, adminPassword, userId, printJobPayload);
+      const res = await api.provisionPhysicalKey(
+        selectedDrive,
+        adminPassword,
+        userId,
+        printJobPayload,
+        {
+          difficulty_quota: activeQuota,
+          total_questions: totalQuestionsPerPaper,
+          topics: selectedTopicsList,
+        }
+      );
       setResult(res);
       toast.success('Physical Key + Print Job Provisioned & Verified!');
       addLog('PROVISION', `Key + Print Job written & verified to '${selectedDrive}' (SHA-256 Checksum & HMAC OK)`);
@@ -8603,7 +8869,7 @@ function PhysicalKeyProvisioningCard({
                 </span>
               </div>
               <div style={{ fontSize: 12.5, color: '#BFDBFE', marginTop: 4, maxWidth: 780, lineHeight: 1.5 }}>
-                Provision the station master post-quantum secret key and signed exam blueprint onto physical USB storage for air-gapped Raspberry Pi offline decryption and high-speed automated paper printing.
+                Provision the station master post-quantum secret key and signed exam blueprint onto physical USB storage for air-gapped Windows/PC Edge Print Station offline decryption and automated paper printing.
               </div>
             </div>
           </div>
@@ -8903,6 +9169,7 @@ function PhysicalKeyProvisioningCard({
                 cursor: 'pointer'
               }}
               onClick={() => {
+                hasUserSelectedTopic.current = true;
                 setJobSubject('General');
                 setJobSections(prev => prev.map(s => ({ ...s, topic: 'General' })));
                 toast.success('Switched blueprint topic to General (Universal Bank)');
@@ -9003,6 +9270,7 @@ function PhysicalKeyProvisioningCard({
                   value={jobSubject}
                   onChange={e => {
                     const chosen = e.target.value;
+                    hasUserSelectedTopic.current = true;
                     setJobSubject(chosen);
                     setJobSections(prev => prev.map(s => ({ ...s, topic: chosen })));
                   }}
@@ -9046,6 +9314,173 @@ function PhysicalKeyProvisioningCard({
                   value={jobInstructions}
                   onChange={e => setJobInstructions(e.target.value)}
                 />
+              </div>
+            </div>
+
+            {/* Difficulty Distribution Selector & Live Vault Stock */}
+            <div style={{
+              borderTop: '1px solid #F1F5F9',
+              paddingTop: 14,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 800, color: '#0F172A', display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span>🎯</span> Paper Difficulty Distribution (Easy · Medium · Hard)
+                  </div>
+                  <div style={{ fontSize: 11.5, color: '#64748B', marginTop: 2 }}>
+                    Auto-balanced to 100% with largest-remainder integer rounding and signed into <code>print_job.json</code>.
+                  </div>
+                </div>
+
+                {/* Quick-Select Presets & Question Count */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginRight: 6 }}>
+                    <span style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>Total Qs:</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={200}
+                      className="inp"
+                      style={{ width: 68, padding: '4px 8px', textAlign: 'center', fontSize: 12.5, fontWeight: 800, background: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: 6 }}
+                      value={targetTotalQuestions}
+                      onChange={e => handleTotalQuestionsChange(e.target.value)}
+                    />
+                  </div>
+                  {DIFFICULTY_PRESETS.map(preset => {
+                    const isActive = diffPcts.easy === preset.easy && diffPcts.medium === preset.medium && diffPcts.hard === preset.hard;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => applyDifficultyPreset(preset)}
+                        style={{
+                          padding: '5px 10px',
+                          fontSize: 11.5,
+                          fontWeight: 700,
+                          borderRadius: 8,
+                          cursor: 'pointer',
+                          border: isActive ? '1.5px solid #2563EB' : '1px solid #CBD5E1',
+                          background: isActive ? '#EFF6FF' : '#FFFFFF',
+                          color: isActive ? '#1D4ED8' : '#334155',
+                        }}
+                        title={`${preset.easy}% Easy / ${preset.medium}% Medium / ${preset.hard}% Hard`}
+                      >
+                        {preset.label} ({preset.easy}/{preset.medium}/{preset.hard})
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Linked Percentage Sliders & Computed Counts */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 10 }}>
+                {[
+                  { key: 'easy', label: 'Easy', color: '#16A34A', bg: '#F0FDF4', border: '#BBF7D0' },
+                  { key: 'medium', label: 'Medium', color: '#D97706', bg: '#FFFBEB', border: '#FDE68A' },
+                  { key: 'hard', label: 'Hard', color: '#DC2626', bg: '#FFF1F2', border: '#FECDD3' },
+                ].map(({ key, label, color, bg, border }) => {
+                  const pct = diffPcts[key];
+                  const reqCount = activeQuota[key];
+                  const availCount = vaultStock[key];
+                  const isShort = tierShortfall[key];
+                  return (
+                    <div
+                      key={key}
+                      style={{
+                        padding: '12px 14px',
+                        borderRadius: 12,
+                        background: isShort ? '#FFF1F2' : bg,
+                        border: isShort ? '1.5px solid #E11D48' : `1px solid ${border}`,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <span style={{ fontSize: 12.5, fontWeight: 800, color }}>{label}</span>
+                        <span style={{ fontSize: 12, fontWeight: 800, color: '#0F172A' }}>
+                          {reqCount} Qs
+                          {inventoryLoaded && (
+                            <span style={{ marginLeft: 6, fontSize: 11, fontWeight: 700, color: isShort ? '#E11D48' : '#64748B' }}>
+                              / {availCount} avail
+                            </span>
+                          )}
+                        </span>
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={pct}
+                          onChange={e => handleDifficultyPctChange(key, e.target.value)}
+                          style={{ flex: 1, accentColor: color, cursor: 'pointer' }}
+                        />
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            value={pct}
+                            onChange={e => handleDifficultyPctChange(key, e.target.value)}
+                            className="inp"
+                            style={{ width: 52, padding: '3px 6px', textAlign: 'center', fontSize: 12, fontWeight: 800, background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 6 }}
+                          />
+                          <span style={{ fontSize: 11.5, fontWeight: 700, color: '#64748B' }}>%</span>
+                        </div>
+                      </div>
+
+                      {isShort && (
+                        <div style={{ fontSize: 11, fontWeight: 700, color: '#BE123C' }}>
+                          ⚠️ Short by {reqCount - availCount} question(s) in vault
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Real-Time Vault Stock Banner */}
+              <div style={{
+                padding: '9px 14px',
+                borderRadius: 10,
+                background: hasStockShortfall ? '#FFF1F2' : '#F8FAFC',
+                border: hasStockShortfall ? '1px solid #FDA4AF' : '1px solid #E2E8F0',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 8,
+                fontSize: 12,
+              }}>
+                <div style={{ fontWeight: 700, color: hasStockShortfall ? '#BE123C' : '#334155', display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+                  {inventoryLoaded ? (
+                    <>
+                      <span>
+                        <span>Vault Stock ({selectedTopicsList.join(', ') || 'All'}): </span>
+                        <span style={{ color: tierShortfall.easy ? '#BE123C' : '#16A34A' }}>{vaultStock.easy} Easy</span>
+                        <span> · </span>
+                        <span style={{ color: tierShortfall.medium ? '#BE123C' : '#D97706' }}>{vaultStock.medium} Medium</span>
+                        <span> · </span>
+                        <span style={{ color: tierShortfall.hard ? '#BE123C' : '#DC2626' }}>{vaultStock.hard} Hard</span>
+                      </span>
+                      {(overallVaultStock.easy + overallVaultStock.medium + overallVaultStock.hard > 0) && (
+                        <span style={{ fontSize: 11.5, color: '#475569', background: '#E2E8F0', padding: '2px 8px', borderRadius: 6 }}>
+                          Overall Vault: {overallVaultStock.easy} Easy · {overallVaultStock.medium} Medium · {overallVaultStock.hard} Hard
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <span>Vault Stock: Connect backend server to inspect live per-tier stock</span>
+                  )}
+                </div>
+                <div style={{ fontWeight: 700, color: pctSum === 100 ? '#059669' : '#E11D48' }}>
+                  Allocation Sum: {pctSum}% ({totalQuestionsPerPaper} Qs)
+                </div>
               </div>
             </div>
 
@@ -9205,7 +9640,7 @@ function PhysicalKeyProvisioningCard({
                 <span style={{ background: '#DCFCE7', color: '#166534', padding: '2px 8px', borderRadius: 6, fontWeight: 800 }}>{jobCopies} Copies ({totalPrintedQuestions} Total Prints)</span>
               </div>
               <div style={{ fontSize: 11.5, color: '#475569' }}>
-                Cognitive Mix: <strong style={{ color: '#16A34A' }}>{totalEasy} Easy</strong> / <strong style={{ color: '#D97706' }}>{totalMedium} Med</strong> / <strong style={{ color: '#DC2626' }}>{totalHard} Hard</strong>
+                Cognitive Mix: <strong style={{ color: '#16A34A' }}>{activeQuota.easy} Easy</strong> / <strong style={{ color: '#D97706' }}>{activeQuota.medium} Medium</strong> / <strong style={{ color: '#DC2626' }}>{activeQuota.hard} Hard</strong>
               </div>
             </div>
           </div>
@@ -9249,16 +9684,23 @@ function PhysicalKeyProvisioningCard({
                 padding: '10px 24px',
                 fontSize: 14,
                 fontWeight: 800,
-                background: 'linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%)',
+                background: (!selectedDrive || provisioning || !isQuotaValid)
+                  ? '#94A3B8'
+                  : 'linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%)',
                 color: '#FFFFFF',
                 borderRadius: 10,
-                boxShadow: '0 4px 14px rgba(37, 99, 235, 0.3)',
-                cursor: 'pointer'
+                boxShadow: (!selectedDrive || provisioning || !isQuotaValid) ? 'none' : '0 4px 14px rgba(37, 99, 235, 0.3)',
+                cursor: (!selectedDrive || provisioning || !isQuotaValid) ? 'not-allowed' : 'pointer'
               }}
               onClick={() => setConfirmModal(true)}
-              disabled={!selectedDrive || provisioning}
+              disabled={!selectedDrive || provisioning || !isQuotaValid}
+              title={hasStockShortfall ? 'Insufficient vault stock for requested difficulty quota' : (!isQuotaValid ? 'Difficulty quota invalid' : 'Burn Master Key + Blueprint')}
             >
-              {provisioning ? '⚡ Writing Key & Blueprint...' : `⚡ Burn Master Key + Blueprint to ${selectedDrive || 'Drive'}`}
+              {provisioning
+                ? '⚡ Writing Key & Blueprint...'
+                : hasStockShortfall
+                  ? '⛔ Insufficient Vault Stock for Quota'
+                  : `⚡ Burn Master Key + Blueprint to ${selectedDrive || 'Drive'}`}
             </button>
           </div>
         </div>
@@ -9397,7 +9839,7 @@ function PhysicalKeyProvisioningCard({
         )}
       </div>
 
-      {/* ── RASPBERRY PI AIR-GAPPED PRINTING WORKFLOW GUIDE ── */}
+      {/* ── EDGE PRINT STATION AIR-GAPPED PRINTING WORKFLOW GUIDE ── */}
       <div style={{
         background: '#F8FAFC',
         borderRadius: 16,
@@ -9424,9 +9866,9 @@ function PhysicalKeyProvisioningCard({
             2
           </div>
           <div>
-            <div style={{ fontWeight: 800, fontSize: 13, color: '#0F172A' }}>Plug into Raspberry Pi Edge Node</div>
+            <div style={{ fontWeight: 800, fontSize: 13, color: '#0F172A' }}>Plug into Windows/PC Edge Print Station</div>
             <div style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
-              Insert USB into the air-gapped thermal printing station inside the examination room.
+              Insert USB into the air-gapped Windows/PC printing station inside the examination room.
             </div>
           </div>
         </div>
@@ -9438,7 +9880,7 @@ function PhysicalKeyProvisioningCard({
           <div>
             <div style={{ fontWeight: 800, fontSize: 13, color: '#0F172A' }}>Zero-Trust Decrypt & Print</div>
             <div style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
-              The Pi decrypts questions in-memory using ML-KEM-768 and prints the exact configured copies.
+              The Edge Print Station decrypts questions in-memory using ML-KEM-768 and prints the exact configured copies.
             </div>
           </div>
         </div>
@@ -9621,6 +10063,7 @@ function EdgeNodeTab({
         addLog={addEdgeLog}
         serverOnline={serverOnline}
         currentUser={currentUser}
+        vaultStats={vaultStats}
         defaultInstitute={instituteName}
         defaultDepartment={departmentName}
         defaultExamTitle={examTitle}
