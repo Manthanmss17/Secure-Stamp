@@ -24,7 +24,13 @@ if engine_dir not in sys.path:
     sys.path.insert(0, engine_dir)
 
 from kyber_py.ml_kem import ML_KEM_768
-from crypto_core import encrypt_question, decrypt_question
+from crypto_core import (
+    encrypt_question,
+    decrypt_question,
+    wrap_private_key,
+    unwrap_private_key,
+    scrub_bytearray,
+)
 from cryptography.exceptions import InvalidTag
 
 
@@ -134,6 +140,39 @@ def test_aad_metadata_tampering(sk: bytes, valid_record: Dict[str, Any]):
         print("  [PASS] AAD verification failed when difficulty was modified (InvalidTag).")
 
 
+def test_key_wrapping_and_ram_zeroing():
+    print("\n" + "=" * 70)
+    print(" [TEST 5/5] PBKDF2 KEY WRAPPING, WRONG-PASSWORD & RAM BYTEARRAY ZEROING")
+    print("=" * 70)
+
+    pk, sk = ML_KEM_768.keygen()
+    bundle = wrap_private_key(sk, "CorrectHorseBattery!99")
+    assert set(bundle.keys()) == {"encrypted_sk", "kdf_salt", "kdf_nonce"}
+
+    # 1. Wrong password must fail with InvalidTag
+    try:
+        unwrap_private_key(bundle, "WrongPassword!00")
+        raise AssertionError("SECURITY BREACH: Unwrap succeeded with wrong password!")
+    except InvalidTag:
+        print("  [PASS] Wrong password rejected with InvalidTag.")
+
+    # 2. Correct password returns mutable bytearray matching original sk
+    sk_buf = unwrap_private_key(bundle, "CorrectHorseBattery!99")
+    assert isinstance(sk_buf, bytearray), "Unwrapped secret key must be a mutable bytearray"
+    assert bytes(sk_buf) == sk, "Unwrapped secret key mismatch!"
+    print("  [PASS] wrap_private_key / unwrap_private_key roundtrip succeeded (bytearray).")
+
+    # 3. Verify decrypt works with mutable bytearray and active scrubbing zeroes all bytes
+    sample = {"qid": 777, "topic": "Security", "difficulty": "medium", "text": "Zero-visibility test?"}
+    enc = encrypt_question(sample, pk)
+    assert decrypt_question(enc, sk_buf) == sample["text"]
+
+    buf_len = len(sk_buf)
+    scrub_bytearray(sk_buf)
+    assert len(sk_buf) == buf_len and sk_buf == bytearray(buf_len), "bytearray was not zeroed!"
+    print(f"  [PASS] scrub_bytearray zeroed {buf_len}-byte key buffer in-place.")
+
+
 def main():
     print("\n" + "#" * 70)
     print("  RUNNING SECURESTAMP POST-QUANTUM CRYPTOGRAPHIC VERIFICATION SUITE")
@@ -144,9 +183,10 @@ def main():
         test_ciphertext_tamper_detection(sk, valid_record)
         test_kem_swap_detection(pk, sk)
         test_aad_metadata_tampering(sk, valid_record)
+        test_key_wrapping_and_ram_zeroing()
 
         print("\n" + "=" * 70)
-        print("  ALL 4/4 CRYPTOGRAPHIC SECURITY TESTS PASSED SUCCESSFULLY! (EXIT 0)")
+        print("  ALL 5/5 CRYPTOGRAPHIC SECURITY TESTS PASSED SUCCESSFULLY! (EXIT 0)")
         print("=" * 70 + "\n")
         sys.exit(0)
     except Exception as e:

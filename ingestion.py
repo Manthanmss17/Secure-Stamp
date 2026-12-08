@@ -1580,7 +1580,11 @@ def sync_questions_to_supabase(questions_list: List[Dict[str, Any]], default_top
 
         with open(pk_path, "r", encoding="utf-8") as f:
             pk_meta = json.load(f)
-        pk_bytes = base64.b64decode(pk_meta["public_key"])
+        pk_b64 = pk_meta.get("public_key") or pk_meta.get("pk")
+        if not pk_b64:
+            print(f"  [☁️ SUPABASE] Public key field missing in {pk_path}; skipping cloud sync.")
+            return 0
+        pk_bytes = base64.b64decode(pk_b64)
 
         # Determine starting QID
         res_q = sb.table("questions").select("qid").order("qid", desc=True).limit(1).execute()
@@ -1599,7 +1603,12 @@ def sync_questions_to_supabase(questions_list: List[Dict[str, Any]], default_top
             if not q_text or len(str(q_text).strip()) < 5:
                 continue
 
-            q_topic = q.get("topic") or default_topic or q.get("subject") or "General"
+            subj_clean = str(default_topic or q.get("subject") or "").strip()
+            q_topic = (
+                subj_clean
+                if (subj_clean and subj_clean.lower() not in ("general", "auto", "unknown"))
+                else (str(q.get("topic") or "").strip() or "General")
+            )
             q_diff = (q.get("difficulty") or "medium").lower()
             if q_diff not in ["easy", "medium", "hard"]:
                 q_diff = "medium"

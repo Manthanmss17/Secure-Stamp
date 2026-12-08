@@ -8,8 +8,9 @@ Role: Pure cryptographic primitives implementing Hybrid Post-Quantum
 import os
 import gc
 import base64
+import hashlib
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, Union
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -98,7 +99,7 @@ def encrypt_question(record: Dict[str, Any], pk: bytes) -> Dict[str, Any]:
     return encrypted_record
 
 
-def decrypt_question(encrypted_record: Dict[str, Any], sk: bytes) -> str:
+def decrypt_question(encrypted_record: Dict[str, Any], sk: Union[bytes, bytearray]) -> str:
     """
     Decrypts an encrypted question record using ML-KEM-768 decapsulation + AES-256-GCM.
 
@@ -124,7 +125,7 @@ def decrypt_question(encrypted_record: Dict[str, Any], sk: bytes) -> str:
     aad = f"{qid}|{topic}|{difficulty}".encode("utf-8")
 
     # Decapsulate shared secret using ML-KEM-768 secret key
-    shared_secret = ML_KEM_768.decaps(sk, kem_ct)
+    shared_secret = ML_KEM_768.decaps(bytes(sk), kem_ct)
 
     # Derive AES-256 key via HKDF-SHA256
     hkdf = HKDF(
@@ -145,3 +146,75 @@ def decrypt_question(encrypted_record: Dict[str, Any], sk: bytes) -> str:
     gc.collect()
 
     return plaintext_bytes.decode("utf-8")
+
+
+KEY_WRAP_ITERATIONS = 600_000
+
+
+def scrub_bytearray(buf: Any) -> None:
+    """Zeroes out a mutable bytearray buffer in-place."""
+    if isinstance(buf, bytearray) and len(buf) > 0:
+        buf[:] = b"\x00" * len(buf)
+
+
+def wrap_private_key(sk_bytes: Union[bytes, bytearray], password: str) -> Dict[str, str]:
+    """
+    Wraps raw ML-KEM-768 private key bytes with an AES-256-GCM Key Encryption Key (KEK)
+    derived from the operator's password using PBKDF2-HMAC-SHA256 (600,000 iterations).
+    """
+    if not sk_bytes:
+        raise ValueError("Cannot wrap empty ML-KEM-768 private key.")
+    if not password:
+        raise ValueError("Password is required to wrap private key.")
+
+    salt = os.urandom(16)
+    nonce = os.urandom(12)
+    kek_buf = bytearray(
+        hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, KEY_WRAP_ITERATIONS)
+    )
+    try:
+        aesgcm = AESGCM(bytes(kek_buf))
+        encrypted_sk = aesgcm.encrypt(nonce, bytes(sk_bytes), b"securestamp-mlkem768-wrap-v1")
+    finally:
+        scrub_bytearray(kek_buf)
+        del kek_buf
+        gc.collect()
+
+    return {
+        "encrypted_sk": base64.b64encode(encrypted_sk).decode("ascii"),
+        "kdf_salt": base64.b64encode(salt).decode("ascii"),
+        "kdf_nonce": base64.b64encode(nonce).decode("ascii"),
+    }
+
+
+def unwrap_private_key(bundle: Dict[str, Any], password: str) -> bytearray:
+    """
+    Derives the KEK via PBKDF2-HMAC-SHA256 (600,000 iterations) and decrypts
+    the wrapped ML-KEM-768 private key into a mutable RAM bytearray.
+    """
+    if not isinstance(bundle, dict):
+        raise ValueError("Wrapped key bundle must be a dictionary.")
+    if not password:
+        raise ValueError("Password is required to unwrap private key.")
+
+    enc_b64 = bundle.get("encrypted_sk")
+    salt_b64 = bundle.get("kdf_salt")
+    nonce_b64 = bundle.get("kdf_nonce")
+    if not enc_b64 or not salt_b64 or not nonce_b64:
+        raise ValueError("Missing wrapped private key fields (encrypted_sk, kdf_salt, kdf_nonce).")
+
+    encrypted_sk = base64.b64decode(enc_b64)
+    salt = base64.b64decode(salt_b64)
+    nonce = base64.b64decode(nonce_b64)
+
+    kek_buf = bytearray(
+        hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, KEY_WRAP_ITERATIONS)
+    )
+    try:
+        aesgcm = AESGCM(bytes(kek_buf))
+        plaintext_sk = aesgcm.decrypt(nonce, encrypted_sk, b"securestamp-mlkem768-wrap-v1")
+        return bytearray(plaintext_sk)
+    finally:
+        scrub_bytearray(kek_buf)
+        del kek_buf
+        gc.collect()

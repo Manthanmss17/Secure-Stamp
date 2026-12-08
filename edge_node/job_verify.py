@@ -122,10 +122,10 @@ def load_and_verify_job(drive_mount: str) -> Dict[str, Any]:
     except Exception as e:
         raise JobVerificationError(f"Malformed print_job.json on drive '{drive_mount}': {e}")
 
-    # Check required fields
-    if not isinstance(job_dict, dict) or "hmac" not in job_dict:
+    # Check required fields (accept either 'hmac' for USB print_job.json or 'signature' for DB print_jobs)
+    if not isinstance(job_dict, dict) or not (job_dict.get("hmac") or job_dict.get("signature")):
         raise JobVerificationError(
-            f"Invalid print_job.json: missing cryptographic HMAC signature field."
+            "Invalid print job: missing cryptographic HMAC signature field."
         )
 
     # Verify HMAC signature
@@ -138,6 +138,22 @@ def load_and_verify_job(drive_mount: str) -> Dict[str, Any]:
 
     # Validate difficulty_quota structural integrity when present
     validate_difficulty_quota(job_dict)
+
+    # Validate signed queue/print metadata fields if present
+    if "copies" in job_dict and job_dict["copies"] is not None:
+        try:
+            copies_val = int(job_dict["copies"])
+        except (TypeError, ValueError):
+            raise JobVerificationError(f"Invalid copies count: {job_dict['copies']!r}")
+        if copies_val < 1:
+            raise JobVerificationError(f"Invalid copies count ({copies_val}): must be >= 1.")
+
+    if "topics" in job_dict and job_dict["topics"] is not None:
+        if not isinstance(job_dict["topics"], list) or not job_dict["topics"]:
+            raise JobVerificationError("Invalid topics: must be a non-empty list of topic names.")
+
+    if "exam_title" in job_dict and not str(job_dict.get("exam_title") or "").strip():
+        raise JobVerificationError("Invalid exam_title: must not be empty.")
 
     logger.info("Successfully verified print job %s (HMAC valid)", job_dict.get("job_id"))
     return job_dict

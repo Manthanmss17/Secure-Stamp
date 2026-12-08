@@ -47,6 +47,14 @@ elif sys.stdout is not None and hasattr(sys.stdout, "buffer"):
 
 VAULT_DB_PATH = "./vault.db"
 
+import base64
+import gc
+import hmac
+import secrets
+import uuid
+from fastapi import Depends
+import job_spec as _job_spec_mod
+
 app = FastAPI(
     title="Project SecureStamp - Blind Exam Vault Server",
     description="Zero-Trust Ephemeral Exam Server serving encrypted binary payloads.",
@@ -397,6 +405,644 @@ def get_physical_entropy() -> str:
     return entropy_hash
 
 
+# ==============================================================================
+# RBAC, PRINT OPERATORS & SIGNED PRINT_JOBS QUEUE (Supabase + SQLite Fallback)
+# ==============================================================================
+_RBAC_SUPABASE_TABLES_MISSING: Dict[str, bool] = {"print_operators": False, "print_jobs": False}
+
+
+def _get_operator_token_secret() -> str:
+    return (
+        os.environ.get("OPERATOR_TOKEN_SECRET", "").strip()
+        or os.environ.get("JOB_SIGNING_KEY", "").strip()
+        or f"securestamp-op-{os.environ.get('ADMIN_PASSWORD', '1234')}"
+    )
+
+
+def hash_operator_password(password: str) -> str:
+    """Create salted PBKDF2-SHA256 password hash."""
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120000)
+    return f"pbkdf2_sha256${salt.hex()}${dk.hex()}"
+
+
+def verify_operator_password(password: str, stored_hash: str) -> bool:
+    """Verify salted PBKDF2-SHA256 password hash in constant time."""
+    if not stored_hash or not password:
+        return False
+    parts = stored_hash.split("$")
+    if len(parts) != 3 or parts[0] != "pbkdf2_sha256":
+        return False
+    try:
+        salt = bytes.fromhex(parts[1])
+        expected_hex = parts[2]
+    except ValueError:
+        return False
+    dk_hex = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120000).hex()
+    return hmac.compare_digest(dk_hex, expected_hex)
+
+
+def create_operator_token(username: str, full_name: str = "", ttl_seconds: int = 43200) -> str:
+    """Issue HMAC-SHA256 signed session token with role='operator'."""
+    now = int(time.time())
+    payload = {
+        "sub": username,
+        "username": username,
+        "full_name": full_name or username,
+        "role": "operator",
+        "iat": now,
+        "exp": now + int(ttl_seconds),
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    b64_payload = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    sig = hmac.new(
+        _get_operator_token_secret().encode("utf-8"),
+        b64_payload.encode("ascii"),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"{b64_payload}.{sig}"
+
+
+def decode_operator_token(token: str) -> Dict[str, Any]:
+    """Verify and decode a signed operator session token."""
+    if not token or "." not in token:
+        raise HTTPException(status_code=401, detail="Invalid Print Operator session token format.")
+    b64_payload, sig = token.rsplit(".", 1)
+    expected_sig = hmac.new(
+        _get_operator_token_secret().encode("utf-8"),
+        b64_payload.encode("ascii"),
+        hashlib.sha256,
+    ).hexdigest()
+    if not hmac.compare_digest(sig, expected_sig):
+        raise HTTPException(status_code=401, detail="Invalid Print Operator session signature.")
+    pad = "=" * (-len(b64_payload) % 4)
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(b64_payload + pad).decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=401, detail="Malformed Print Operator session payload.")
+    if payload.get("role") != "operator" or not payload.get("username"):
+        raise HTTPException(status_code=401, detail="Invalid operator role claim.")
+    if int(payload.get("exp", 0)) < int(time.time()):
+        raise HTTPException(status_code=401, detail="Print Operator session token expired.")
+    return payload
+
+
+def _extract_operator_token(authorization: Optional[str], x_operator_token: Optional[str]) -> Optional[str]:
+    if x_operator_token and x_operator_token.strip():
+        return x_operator_token.strip()
+    if authorization and authorization.strip().lower().startswith("bearer "):
+        return authorization.strip()[7:].strip()
+    return None
+
+
+def _ensure_not_operator_token(authorization: Optional[str], x_operator_token: Optional[str]) -> None:
+    tok = _extract_operator_token(authorization, x_operator_token)
+    if tok is not None:
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: Print Operators are strictly blocked from accessing COE/Teacher routes or exam content.",
+        )
+
+
+def _ensure_rbac_sqlite_tables() -> None:
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS print_operators (
+                id TEXT PRIMARY KEY,
+                username TEXT UNIQUE NOT NULL,
+                full_name TEXT NOT NULL DEFAULT '',
+                password_hash TEXT NOT NULL,
+                encrypted_sk TEXT NOT NULL DEFAULT '',
+                kdf_salt TEXT NOT NULL DEFAULT '',
+                kdf_nonce TEXT NOT NULL DEFAULT '',
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        # Migrate older local SQLite tables lacking key-wrapping columns
+        existing_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(print_operators)").fetchall()
+        }
+        for col_name in ("encrypted_sk", "kdf_salt", "kdf_nonce"):
+            if col_name not in existing_cols:
+                conn.execute(f"ALTER TABLE print_operators ADD COLUMN {col_name} TEXT NOT NULL DEFAULT ''")
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS print_jobs (
+                job_id TEXT PRIMARY KEY,
+                exam_title TEXT NOT NULL,
+                topics TEXT NOT NULL,
+                total_questions INTEGER NOT NULL,
+                difficulty_quota TEXT NOT NULL,
+                copies INTEGER NOT NULL DEFAULT 1,
+                operator_note TEXT NOT NULL DEFAULT '',
+                assigned_operator TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                signature TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                completed_at TEXT
+            )
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _is_missing_table_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "pgrst205" in msg or "could not find the table" in msg or "does not exist" in msg
+
+
+def _db_get_operator(username: str) -> Optional[Dict[str, Any]]:
+    uname = username.strip().lower()
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_operators", False):
+        try:
+            res = sb.table("print_operators").select("*").eq("username", uname).limit(1).execute()
+            rows = res.data or []
+            if rows:
+                row = dict(rows[0])
+                row["active"] = bool(row.get("active", True))
+                return row
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["print_operators"] = True
+            else:
+                print(f"[RBAC WARN] Supabase print_operators lookup error: {e}")
+
+    _ensure_rbac_sqlite_tables()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        cur = conn.execute(
+            """
+            SELECT id, username, full_name, password_hash, encrypted_sk, kdf_salt, kdf_nonce, active, created_at
+            FROM print_operators WHERE username = ?
+            """,
+            (uname,),
+        )
+        r = cur.fetchone()
+        if not r:
+            return None
+        return {
+            "id": r["id"],
+            "username": r["username"],
+            "full_name": r["full_name"],
+            "password_hash": r["password_hash"],
+            "encrypted_sk": r["encrypted_sk"],
+            "kdf_salt": r["kdf_salt"],
+            "kdf_nonce": r["kdf_nonce"],
+            "active": bool(r["active"]),
+            "created_at": r["created_at"],
+        }
+    finally:
+        conn.close()
+
+
+def _db_create_operator(
+    username: str,
+    full_name: str,
+    password_hash: str,
+    wrapped_key_bundle: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    uname = username.strip().lower()
+    if _db_get_operator(uname) is not None:
+        raise HTTPException(status_code=409, detail=f"Operator username '{uname}' already exists.")
+
+    bundle = wrapped_key_bundle or {}
+    encrypted_sk = str(bundle.get("encrypted_sk") or "")
+    kdf_salt = str(bundle.get("kdf_salt") or "")
+    kdf_nonce = str(bundle.get("kdf_nonce") or "")
+
+    op_id = f"OP-{uuid.uuid4().hex[:8].upper()}"
+    created_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    record = {
+        "id": op_id,
+        "username": uname,
+        "full_name": (full_name or uname).strip(),
+        "password_hash": password_hash,
+        "encrypted_sk": encrypted_sk,
+        "kdf_salt": kdf_salt,
+        "kdf_nonce": kdf_nonce,
+        "active": True,
+        "created_at": created_at,
+    }
+    _SECRET_FIELDS = {"password_hash", "encrypted_sk", "kdf_salt", "kdf_nonce"}
+
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_operators", False):
+        try:
+            sb.table("print_operators").insert(record).execute()
+            return {k: v for k, v in record.items() if k not in _SECRET_FIELDS}
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["print_operators"] = True
+            else:
+                raise HTTPException(status_code=400, detail=f"Failed creating operator in Supabase: {e}")
+
+    _ensure_rbac_sqlite_tables()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        conn.execute(
+            """
+            INSERT INTO print_operators (
+                id, username, full_name, password_hash, encrypted_sk, kdf_salt, kdf_nonce, active, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (op_id, uname, record["full_name"], password_hash, encrypted_sk, kdf_salt, kdf_nonce, 1, created_at),
+        )
+        conn.commit()
+    except sqlite3.IntegrityError:
+        raise HTTPException(status_code=409, detail=f"Operator username '{uname}' already exists.")
+    finally:
+        conn.close()
+    return {k: v for k, v in record.items() if k not in _SECRET_FIELDS}
+
+
+def _db_list_operators() -> List[Dict[str, Any]]:
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_operators", False):
+        try:
+            res = sb.table("print_operators").select("id,username,full_name,active,created_at").order("created_at", desc=True).execute()
+            rows = res.data or []
+            return [{**dict(r), "active": bool(r.get("active", True))} for r in rows]
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["print_operators"] = True
+            else:
+                print(f"[RBAC WARN] Supabase print_operators list error: {e}")
+
+    _ensure_rbac_sqlite_tables()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        cur = conn.execute("SELECT id, username, full_name, active, created_at FROM print_operators ORDER BY created_at DESC")
+        return [
+            {
+                "id": r["id"],
+                "username": r["username"],
+                "full_name": r["full_name"],
+                "active": bool(r["active"]),
+                "created_at": r["created_at"],
+            }
+            for r in cur.fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def _db_deactivate_operator(username: str) -> bool:
+    uname = username.strip().lower()
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_operators", False):
+        try:
+            res = sb.table("print_operators").update({"active": False}).eq("username", uname).execute()
+            if res.data:
+                return True
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["print_operators"] = True
+            else:
+                print(f"[RBAC WARN] Supabase print_operators deactivate error: {e}")
+
+    _ensure_rbac_sqlite_tables()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        cur = conn.execute("UPDATE print_operators SET active = 0 WHERE username = ?", (uname,))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def _deserialize_print_job(row: Dict[str, Any]) -> Dict[str, Any]:
+    topics = row.get("topics")
+    if isinstance(topics, str):
+        try:
+            topics = json.loads(topics)
+        except Exception:
+            topics = [topics]
+    quota = row.get("difficulty_quota")
+    if isinstance(quota, str):
+        try:
+            quota = json.loads(quota)
+        except Exception:
+            quota = {}
+    job_dict = {
+        "job_id": row["job_id"],
+        "exam_title": row["exam_title"],
+        "topics": [str(t) for t in (topics or [])],
+        "total_questions": int(row.get("total_questions") or 0),
+        "difficulty_quota": _job_spec_mod.normalize_difficulty_quota(quota or {}),
+        "copies": max(1, int(row.get("copies") or 1)),
+        "operator_note": str(row.get("operator_note") or ""),
+        "assigned_operator": str(row.get("assigned_operator") or ""),
+        "status": str(row.get("status") or "pending"),
+        "signature": str(row.get("signature") or ""),
+        "created_at": str(row.get("created_at") or ""),
+        "completed_at": row.get("completed_at"),
+    }
+    signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip()
+    job_dict["signature_valid"] = bool(signing_key and _job_spec_mod.verify_job_hmac(job_dict, signing_key))
+    return job_dict
+
+
+def _db_insert_print_job(job_record: Dict[str, Any]) -> Dict[str, Any]:
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_jobs", False):
+        try:
+            sb.table("print_jobs").insert(job_record).execute()
+            return job_record
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["print_jobs"] = True
+            else:
+                print(f"[RBAC WARN] Supabase print_jobs insert failed, using SQLite fallback: {e}")
+
+    _ensure_rbac_sqlite_tables()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        conn.execute(
+            """
+            INSERT INTO print_jobs (
+                job_id, exam_title, topics, total_questions, difficulty_quota,
+                copies, operator_note, assigned_operator, status, signature, created_at, completed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                job_record["job_id"],
+                job_record["exam_title"],
+                json.dumps(job_record["topics"]),
+                int(job_record["total_questions"]),
+                json.dumps(job_record["difficulty_quota"]),
+                int(job_record["copies"]),
+                job_record["operator_note"],
+                job_record["assigned_operator"],
+                job_record["status"],
+                job_record["signature"],
+                job_record["created_at"],
+                job_record.get("completed_at"),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return job_record
+
+
+def _db_list_operator_jobs(username: str) -> List[Dict[str, Any]]:
+    uname = username.strip().lower()
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_jobs", False):
+        try:
+            res = (
+                sb.table("print_jobs")
+                .select("*")
+                .eq("assigned_operator", uname)
+                .in_("status", ["pending", "completed"])
+                .order("created_at", desc=True)
+                .execute()
+            )
+            return [_deserialize_print_job(dict(r)) for r in (res.data or [])]
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["print_jobs"] = True
+            else:
+                print(f"[RBAC WARN] Supabase print_jobs query failed, using SQLite fallback: {e}")
+
+    _ensure_rbac_sqlite_tables()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        cur = conn.execute(
+            """
+            SELECT * FROM print_jobs
+            WHERE assigned_operator = ? AND status IN ('pending', 'completed')
+            ORDER BY created_at DESC
+            """,
+            (uname,),
+        )
+        return [_deserialize_print_job(dict(r)) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def _db_get_print_job(job_id: str) -> Optional[Dict[str, Any]]:
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_jobs", False):
+        try:
+            res = sb.table("print_jobs").select("*").eq("job_id", job_id).limit(1).execute()
+            rows = res.data or []
+            if rows:
+                return _deserialize_print_job(dict(rows[0]))
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["print_jobs"] = True
+            else:
+                print(f"[RBAC WARN] Supabase print_jobs get failed, using SQLite fallback: {e}")
+
+    _ensure_rbac_sqlite_tables()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        cur = conn.execute("SELECT * FROM print_jobs WHERE job_id = ? LIMIT 1", (job_id,))
+        r = cur.fetchone()
+        return _deserialize_print_job(dict(r)) if r else None
+    finally:
+        conn.close()
+
+
+def _db_mark_print_job_completed(job_id: str, completed_at: str) -> None:
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_jobs", False):
+        try:
+            sb.table("print_jobs").update({"status": "completed", "completed_at": completed_at}).eq("job_id", job_id).execute()
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["print_jobs"] = True
+            else:
+                print(f"[RBAC WARN] Supabase print_jobs status update warning: {e}")
+
+    _ensure_rbac_sqlite_tables()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        conn.execute(
+            "UPDATE print_jobs SET status = 'completed', completed_at = ? WHERE job_id = ?",
+            (completed_at, job_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _db_list_all_print_jobs() -> List[Dict[str, Any]]:
+    """COE helper: return all print_jobs ordered newest first across all operators."""
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_jobs", False):
+        try:
+            res = sb.table("print_jobs").select("*").order("created_at", desc=True).execute()
+            return [_deserialize_print_job(dict(r)) for r in (res.data or [])]
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["print_jobs"] = True
+            else:
+                print(f"[RBAC WARN] Supabase print_jobs list_all failed, using SQLite fallback: {e}")
+
+    _ensure_rbac_sqlite_tables()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        cur = conn.execute("SELECT * FROM print_jobs ORDER BY created_at DESC")
+        return [_deserialize_print_job(dict(r)) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def _db_update_print_job_assignment(job_id: str, assigned_operator: str, signature: str) -> None:
+    """Updates assigned_operator and its newly signed HMAC signature on a pending print job."""
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_jobs", False):
+        try:
+            sb.table("print_jobs").update(
+                {"assigned_operator": assigned_operator, "signature": signature}
+            ).eq("job_id", job_id).execute()
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["print_jobs"] = True
+            else:
+                print(f"[RBAC WARN] Supabase print_jobs assignment update warning: {e}")
+
+    _ensure_rbac_sqlite_tables()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        conn.execute(
+            "UPDATE print_jobs SET assigned_operator = ?, signature = ? WHERE job_id = ?",
+            (assigned_operator, signature, job_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _load_active_mlkem_secret_key() -> bytearray:
+    """
+    Loads the active ML-KEM-768 private key bytes from ./keys/secret_key.json into a mutable bytearray.
+    """
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    sk_path = os.path.join(base_dir, "keys", "secret_key.json")
+    if not os.path.exists(sk_path):
+        raise HTTPException(
+            status_code=500,
+            detail="Active ML-KEM-768 private key file (./keys/secret_key.json) not found on server.",
+        )
+    try:
+        with open(sk_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        raw_b64 = data.get("sk") or data.get("secret_key")
+        if not raw_b64:
+            raise ValueError("Missing 'sk' / 'secret_key' field in ./keys/secret_key.json")
+        return bytearray(base64.b64decode(raw_b64))
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed reading ./keys/secret_key.json: {e}")
+
+
+def _fetch_vault_ciphertext_rows_in_ram() -> List[Dict[str, Any]]:
+    """
+    Loads encrypted ciphertext question rows into memory from Supabase (primary)
+    or local VAULT_DB_PATH SQLite fallback when offline.
+    """
+    sb = _create_supabase_client()
+    if sb is not None:
+        try:
+            rows = _fetch_all_supabase_questions(sb, columns="qid, topic, difficulty, kem_ct, nonce, aes_ct")
+            if rows:
+                return rows
+        except Exception as e:
+            print(f"[PRINT_EXEC WARN] Supabase vault fetch error: {e}")
+
+    if os.path.exists(VAULT_DB_PATH):
+        conn = sqlite3.connect(VAULT_DB_PATH)
+        conn.row_factory = sqlite3.Row
+        try:
+            cur = conn.execute("SELECT qid, topic, difficulty, kem_ct, nonce, aes_ct FROM questions")
+            out: List[Dict[str, Any]] = []
+            for r in cur.fetchall():
+                def _to_b64(val: Any) -> str:
+                    if isinstance(val, (bytes, bytearray, memoryview)):
+                        return base64.b64encode(bytes(val)).decode("utf-8")
+                    return str(val or "")
+                out.append({
+                    "qid": r["qid"],
+                    "topic": r["topic"],
+                    "difficulty": r["difficulty"],
+                    "kem_ct": _to_b64(r["kem_ct"]),
+                    "nonce": _to_b64(r["nonce"]),
+                    "aes_ct": _to_b64(r["aes_ct"]),
+                })
+            return out
+        except Exception:
+            return []
+        finally:
+            conn.close()
+    return []
+
+
+def require_coe(
+    request: Request,
+    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password"),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
+) -> Dict[str, Any]:
+    """Strict COE Admin dependency: blocks operator tokens (403) and enforces X-Admin-Password + localhost."""
+    _ensure_not_operator_token(authorization, x_operator_token)
+    verify_admin_localhost(request, x_admin_password)
+    return {"role": "admin"}
+
+
+def require_coe_or_teacher(
+    request: Request,
+    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password"),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
+) -> Dict[str, Any]:
+    """Shared COE/Teacher dependency: strictly rejects Print Operator tokens with HTTP 403 Forbidden."""
+    _ensure_not_operator_token(authorization, x_operator_token)
+    if x_admin_password is not None:
+        expected_pwd = os.environ.get("ADMIN_PASSWORD", "1234")
+        if not hmac.compare_digest(x_admin_password, expected_pwd):
+            raise HTTPException(
+                status_code=401,
+                detail="Unauthorized: Invalid Controller of Examinations (COE) Admin credentials.",
+            )
+        return {"role": "admin"}
+    return {"role": "teacher_or_coe"}
+
+
+def require_operator(
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
+) -> Dict[str, Any]:
+    """Print Operator dependency: validates signed role='operator' session token and active DB status."""
+    tok = _extract_operator_token(authorization, x_operator_token)
+    if not tok:
+        raise HTTPException(status_code=401, detail="Print Operator authentication required.")
+    claims = decode_operator_token(tok)
+    op = _db_get_operator(claims["username"])
+    if not op or not op.get("active", False):
+        raise HTTPException(status_code=403, detail="Print Operator account is deactivated or missing.")
+    return {
+        "username": op["username"],
+        "full_name": op.get("full_name", op["username"]),
+        "role": "operator",
+    }
+
+
 @app.get("/")
 def read_root():
     return {
@@ -407,7 +1053,7 @@ def read_root():
 
 
 @app.post("/api/v1/fetch-paper", response_model=PaperPayloadResponse)
-def fetch_paper(request: PaperFetchRequest):
+def fetch_paper(request: PaperFetchRequest, _rbac: Any = Depends(require_coe_or_teacher)):
     """
     Blind Server Endpoint:
     Queries encrypted ciphertext blocks from Supabase cloud vault or local vault.db
@@ -751,7 +1397,7 @@ def get_entropy():
 
 
 @app.get("/api/v1/vault-stats")
-def vault_stats():
+def vault_stats(_rbac: Any = Depends(require_coe_or_teacher)):
     """Returns blind vault statistics from SQLite vault.db and Supabase 'questions' (no plaintext, no keys)."""
     rows = []
     total = 0
@@ -954,7 +1600,7 @@ class IngestRequest(BaseModel):
 
 
 @app.post("/api/v1/ingest")
-def ingest(req: IngestRequest):
+def ingest(req: IngestRequest, _rbac: Any = Depends(require_coe_or_teacher)):
     """Triggers AI OCR ingestion pipeline and returns step log."""
     import ingestion as ing
 
@@ -975,7 +1621,11 @@ def ingest(req: IngestRequest):
 
 
 @app.post("/api/v1/upload-paper")
-async def upload_paper(file: UploadFile = File(...), pin: str = Form("1234")):
+async def upload_paper(
+    file: UploadFile = File(...),
+    pin: str = Form("1234"),
+    _rbac: Any = Depends(require_coe_or_teacher),
+):
     """Upload custom exam paper (PDF or Image) and trigger AI OCR Ingestion."""
     import ingestion as ing
 
@@ -1031,7 +1681,7 @@ class IngestTextRequest(BaseModel):
 
 
 @app.post("/api/v1/ingest-text")
-def ingest_text_endpoint(req: IngestTextRequest):
+def ingest_text_endpoint(req: IngestTextRequest, _rbac: Any = Depends(require_coe_or_teacher)):
     """Direct Ingestion for written / pasted exam questions from the system."""
     import ingestion as ing
     if not req.content or len(req.content.strip()) < 5:
@@ -1079,7 +1729,10 @@ class PreviewQuestionsRequest(BaseModel):
 
 
 @app.post("/api/v1/preview-questions")
-async def preview_questions_endpoint(req: PreviewQuestionsRequest):
+async def preview_questions_endpoint(
+    req: PreviewQuestionsRequest,
+    _rbac: Any = Depends(require_coe_or_teacher),
+):
     """
     Teacher 'Last Glimpse' Review for Typed Questions:
     Extracts text, translates foreign text, auto-corrects spelling mistakes,
@@ -1098,11 +1751,7 @@ async def preview_questions_endpoint(req: PreviewQuestionsRequest):
             custom_cos=req.custom_cos,
             paper_mode=req.paper_mode or "theory"
         )
-        try:
-            sb_sync = ing.sync_questions_to_supabase(preview.get("questions", []), default_topic=req.subject)
-            preview["supabase_synced"] = sb_sync
-        except Exception as s_err:
-            print(f"  [☁️ SUPABASE] Preview questions auto-sync note: {s_err}")
+        preview["supabase_synced"] = 0
         return preview
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Preview generation failed: {str(e)}")
@@ -1174,7 +1823,8 @@ async def preview_upload_endpoint(
     file: Optional[UploadFile] = File(None),
     subject: Optional[str] = Form(None),
     custom_cos: Optional[str] = Form(None),
-    paper_mode: Optional[str] = Form("theory")
+    paper_mode: Optional[str] = Form("theory"),
+    _rbac: Any = Depends(require_coe_or_teacher),
 ):
     """
     Teacher 'Last Glimpse' Review for Uploaded Files (PDF/DOCX/Images):
@@ -1258,12 +1908,8 @@ async def preview_upload_endpoint(
     needs_review_count = sum(1 for q in parsed_questions if q.get("needs_review"))
     avg_conf = round(sum(q.get("ocr_confidence", 0.95) for q in parsed_questions) / max(len(parsed_questions), 1), 3)
 
-    # Auto-sync extracted questions to Supabase cloud vault table 'questions'
+    # Preview must NOT upload to Supabase before teacher confirmation (prevents duplicate QIDs)
     supabase_synced = 0
-    try:
-        supabase_synced = ing.sync_questions_to_supabase(parsed_questions, default_topic=detected_subj)
-    except Exception as s_err:
-        print(f"  [☁️ SUPABASE] Preview upload auto-sync note: {s_err}")
 
     return {
         "status": "SUCCESS",
@@ -1305,7 +1951,7 @@ def get_teacher_submissions_endpoint(teacher_id: str = "TR-101"):
 
 
 @app.get("/api/v1/controller/all-submissions")
-def get_controller_all_submissions_endpoint():
+def get_controller_all_submissions_endpoint(_rbac: Any = Depends(require_coe_or_teacher)):
     """
     Controller of Examinations (COE) Endpoint:
     Returns all faculty submissions grouped by department, year/class, semester, subject, and submitting teacher.
@@ -1316,7 +1962,10 @@ def get_controller_all_submissions_endpoint():
 
 
 @app.post("/api/v1/confirm-vault")
-def confirm_vault_endpoint(req: ConfirmVaultRequest):
+def confirm_vault_endpoint(
+    req: ConfirmVaultRequest,
+    _rbac: Any = Depends(require_coe_or_teacher),
+):
     """
     Teacher Confirms & Signs Verification Checkbox:
     Validates questions list, encrypts with AES-256-GCM + RSA-OAEP, stores into vault.db, and purges RAM.
@@ -1578,14 +2227,12 @@ def verify_admin_localhost(
 
 @app.get("/admin/provision/drives")
 def get_provision_drives(
-    request: Request,
-    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password")
+    _coe: Dict[str, Any] = Depends(require_coe),
 ):
     """
     Lists removable USB drives on the local machine for physical key provisioning.
     Restricted to localhost (127.0.0.1) and authorized COE Admin.
     """
-    verify_admin_localhost(request, x_admin_password)
     import provision_key
     drives = provision_key.list_removable_drives()
     return {
@@ -1596,8 +2243,12 @@ def get_provision_drives(
 
 
 class ProvisionRequest(BaseModel):
-    drive_path: str
+    drive_path: Optional[str] = None
     user_id: Optional[str] = "COE-CHIEF"
+    exam_title: Optional[str] = None
+    copies: Optional[int] = 1
+    operator_note: Optional[str] = ""
+    assigned_operator: Optional[str] = None
     print_job: Optional[Dict[str, Any]] = None
     difficulty_quota: Optional[Dict[str, int]] = None
     easy_pct: Optional[float] = None
@@ -1608,12 +2259,375 @@ class ProvisionRequest(BaseModel):
     topics: Optional[List[str]] = None
 
 
+class CreateOperatorRequest(BaseModel):
+    username: str
+    full_name: str = ""
+    password: str
+
+
+class OperatorLoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class OperatorPrintConfirmRequest(BaseModel):
+    password: str
+    printer_name: Optional[str] = None
+
+
+@app.post("/admin/operators")
+def create_print_operator(
+    req: CreateOperatorRequest,
+    _coe: Dict[str, Any] = Depends(require_coe),
+):
+    """COE-only route: Create a Print Operator account with PBKDF2 hash + wrapped ML-KEM-768 SK."""
+    from encryption_engine import crypto_core as _cc
+
+    uname = (req.username or "").strip().lower()
+    if len(uname) < 2 or " " in uname:
+        raise HTTPException(status_code=400, detail="Username must be at least 2 characters with no spaces.")
+    if not req.password or len(req.password) < 4:
+        raise HTTPException(status_code=400, detail="Password must be at least 4 characters.")
+
+    pwd_hash = hash_operator_password(req.password)
+    sk_buf = _load_active_mlkem_secret_key()
+    try:
+        wrapped_bundle = _cc.wrap_private_key(sk_buf, req.password)
+    finally:
+        _cc.scrub_bytearray(sk_buf)
+        del sk_buf
+        gc.collect()
+
+    created = _db_create_operator(uname, req.full_name, pwd_hash, wrapped_key_bundle=wrapped_bundle)
+    return {"status": "SUCCESS", "operator": created}
+
+
+@app.get("/admin/operators")
+def list_print_operators(_coe: Dict[str, Any] = Depends(require_coe)):
+    """COE-only route: List registered Print Operator accounts (password hashes omitted)."""
+    return {"status": "SUCCESS", "operators": _db_list_operators()}
+
+
+@app.delete("/admin/operators/{username}")
+def deactivate_print_operator(
+    username: str,
+    _coe: Dict[str, Any] = Depends(require_coe),
+):
+    """COE-only route: Deactivate a Print Operator login."""
+    ok = _db_deactivate_operator(username)
+    if not ok:
+        raise HTTPException(status_code=404, detail=f"Operator '{username}' not found.")
+    return {"status": "SUCCESS", "username": username.strip().lower(), "active": False}
+
+
+class AssignPrintJobRequest(BaseModel):
+    assigned_operator: str
+
+
+@app.get("/admin/print-jobs")
+def list_all_print_jobs(_coe: Dict[str, Any] = Depends(require_coe)):
+    """COE-only route: List all queued and completed print jobs across all operators."""
+    return {"status": "SUCCESS", "jobs": _db_list_all_print_jobs()}
+
+
+@app.post("/admin/print-jobs/{job_id}/unassign")
+def unassign_print_job(
+    job_id: str,
+    _coe: Dict[str, Any] = Depends(require_coe),
+):
+    """COE-only route: Unassign a pending print job from its current Print Operator and re-sign HMAC."""
+    import audit_log as _al
+
+    job = _db_get_print_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Print job '{job_id}' not found.")
+    if job.get("status") != "pending":
+        raise HTTPException(status_code=409, detail=f"Cannot unassign job '{job_id}': status is '{job.get('status')}'.")
+
+    signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip()
+    if not signing_key:
+        raise HTTPException(status_code=500, detail="JOB_SIGNING_KEY environment variable is not configured.")
+
+    prev_op = job.get("assigned_operator", "")
+    updated_job = dict(job)
+    updated_job["assigned_operator"] = ""
+    new_sig = _job_spec_mod.compute_job_hmac(updated_job, signing_key)
+    updated_job["signature"] = new_sig
+    updated_job["signature_valid"] = True
+
+    _db_update_print_job_assignment(job_id, "", new_sig)
+    try:
+        _al.append_audit_event(
+            "PRINT_JOB_UNASSIGNED",
+            {"job_id": job_id, "previous_operator": prev_op},
+        )
+    except Exception:
+        pass
+    return {"status": "SUCCESS", "job": updated_job}
+
+
+@app.post("/admin/print-jobs/{job_id}/assign")
+def assign_print_job(
+    job_id: str,
+    req: AssignPrintJobRequest,
+    _coe: Dict[str, Any] = Depends(require_coe),
+):
+    """COE-only route: Assign or reassign a pending print job to an active Print Operator and re-sign HMAC."""
+    import audit_log as _al
+
+    target_op = (req.assigned_operator or "").strip().lower()
+    if not target_op:
+        raise HTTPException(status_code=400, detail="assigned_operator is required.")
+
+    op_row = _db_get_operator(target_op)
+    if op_row is not None and not op_row.get("active", True):
+        raise HTTPException(status_code=400, detail=f"Print Operator '{target_op}' is deactivated.")
+
+    job = _db_get_print_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Print job '{job_id}' not found.")
+    if job.get("status") != "pending":
+        raise HTTPException(status_code=409, detail=f"Cannot assign job '{job_id}': status is '{job.get('status')}'.")
+
+    signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip()
+    if not signing_key:
+        raise HTTPException(status_code=500, detail="JOB_SIGNING_KEY environment variable is not configured.")
+
+    updated_job = dict(job)
+    updated_job["assigned_operator"] = target_op
+    new_sig = _job_spec_mod.compute_job_hmac(updated_job, signing_key)
+    updated_job["signature"] = new_sig
+    updated_job["signature_valid"] = True
+
+    _db_update_print_job_assignment(job_id, target_op, new_sig)
+    try:
+        _al.append_audit_event(
+            "PRINT_JOB_ASSIGNED",
+            {"job_id": job_id, "assigned_operator": target_op},
+        )
+    except Exception:
+        pass
+    return {"status": "SUCCESS", "job": updated_job}
+
+
+@app.post("/api/v1/operator/login")
+def operator_login(req: OperatorLoginRequest):
+    """Authenticate a Print Operator and issue a signed role='operator' session token."""
+    uname = (req.username or "").strip().lower()
+    op = _db_get_operator(uname)
+    if not op:
+        raise HTTPException(status_code=401, detail="Invalid operator username or password.")
+    if not op.get("active", False):
+        raise HTTPException(status_code=403, detail="Print Operator account has been deactivated by COE.")
+    if not verify_operator_password(req.password or "", op.get("password_hash", "")):
+        raise HTTPException(status_code=401, detail="Invalid operator username or password.")
+    token = create_operator_token(op["username"], op.get("full_name", op["username"]))
+    return {
+        "status": "SUCCESS",
+        "access_token": token,
+        "token_type": "bearer",
+        "role": "operator",
+        "username": op["username"],
+        "full_name": op.get("full_name", op["username"]),
+    }
+
+
+@app.get("/api/v1/operator/printers")
+def get_operator_printers(operator: Dict[str, Any] = Depends(require_operator)):
+    """Print Operator route: Return available Windows printers and driver readiness."""
+    from edge_node import paper_builder as _pb
+    info = _pb.list_available_printers()
+    return {
+        "status": "SUCCESS",
+        "username": operator["username"],
+        **info,
+    }
+
+
+@app.get("/api/v1/operator/jobs")
+def get_operator_jobs(operator: Dict[str, Any] = Depends(require_operator)):
+    """Print Operator route: Return pending and completed jobs assigned to the signed-in operator."""
+    jobs = _db_list_operator_jobs(operator["username"])
+    return {
+        "status": "SUCCESS",
+        "username": operator["username"],
+        "jobs": jobs,
+    }
+
+
+@app.post("/api/v1/operator/jobs/{job_id}/print")
+def execute_operator_print_job(
+    job_id: str,
+    req: OperatorPrintConfirmRequest,
+    operator: Dict[str, Any] = Depends(require_operator),
+):
+    """
+    Zero-Visibility In-RAM Print Execution Route:
+    1. Verifies job ownership and pending status.
+    2. Re-verifies canonical HMAC-SHA256 job signature and quota/copies bounds.
+    3. Unwraps operator's encrypted ML-KEM-768 private key into a RAM bytearray.
+    4. Selects stratified questions, decrypts in RAM, renders PDF via fpdf2 in RAM,
+       and dispatches silently to default Windows printer.
+    5. Scrubs all key, plaintext, and PDF buffers with 0x00 bytes in finally:.
+    6. Marks job completed and logs tamper-evident audit event without returning PDF or questions.
+    """
+    from cryptography.exceptions import InvalidTag
+    from encryption_engine import crypto_core as _cc
+    from edge_node import job_verify as _jv
+    from edge_node import selection as _sel
+    from edge_node import paper_builder as _pb
+    import audit_log as _al
+
+    job = _db_get_print_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Print job '{job_id}' not found.")
+
+    if job.get("assigned_operator", "").strip().lower() != operator["username"].strip().lower():
+        raise HTTPException(status_code=403, detail="Forbidden: Print job is not assigned to this operator.")
+
+    if job.get("status") != "pending":
+        raise HTTPException(status_code=409, detail=f"Print job '{job_id}' is already {job.get('status')} and locked.")
+
+    signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip()
+    if not signing_key:
+        raise HTTPException(status_code=500, detail="JOB_SIGNING_KEY environment variable is not configured.")
+
+    if not _job_spec_mod.verify_job_hmac(job, signing_key):
+        raise HTTPException(status_code=403, detail="Print job HMAC-SHA256 verification failed: potential DB tampering.")
+
+    try:
+        _jv.validate_difficulty_quota(job)
+        if int(job.get("copies", 0)) < 1:
+            raise _jv.JobVerificationError("copies must be >= 1")
+    except _jv.JobVerificationError as jve:
+        raise HTTPException(status_code=400, detail=f"Invalid print job specification: {jve}")
+
+    op_row = _db_get_operator(operator["username"])
+    if not op_row or not op_row.get("active", False):
+        raise HTTPException(status_code=403, detail="Print Operator account is deactivated.")
+
+    if not req.password or not verify_operator_password(req.password, op_row.get("password_hash", "")):
+        raise HTTPException(status_code=401, detail="Invalid operator password confirmation.")
+
+    sk_buf: Optional[bytearray] = None
+    try:
+        sk_buf = _cc.unwrap_private_key(op_row, req.password)
+    except (InvalidTag, ValueError):
+        raise HTTPException(status_code=401, detail="Invalid password: unable to unwrap ML-KEM-768 private key.")
+
+    decrypted_text_buffers: List[bytearray] = []
+    decrypted_questions: List[Dict[str, Any]] = []
+    pdf_buffer: Optional[bytearray] = None
+    selected_qids: List[str] = []
+
+    try:
+        all_rows = _fetch_vault_ciphertext_rows_in_ram()
+        topics = job.get("topics") or ["General"]
+        quota = job.get("difficulty_quota") or {"easy": 0, "medium": 0, "hard": 0}
+        sel_sections = [{"topic": t} for t in topics]
+
+        try:
+            selected_records, selected_qids = _sel.select_stratified_from_rows(
+                all_vault_rows=all_rows,
+                sections=sel_sections,
+                difficulty_quota=quota,
+                key_serial=f"OP-{operator['username']}",
+                job_id=job_id,
+                emit_shortfall_audit=False,
+            )
+        except _sel.VaultShortfallError as vse:
+            raise HTTPException(status_code=400, detail=str(vse))
+
+        for rec in selected_records:
+            try:
+                pt_str = _cc.decrypt_question(rec, sk_buf)
+            except InvalidTag:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Cryptographic decryption failed (InvalidTag): active secret key does not match vault ciphertexts.",
+                )
+            pt_buf = bytearray(pt_str.encode("utf-8"))
+            decrypted_text_buffers.append(pt_buf)
+            diff_lower = str(rec.get("difficulty", "medium")).strip().lower()
+            marks_val = 2 if diff_lower == "easy" else (10 if diff_lower == "hard" else 5)
+            decrypted_questions.append({
+                "qid": rec.get("qid"),
+                "text": pt_buf.decode("utf-8"),
+                "difficulty": rec.get("difficulty", "medium"),
+                "topic": rec.get("topic", "General"),
+                "marks": marks_val,
+            })
+
+        pdf_job_payload = {
+            "job_id": job["job_id"],
+            "exam_title": job["exam_title"],
+            "copies": job["copies"],
+            "sections": [
+                {
+                    "topic": ", ".join(topics),
+                    "easy": int(quota.get("easy", 0)),
+                    "medium": int(quota.get("medium", 0)),
+                    "hard": int(quota.get("hard", 0)),
+                }
+            ],
+        }
+        pdf_buffer = _pb.build_exam_pdf_in_memory(pdf_job_payload, decrypted_questions)
+        decrypted_questions.clear()
+
+        try:
+            if req.printer_name and req.printer_name.strip():
+                print_res = _pb.print_pdf_ram_silently(
+                    pdf_buffer,
+                    job["copies"],
+                    printer_name=req.printer_name.strip(),
+                )
+            else:
+                print_res = _pb.print_pdf_ram_silently(pdf_buffer, job["copies"])
+        except Exception as print_err:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Silent printer dispatch failed (fail-closed): {print_err}",
+            )
+    finally:
+        _cc.scrub_bytearray(sk_buf)
+        _cc.scrub_bytearray(pdf_buffer)
+        for tb in decrypted_text_buffers:
+            _cc.scrub_bytearray(tb)
+        decrypted_text_buffers.clear()
+        decrypted_questions.clear()
+        del sk_buf, pdf_buffer
+        gc.collect()
+
+    completed_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    _db_mark_print_job_completed(job_id, completed_at)
+    try:
+        _al.append_audit_event(
+            "PRINT_JOB_COMPLETED",
+            {
+                "job_id": job_id,
+                "operator": operator["username"],
+                "copies": int(job["copies"]),
+                "question_count": len(selected_qids),
+                "completed_at": completed_at,
+            },
+        )
+    except Exception as audit_err:
+        print(f"[AUDIT WARN] Failed logging PRINT_JOB_COMPLETED: {audit_err}")
+
+    return {
+        "status": "completed",
+        "job_id": job_id,
+        "copies": int(job["copies"]),
+    }
+
+
 @app.get("/api/v1/supabase-vault/questions")
 def get_supabase_vault_questions(
     topic: Optional[str] = None,
     difficulty: Optional[str] = None,
     limit: int = 50,
-    offset: int = 0
+    offset: int = 0,
+    _rbac: Any = Depends(require_coe_or_teacher),
 ):
     """
     Returns ciphertext question records from Supabase table 'questions'.
@@ -1646,14 +2660,12 @@ def get_supabase_vault_questions(
 
 @app.get("/admin/provision/topics")
 def get_provision_topics(
-    request: Request,
-    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password")
+    _coe: Dict[str, Any] = Depends(require_coe),
 ):
     """
     Queries distinct topic and subject values from Supabase and local SQLite vault.db.
     Returns all recognized topics and subjects so any faculty submission topic is available in the blueprint.
     """
-    verify_admin_localhost(request, x_admin_password)
     topics_set = set()
     
     # 1. Try Supabase cloud vault
@@ -1724,25 +2736,52 @@ def get_provision_topics(
 @app.post("/admin/provision/provision")
 def provision_physical_drive(
     req: ProvisionRequest,
-    request: Request,
-    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password")
+    _coe: Dict[str, Any] = Depends(require_coe),
 ):
     """
-    Provisions canonical ML-KEM-768 secret key and signed print_job.json onto an inserted USB pendrive.
-    Validates difficulty percentages/quotas against vault stock, signs difficulty_quota inside HMAC,
-    performs read-back SHA-256 and HMAC verification, and logs to tamper-evident audit log.
-    Restricted to localhost (127.0.0.1) and authorized COE Admin.
+    Creates a cryptographically signed print job in the `print_jobs` queue after validating
+    vault stock. Optionally provisions a physical USB key drive if `drive_path` is provided.
     """
-    verify_admin_localhost(request, x_admin_password)
     import provision_key
 
-    print_job_payload: Optional[Dict[str, Any]] = None
+    print_job_payload: Optional[Dict[str, Any]] = dict(req.print_job) if req.print_job is not None else {}
     has_top_level_quota = any(
         v is not None
         for v in (req.difficulty_quota, req.easy_pct, req.medium_pct, req.moderate_pct, req.hard_pct, req.total_questions)
     )
-    if req.print_job is not None or has_top_level_quota:
-        print_job_payload = dict(req.print_job) if req.print_job is not None else {}
+
+    eff_copies_raw = req.copies if req.copies is not None else print_job_payload.get("copies", 1)
+    try:
+        eff_copies = int(eff_copies_raw)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail=f"Invalid copies value: {eff_copies_raw!r}")
+    if eff_copies < 1:
+        raise HTTPException(status_code=400, detail="copies must be >= 1.")
+
+    eff_operator = str(
+        req.assigned_operator
+        if req.assigned_operator is not None
+        else (print_job_payload.get("assigned_operator") or "")
+    ).strip().lower()
+    if not req.drive_path and not eff_operator:
+        raise HTTPException(status_code=400, detail="assigned_operator is required when creating a print job.")
+    if eff_operator:
+        op_row = _db_get_operator(eff_operator)
+        if op_row is not None and not op_row.get("active", True):
+            raise HTTPException(status_code=400, detail=f"Print Operator '{eff_operator}' is deactivated.")
+
+    eff_exam_title = str(
+        req.exam_title or print_job_payload.get("exam_title") or "INTERNAL ASSESSMENT - I (IA-I) EXAMINATION SH-2026"
+    ).strip()
+    eff_note = str(
+        req.operator_note if req.operator_note is not None else (print_job_payload.get("operator_note") or "")
+    ).strip()
+
+    quota: Dict[str, int] = {"easy": 0, "medium": 0, "hard": 0}
+    resolved_total = 0
+    selected_topics: List[str] = []
+
+    if req.print_job is not None or has_top_level_quota or req.topics:
         eff_total = req.total_questions if req.total_questions is not None else print_job_payload.get("total_questions")
         eff_quota = req.difficulty_quota if req.difficulty_quota is not None else print_job_payload.get("difficulty_quota")
         eff_easy_pct = req.easy_pct if req.easy_pct is not None else print_job_payload.get("easy_pct")
@@ -1767,7 +2806,6 @@ def provision_physical_drive(
             raise HTTPException(status_code=400, detail=str(ve))
 
         # Determine selected topics for stock check
-        selected_topics: List[str] = []
         if req.topics:
             selected_topics = [str(t).strip() for t in req.topics if str(t).strip()]
         elif print_job_payload.get("topics"):
@@ -1782,7 +2820,7 @@ def provision_physical_drive(
         elif print_job_payload.get("subject"):
             selected_topics = [str(print_job_payload["subject"]).strip()]
 
-        # Validate vault stock before burning USB
+        # Validate vault stock before signing/queuing
         if resolved_total > 0:
             validate_vault_stock_for_quota(quota, selected_topics)
 
@@ -1830,9 +2868,52 @@ def provision_physical_drive(
 
         print_job_payload["difficulty_quota"] = quota
         print_job_payload["total_questions"] = resolved_total
-        # Strip transient pct fields so canonical print_job stays clean
-        for pct_k in ("easy_pct", "medium_pct", "moderate_pct", "hard_pct", "topics"):
+
+    signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip()
+    if not signing_key:
+        raise HTTPException(
+            status_code=500,
+            detail="JOB_SIGNING_KEY environment variable is not configured; cannot sign print job.",
+        )
+
+    queue_topics = selected_topics or [str(print_job_payload.get("subject") or "General")]
+    queue_job = _job_spec_mod.create_signed_queue_job(
+        {
+            "job_id": print_job_payload.get("job_id"),
+            "exam_title": eff_exam_title,
+            "topics": queue_topics,
+            "total_questions": resolved_total,
+            "difficulty_quota": quota,
+            "copies": eff_copies,
+            "operator_note": eff_note,
+            "assigned_operator": eff_operator,
+        },
+        signing_key=signing_key,
+        user_id=req.user_id or "COE-CHIEF",
+    )
+    _db_insert_print_job(queue_job)
+
+    if not req.drive_path:
+        return {
+            "status": "SUCCESS",
+            "queued": True,
+            "job_id": queue_job["job_id"],
+            "job": queue_job,
+            "message": f"Print job {queue_job['job_id']} signed and queued for {eff_operator}.",
+        }
+
+    # Optional legacy physical USB drive provisioning when drive_path is explicitly given
+    if req.print_job is not None or has_top_level_quota:
+        print_job_payload["job_id"] = queue_job["job_id"]
+        print_job_payload["exam_title"] = eff_exam_title
+        print_job_payload["copies"] = eff_copies
+        print_job_payload["operator_note"] = eff_note
+        print_job_payload["assigned_operator"] = eff_operator
+        print_job_payload["topics"] = queue_topics
+        for pct_k in ("easy_pct", "medium_pct", "moderate_pct", "hard_pct"):
             print_job_payload.pop(pct_k, None)
+    else:
+        print_job_payload = None
 
     try:
         res = provision_key.provision_drive(
@@ -1840,6 +2921,8 @@ def provision_physical_drive(
             user_id=req.user_id or "COE-CHIEF",
             print_job=print_job_payload
         )
+        if isinstance(res, dict):
+            res["queued_job"] = queue_job
         return res
     except PermissionError as pe:
         raise HTTPException(status_code=403, detail=str(pe))
@@ -1856,15 +2939,13 @@ def provision_physical_drive(
 @app.get("/admin/provision/debug")
 def debug_physical_drive(
     drive_path: str,
-    request: Request,
-    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password")
+    _coe: Dict[str, Any] = Depends(require_coe),
 ):
     """
     Diagnostic endpoint: Inspects an inserted USB pendrive and returns a full
     cryptographic verification report (secret_key SHA-256 match, key_metadata, print_job HMAC).
     Outputs formatted report to server terminal.
     """
-    verify_admin_localhost(request, x_admin_password)
     import provision_key
     try:
         res = provision_key.debug_drive_contents(drive_path)
@@ -1874,7 +2955,7 @@ def debug_physical_drive(
 
 
 @app.get("/api/v1/security-logs")
-def get_security_logs(limit: int = 50):
+def get_security_logs(limit: int = 50, _rbac: Any = Depends(require_coe_or_teacher)):
     """
     Returns live tamper-evident hash-chained security and audit logs
     from current system data (local_audit_log.jsonl).

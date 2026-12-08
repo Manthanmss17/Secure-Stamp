@@ -24,8 +24,11 @@ def compute_job_hmac(job_dict: Dict[str, Any], signing_key: str) -> str:
     if not signing_key or not isinstance(signing_key, str) or not signing_key.strip():
         raise ValueError("FATAL: Signing key cannot be empty.")
 
-    # Strip 'hmac' if present
-    job_payload = {k: v for k, v in job_dict.items() if k != "hmac"}
+    # Strip mutable status/signature/computed fields so DB status transitions & computed flags don't alter HMAC
+    job_payload = {
+        k: v for k, v in job_dict.items()
+        if k not in ("hmac", "signature", "status", "completed_at", "signature_valid")
+    }
 
     canonical_bytes = json.dumps(job_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     mac = hmac.new(signing_key.encode("utf-8"), canonical_bytes, hashlib.sha256).hexdigest()
@@ -39,13 +42,14 @@ def verify_job_hmac(job_dict: Dict[str, Any], signing_key: str) -> bool:
     """
     if not job_dict or not isinstance(job_dict, dict):
         return False
-    if "hmac" not in job_dict or not job_dict["hmac"]:
+    sig = job_dict.get("hmac") or job_dict.get("signature")
+    if not sig or not isinstance(sig, str):
         return False
     if not signing_key:
         return False
 
     expected_mac = compute_job_hmac(job_dict, signing_key)
-    return hmac.compare_digest(job_dict["hmac"], expected_mac)
+    return hmac.compare_digest(sig, expected_mac)
 
 
 DIFFICULTY_QUOTA_KEYS = ("easy", "medium", "hard")
@@ -238,13 +242,72 @@ def create_signed_job(
         "semester_name": str(job_params.get("semester_name", "Class / Sem: Final Year / VIII")).strip(),
         "branch_name": str(job_params.get("branch_name", "Information Technology")).strip(),
         "subject": subject_val or "Data Mining & Analytics",
+        "topics": [str(t).strip() for t in (job_params.get("topics") or cleaned_sections) if str(t).strip()],
         "sections": cleaned_sections,
         "total_questions": total_questions,
         "difficulty_quota": difficulty_quota,
         "copies": max(1, int(job_params.get("copies", 5))),
+        "operator_note": str(job_params.get("operator_note") or "").strip(),
+        "assigned_operator": str(job_params.get("assigned_operator") or "").strip(),
         "created_at": created_at,
         "provisioned_by": str(user_id or "COE-CHIEF").strip(),
     }
 
     job["hmac"] = compute_job_hmac(job, signing_key)
     return job
+
+
+def create_signed_queue_job(
+    job_params: Dict[str, Any],
+    signing_key: str,
+    user_id: str = "COE-CHIEF",
+) -> Dict[str, Any]:
+    """
+    Create a canonically signed print_jobs queue record binding exam_title, topics,
+    total_questions, difficulty_quota, copies, operator_note, and assigned_operator.
+    """
+    if not signing_key:
+        raise ValueError("JOB_SIGNING_KEY is required to sign a print queue job.")
+
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    job_id = str(job_params.get("job_id") or f"JOB-{now_utc.strftime('%Y%m%d%H%M%S')}").strip()
+    created_at = str(job_params.get("created_at") or now_utc.isoformat()).strip()
+
+    raw_topics = job_params.get("topics") or []
+    topics = [str(t).strip() for t in raw_topics if str(t).strip()]
+    if not topics:
+        topics = ["General"]
+
+    total_questions = int(job_params.get("total_questions") or 0)
+    quota_in = job_params.get("difficulty_quota")
+    if isinstance(quota_in, dict) and quota_in:
+        difficulty_quota = normalize_difficulty_quota(quota_in)
+    else:
+        difficulty_quota = normalize_difficulty_quota({
+            "easy": max(0, round(total_questions * 0.3)),
+            "medium": max(0, round(total_questions * 0.5)),
+            "hard": max(0, total_questions - round(total_questions * 0.3) - round(total_questions * 0.5)),
+        })
+
+    if total_questions <= 0:
+        total_questions = sum(difficulty_quota.values())
+
+    copies = int(job_params.get("copies", 1))
+    if copies < 1:
+        raise ValueError("copies must be >= 1")
+
+    record: Dict[str, Any] = {
+        "job_id": job_id,
+        "exam_title": str(job_params.get("exam_title") or "EXAMINATION PAPER").strip(),
+        "topics": topics,
+        "total_questions": int(total_questions),
+        "difficulty_quota": difficulty_quota,
+        "copies": copies,
+        "operator_note": str(job_params.get("operator_note") or "").strip(),
+        "assigned_operator": str(job_params.get("assigned_operator") or "").strip(),
+        "status": str(job_params.get("status") or "pending").strip(),
+        "created_at": created_at,
+        "completed_at": job_params.get("completed_at"),
+    }
+    record["signature"] = compute_job_hmac(record, signing_key)
+    return record

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Toaster, toast } from 'react-hot-toast';
-import { api } from './lib/api';
+import { api, setOperatorToken } from './lib/api';
 import './App.css';
 
 // ── ICON MAP ──────────────────────────────────────────────────────────────────
@@ -113,8 +113,475 @@ const PRESET_FACULTY = [
 ];
 
 // ── DEDICATED SEPARATE LOGIN PAGE ───────────────────────────────────────────
+function PrintOperatorPortal({ user, serverOnline, onLogout }) {
+  const [jobs, setJobs] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [confirmJob, setConfirmJob] = useState(null);
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [printingJobId, setPrintingJobId] = useState('');
+  const [lastPrintBanner, setLastPrintBanner] = useState('');
+  const [printers, setPrinters] = useState([]);
+  const [selectedPrinter, setSelectedPrinter] = useState('');
+  const [printersLoading, setPrintersLoading] = useState(false);
+  const [printerCaps, setPrinterCaps] = useState({ gdi_ready: true, sumatra_ready: false });
+
+  const fetchPrinters = useCallback(async () => {
+    if (!serverOnline) return;
+    setPrintersLoading(true);
+    try {
+      const res = await api.getOperatorPrinters();
+      const list = res.printers || [];
+      setPrinters(list);
+      setPrinterCaps({
+        gdi_ready: Boolean(res.gdi_ready),
+        sumatra_ready: Boolean(res.sumatra_ready),
+      });
+      setSelectedPrinter(prev => {
+        if (prev && list.some(p => p.name === prev)) return prev;
+        return res.default_printer || (list[0]?.name || '');
+      });
+    } catch {
+      // ignore if offline
+    } finally {
+      setPrintersLoading(false);
+    }
+  }, [serverOnline]);
+
+  const fetchJobs = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const res = await api.getOperatorJobs();
+      setJobs(res.jobs || []);
+    } catch (err) {
+      setErrorMsg(err.message || 'Failed to load assigned print jobs');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (serverOnline) {
+      fetchJobs();
+      fetchPrinters();
+    }
+  }, [serverOnline, fetchJobs, fetchPrinters]);
+
+  const handleConfirmPrint = async (e) => {
+    e.preventDefault();
+    if (!confirmJob || !confirmPassword) return;
+    const targetJob = confirmJob;
+    const pwd = confirmPassword;
+    const targetPrinter = selectedPrinter || null;
+    setConfirmPassword('');
+    setPrintingJobId(targetJob.job_id);
+    setErrorMsg('');
+    try {
+      const res = await api.executeOperatorPrint(targetJob.job_id, pwd, targetPrinter);
+      const sentCopies = res.copies ?? targetJob.copies;
+      const msg = `Sent ${sentCopies} copies directly to printer${targetPrinter ? ` (${targetPrinter})` : ''} — Job Locked`;
+      setLastPrintBanner(`${targetJob.job_id}: ${msg}`);
+      toast.success(msg);
+      setConfirmJob(null);
+      setJobs(prev =>
+        prev.map(j => (j.job_id === targetJob.job_id ? { ...j, status: 'completed' } : j))
+      );
+      await fetchJobs();
+    } catch (err) {
+      const errText = err.message || 'Silent print failed';
+      setErrorMsg(errText);
+      toast.error(errText);
+    } finally {
+      setPrintingJobId('');
+    }
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+      {/* Password Confirmation Modal for Key Unwrapping & Silent Printing */}
+      {confirmJob && (
+        <div
+          className="modal-overlay"
+          onClick={() => {
+            if (!printingJobId) {
+              setConfirmJob(null);
+              setConfirmPassword('');
+            }
+          }}
+        >
+          <div
+            className="modal"
+            onClick={e => e.stopPropagation()}
+            style={{
+              maxWidth: 460,
+              background: '#FFFFFF',
+              borderRadius: 16,
+              border: '1px solid #E2E8F0',
+              padding: 24,
+              boxShadow: '0 20px 40px -10px rgba(15, 23, 42, 0.25)'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 14 }}>
+              <div style={{ width: 42, height: 42, borderRadius: 12, background: '#DBEAFE', color: '#1D4ED8', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 20 }}>
+                🔐
+              </div>
+              <div>
+                <div style={{ fontSize: 16, fontWeight: 800, color: '#0F172A' }}>Authorize Ephemeral RAM Printing</div>
+                <div style={{ fontSize: 12, color: '#64748B' }}>{confirmJob.job_id} · {confirmJob.copies} {confirmJob.copies === 1 ? 'Copy' : 'Copies'}</div>
+              </div>
+            </div>
+
+            <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 10, padding: '10px 12px', fontSize: 12.5, color: '#334155', marginBottom: 14, lineHeight: 1.5 }}>
+              Confirm your Print Operator password to unwrap the ML-KEM-768 private key in volatile RAM, decrypt &amp; render directly to the Windows printer, and scrub memory buffers immediately.
+            </div>
+
+            <form onSubmit={handleConfirmPrint} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                  <label className="input-label" style={{ fontSize: 12, fontWeight: 700, color: '#334155', margin: 0 }}>
+                    Select Windows Printer
+                  </label>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ fontSize: 11, padding: '2px 8px', border: '1px solid #CBD5E1', borderRadius: 6 }}
+                    onClick={fetchPrinters}
+                    disabled={printersLoading}
+                  >
+                    {printersLoading ? '↻ Scanning...' : '↻ Refresh Printers'}
+                  </button>
+                </div>
+                <select
+                  className="inp"
+                  value={selectedPrinter}
+                  onChange={e => setSelectedPrinter(e.target.value)}
+                  style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1.5px solid #93C5FD', background: '#F8FAFC', fontWeight: 700, fontSize: 13 }}
+                >
+                  {printers.length === 0 ? (
+                    <option value="">Default Windows Printer</option>
+                  ) : (
+                    printers.map(p => (
+                      <option key={p.name} value={p.name}>
+                        🖨️ {p.name}{p.default ? ' (Default)' : ''}{p.port ? ` [${p.port}]` : ''}
+                      </option>
+                    ))
+                  )}
+                </select>
+                {!printerCaps.gdi_ready && !printerCaps.sumatra_ready && (
+                  <div style={{ marginTop: 6, background: '#FFFBEB', border: '1px solid #F59E0B', borderRadius: 8, padding: '7px 10px', fontSize: 11.5, color: '#92400E', lineHeight: 1.4 }}>
+                    ⚠️ Silent driver unavailable: install <code>pywin32</code> in <code>.venv</code> or set <code>SUMATRA_PATH</code> in <code>.env</code> so printing can dispatch cleanly.
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="input-label" style={{ fontSize: 12, fontWeight: 700, color: '#334155' }}>
+                  Operator Password Confirmation
+                </label>
+                <input
+                  type="password"
+                  className="inp"
+                  autoFocus
+                  required
+                  value={confirmPassword}
+                  onChange={e => setConfirmPassword(e.target.value)}
+                  placeholder="Re-enter your Print Operator password"
+                  style={{ width: '100%', padding: '10px 12px', borderRadius: 8, border: '1px solid #CBD5E1' }}
+                />
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={Boolean(printingJobId)}
+                  onClick={() => {
+                    setConfirmJob(null);
+                    setConfirmPassword('');
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={Boolean(printingJobId) || !confirmPassword}
+                  style={{
+                    background: 'linear-gradient(135deg, #2563EB, #1D4ED8)',
+                    color: '#FFFFFF',
+                    fontWeight: 800,
+                    padding: '9px 18px',
+                    borderRadius: 10
+                  }}
+                >
+                  {printingJobId ? '🖨️ Decrypting & Printing in RAM...' : `🖨️ Print ${confirmJob.copies} Copies Now`}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* Top Operator Bar */}
+      <div style={{
+        background: 'linear-gradient(135deg, #0F172A 0%, #1E293B 100%)',
+        color: '#FFFFFF',
+        borderRadius: 16,
+        padding: '18px 24px',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        flexWrap: 'wrap',
+        gap: 14,
+        boxShadow: '0 10px 25px -5px rgba(15, 23, 42, 0.25)'
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+          <div style={{
+            width: 46,
+            height: 46,
+            borderRadius: 12,
+            background: 'rgba(16, 185, 129, 0.16)',
+            border: '1px solid rgba(16, 185, 129, 0.45)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontSize: 22
+          }}>
+            🖨️
+          </div>
+          <div>
+            <div style={{ fontSize: 18, fontWeight: 800, letterSpacing: '-0.01em' }}>
+              SecureStamp Print Operator Station
+            </div>
+            <div style={{ fontSize: 12.5, color: '#CBD5E1', marginTop: 2 }}>
+              Operator: <strong style={{ color: '#34D399' }}>{user?.name || user?.username}</strong> (@{user?.username || user?.id}) · Isolated Windows Print Queue (No Vault Access)
+            </div>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span className={`badge ${serverOnline ? 'badge-online' : 'badge-offline'}`}>
+            <span className="pulse-dot" />
+            {serverOnline ? 'QUEUE ONLINE' : 'OFFLINE'}
+          </span>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            style={{ background: 'rgba(255,255,255,0.1)', color: '#FFFFFF', border: '1px solid rgba(255,255,255,0.2)', padding: '8px 14px', borderRadius: 10, fontSize: 12.5, fontWeight: 700 }}
+            onClick={fetchJobs}
+            disabled={loading || !serverOnline}
+          >
+            {loading ? '↻ Refreshing...' : '↻ Refresh Queue'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            style={{ background: 'rgba(244,63,94,0.15)', color: '#FDA4AF', border: '1px solid rgba(244,63,94,0.35)', padding: '8px 14px', borderRadius: 10, fontSize: 12.5, fontWeight: 700 }}
+            onClick={onLogout}
+          >
+            Sign Out
+          </button>
+        </div>
+      </div>
+
+      {/* Zero-Trust Notice */}
+      <div style={{
+        background: '#EFF6FF',
+        border: '1px solid #BFDBFE',
+        borderRadius: 12,
+        padding: '12px 16px',
+        fontSize: 12.5,
+        color: '#1E40AF',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        flexWrap: 'wrap',
+        gap: 10
+      }}>
+        <span>🔒 <strong>Zero-Trust Print Isolation:</strong> Operators can view only assigned signed print jobs. Exam questions, PDFs, vault inventory, and COE controls remain cryptographically inaccessible.</span>
+        <span style={{ fontWeight: 800 }}>Assigned Jobs: {jobs.length}</span>
+      </div>
+
+      {lastPrintBanner && (
+        <div style={{ background: '#ECFDF5', border: '1.5px solid #10B981', color: '#065F46', borderRadius: 12, padding: '12px 16px', fontSize: 13, fontWeight: 800, display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span>🔒</span>
+          <span>{lastPrintBanner}</span>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div style={{ background: '#FFF1F2', border: '1px solid #FECDD3', color: '#BE123C', borderRadius: 12, padding: '12px 16px', fontSize: 13, fontWeight: 600 }}>
+          ⚠️ {errorMsg}
+        </div>
+      )}
+
+      {loading && jobs.length === 0 ? (
+        <div style={{ background: '#FFFFFF', borderRadius: 16, border: '1px solid #E2E8F0', padding: 36, textAlign: 'center', color: '#64748B', fontSize: 14 }}>
+          Loading assigned print jobs...
+        </div>
+      ) : jobs.length === 0 ? (
+        <div style={{ background: '#FFFFFF', borderRadius: 16, border: '1px dashed #CBD5E1', padding: 40, textAlign: 'center', color: '#64748B' }}>
+          <div style={{ fontSize: 32, marginBottom: 8 }}>📭</div>
+          <div style={{ fontSize: 16, fontWeight: 800, color: '#0F172A' }}>No Print Jobs Assigned Yet</div>
+          <div style={{ fontSize: 13, marginTop: 4 }}>
+            Jobs queued by the Controller of Examinations for <strong>@{user?.username || user?.id}</strong> will appear here.
+          </div>
+        </div>
+      ) : (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 16 }}>
+          {jobs.map(job => {
+            const quota = job.difficulty_quota || { easy: 0, medium: 0, hard: 0 };
+            const isCompleted = job.status === 'completed';
+            return (
+              <div
+                key={job.job_id}
+                style={{
+                  background: '#FFFFFF',
+                  borderRadius: 16,
+                  border: `1.5px solid ${job.signature_valid === false ? '#FDA4AF' : '#E2E8F0'}`,
+                  padding: '20px',
+                  boxShadow: '0 6px 18px -4px rgba(15, 23, 42, 0.06)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 14
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+                  <div>
+                    <div style={{ fontSize: 11, fontWeight: 800, color: '#64748B', letterSpacing: '0.04em' }}>
+                      {job.job_id}
+                    </div>
+                    <h3 style={{ margin: '3px 0 0', fontSize: 16, fontWeight: 800, color: '#0F172A', lineHeight: 1.3 }}>
+                      {job.exam_title}
+                    </h3>
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, flexShrink: 0 }}>
+                    <span style={{
+                      background: isCompleted ? '#DCFCE7' : '#DBEAFE',
+                      color: isCompleted ? '#166534' : '#1D4ED8',
+                      padding: '4px 10px',
+                      borderRadius: 999,
+                      fontSize: 11.5,
+                      fontWeight: 800
+                    }}>
+                      🖨️ {job.copies} {job.copies === 1 ? 'Copy' : 'Copies'}
+                    </span>
+                    <span style={{
+                      background: isCompleted ? '#F0FDF4' : '#FEF3C7',
+                      color: isCompleted ? '#15803D' : '#B45309',
+                      padding: '2px 8px',
+                      borderRadius: 6,
+                      fontSize: 10.5,
+                      fontWeight: 800,
+                      textTransform: 'uppercase'
+                    }}>
+                      {job.status}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Highlighted Operator Note Banner */}
+                {job.operator_note && (
+                  <div style={{
+                    background: '#FFFBEB',
+                    border: '1.5px solid #F59E0B',
+                    borderRadius: 10,
+                    padding: '10px 12px',
+                    fontSize: 12.5,
+                    color: '#92400E',
+                    fontWeight: 700,
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: 8
+                  }}>
+                    <span>📌</span>
+                    <div>
+                      <div style={{ fontSize: 10.5, textTransform: 'uppercase', letterSpacing: '0.04em', color: '#B45309', marginBottom: 2 }}>
+                        COE Operator Instructions
+                      </div>
+                      <div style={{ fontWeight: 600 }}>{job.operator_note}</div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Topics */}
+                <div>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: '#64748B', marginBottom: 6 }}>EXAM TOPICS</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {(job.topics || []).map((t, i) => (
+                      <span key={i} style={{ background: '#F1F5F9', color: '#334155', padding: '4px 9px', borderRadius: 6, fontSize: 11.5, fontWeight: 700 }}>
+                        📚 {t}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Difficulty Quota */}
+                <div style={{ background: '#F8FAFC', borderRadius: 10, padding: '10px 12px', border: '1px solid #E2E8F0' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: '#64748B' }}>DIFFICULTY QUOTA</span>
+                    <span style={{ fontSize: 11.5, fontWeight: 800, color: '#0F172A' }}>{job.total_questions} Questions</span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, textAlign: 'center', fontSize: 12 }}>
+                    <div style={{ background: '#F0FDF4', color: '#15803D', padding: '5px 6px', borderRadius: 6, fontWeight: 800 }}>
+                      Easy: {quota.easy ?? 0}
+                    </div>
+                    <div style={{ background: '#FEFCE8', color: '#B45309', padding: '5px 6px', borderRadius: 6, fontWeight: 800 }}>
+                      Medium: {quota.medium ?? 0}
+                    </div>
+                    <div style={{ background: '#FFF1F2', color: '#BE123C', padding: '5px 6px', borderRadius: 6, fontWeight: 800 }}>
+                      Hard: {quota.hard ?? 0}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Footer & Start Printing Placeholder */}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 4, borderTop: '1px solid #F1F5F9', gap: 10 }}>
+                  <span style={{
+                    fontSize: 11,
+                    fontWeight: 800,
+                    color: job.signature_valid === false ? '#DC2626' : '#059669'
+                  }}>
+                    {job.signature_valid === false ? '⛔ HMAC TAMPER DETECTED' : '✅ HMAC-SHA256 Signed'}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    style={{
+                      padding: '8px 16px',
+                      borderRadius: 10,
+                      fontSize: 12.5,
+                      fontWeight: 800,
+                      background: isCompleted ? '#94A3B8' : 'linear-gradient(135deg, #2563EB, #1D4ED8)',
+                      color: '#FFFFFF',
+                      cursor: (isCompleted || Boolean(printingJobId) || job.signature_valid === false) ? 'not-allowed' : 'pointer'
+                    }}
+                    disabled={isCompleted || Boolean(printingJobId) || job.signature_valid === false}
+                    onClick={() => {
+                      setConfirmPassword('');
+                      setConfirmJob(job);
+                      fetchPrinters();
+                    }}
+                  >
+                    🖨️ {printingJobId === job.job_id
+                      ? 'Printing in RAM...'
+                      : isCompleted
+                        ? `Sent ${job.copies} copies directly to printer — Job Locked`
+                        : 'Start Printing'}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
-  const [role, setRole] = useState('teacher'); // 'teacher' | 'admin'
+  const [role, setRole] = useState('teacher'); // 'teacher' | 'admin' | 'operator'
   const [selectedFacultyIdx, setSelectedFacultyIdx] = useState(0);
   const [customFaculty, setCustomFaculty] = useState({
     id: 'TR-105',
@@ -129,6 +596,9 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
   const [isCustom, setIsCustom] = useState(false);
   const [pin, setPin] = useState('1234');
   const [adminKey, setAdminKey] = useState('1234');
+  const [opUsername, setOpUsername] = useState('');
+  const [opPassword, setOpPassword] = useState('');
+  const [opLoading, setOpLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   const handleTeacherSubmit = (e) => {
@@ -176,6 +646,7 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
       setErrorMsg('Invalid Controller of Examinations Security Key. (Default Key: 1234)');
       return;
     }
+    setOperatorToken('');
     onLogin({
       role: 'admin',
       id: 'COE-CHIEF',
@@ -184,6 +655,31 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
       college: "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts",
       academicRole: 'Controller of Examinations (COE)'
     });
+  };
+
+  const handleOperatorSubmit = async (e) => {
+    e.preventDefault();
+    setErrorMsg('');
+    if (!opUsername.trim() || !opPassword) {
+      setErrorMsg('Please enter your Print Operator username and password.');
+      return;
+    }
+    setOpLoading(true);
+    try {
+      const res = await api.operatorLogin(opUsername.trim(), opPassword);
+      onLogin({
+        role: 'operator',
+        id: res.username,
+        username: res.username,
+        name: res.full_name || res.username,
+        dept: 'Secure Print Room',
+        academicRole: 'Authorized Print Operator',
+      });
+    } catch (err) {
+      setErrorMsg(err.message || 'Print Operator login failed.');
+    } finally {
+      setOpLoading(false);
+    }
   };
 
   return (
@@ -198,7 +694,7 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
       <div className="login-card">
         <div className="login-header">
           <div className="login-icon-badge">
-            {role === 'teacher' ? '👩‍🏫' : '🏛️'}
+            {role === 'teacher' ? '👩‍🏫' : role === 'operator' ? '🖨️' : '🏛️'}
           </div>
           <h1 className="login-title">PROJECT SECURESTAMP</h1>
           <p className="login-subtitle">
@@ -221,6 +717,13 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
             onClick={() => { setRole('admin'); setErrorMsg(''); }}
           >
             🏛️ Controller of Exams (COE)
+          </button>
+          <button
+            type="button"
+            className={`login-role-tab ${role === 'operator' ? 'active' : ''}`}
+            onClick={() => { setRole('operator'); setErrorMsg(''); }}
+          >
+            🖨️ Print Operator Login
           </button>
         </div>
 
@@ -365,6 +868,50 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
 
             <button type="submit" className="btn btn-primary" style={{ padding: '13px 20px', fontSize: 14, fontWeight: 700, justifyContent: 'center' }}>
               <span>📝</span> Enter Question Setting Portal
+            </button>
+          </form>
+        ) : role === 'operator' ? (
+          <form onSubmit={handleOperatorSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+            <div style={{ background: 'rgba(16, 185, 129, 0.08)', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: 12, padding: 14, fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+              <div style={{ fontWeight: 700, color: '#059669', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span>🖨️</span> Isolated Print Operator Station
+              </div>
+              <div>
+                View only the signed print jobs assigned to your account. Access to question banks, PDF previews, and COE administrative routes is blocked.
+              </div>
+            </div>
+
+            <div className="form-group">
+              <label className="input-label">Operator Username</label>
+              <input
+                className="inp"
+                type="text"
+                value={opUsername}
+                onChange={e => setOpUsername(e.target.value)}
+                placeholder="e.g. printer_room_1"
+                required
+              />
+            </div>
+
+            <div className="form-group">
+              <label className="input-label">Operator Password</label>
+              <input
+                className="inp"
+                type="password"
+                value={opPassword}
+                onChange={e => setOpPassword(e.target.value)}
+                placeholder="Enter your Print Operator password"
+                required
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={opLoading || !serverOnline}
+              className="btn btn-primary"
+              style={{ padding: '13px 20px', fontSize: 14, fontWeight: 700, justifyContent: 'center', background: 'linear-gradient(135deg, #059669, #0D9488)' }}
+            >
+              <span>🖨️</span> {opLoading ? 'Authenticating...' : 'Sign In to Print Operator Queue'}
             </button>
           </form>
         ) : (
@@ -681,24 +1228,27 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (serverOnline) {
+    if (serverOnline && currentUser?.role !== 'operator') {
       refreshSecurityLogs();
       const interval = setInterval(refreshSecurityLogs, 5000);
       return () => clearInterval(interval);
     }
-  }, [serverOnline, refreshSecurityLogs]);
+  }, [serverOnline, currentUser, refreshSecurityLogs]);
 
-  // Load vault stats
+  // Load vault stats (skip for Print Operators to respect strict RBAC)
   const refreshVault = useCallback(async () => {
+    if (currentUser?.role === 'operator') return;
     try {
       const data = await api.getVaultStats();
       setVaultStats(data);
     } catch (e) {
       addLog('ERROR', `Vault fetch failed: ${e.message}`);
     }
-  }, [addLog]);
+  }, [addLog, currentUser]);
 
-  useEffect(() => { if (serverOnline) refreshVault(); }, [serverOnline, refreshVault]);
+  useEffect(() => {
+    if (serverOnline && currentUser?.role !== 'operator') refreshVault();
+  }, [serverOnline, currentUser, refreshVault]);
 
   const handleLogin = (user) => {
     setCurrentUser(user);
@@ -715,17 +1265,19 @@ export default function App() {
   const handleLogout = () => {
     setCurrentUser(null);
     localStorage.removeItem('securestamp_auth_user');
+    setOperatorToken('');
     toast('Logged out of session', { icon: '👋' });
     addLog('SYSTEM', 'User session terminated. Logged out.');
   };
 
-  // Admin tabs (COE Console: Department Submissions, Blueprint, Blind Vault, Entropy & Server, Edge Print Node)
+  // Admin tabs (COE Console: Department Submissions, Blueprint, Blind Vault, Entropy & Server, Edge Print Node, Queued Print Jobs)
   const adminTabs = [
     { id: 'submissions', label: 'Department Submissions', title: 'Department Submissions', icon: '📁' },
     { id: 'blueprint',   label: 'Exam Blueprint',         title: 'Exam Blueprint',         icon: '📐' },
     { id: 'vault',       label: 'Blind Vault Registry',   title: 'Blind Vault Registry',   icon: '🔐' },
     { id: 'entropy',     label: 'Entropy & Server',       title: 'Entropy & Server',       icon: '🎲' },
     { id: 'edge',        label: 'Edge Print Node',        title: 'Edge Print Node',        icon: '🖨️' },
+    { id: 'queue',       label: 'Queued Print Jobs',      title: 'Queued Print Jobs',      icon: '📋' },
   ];
 
   // ── 1. IF NOT LOGGED IN: SHOW SEPARATE LOGIN PAGE ──
@@ -750,7 +1302,28 @@ export default function App() {
     );
   }
 
-  // ── 2. IF TEACHER: SHOW ACADEMIC 3-COLUMN DASHBOARD (MATCHING USER REFERENCE DESIGN) ──
+  // ── 2. IF PRINT OPERATOR: SHOW STRICTLY ISOLATED PRINT QUEUE PORTAL ONLY ──
+  if (currentUser.role === 'operator') {
+    return (
+      <div style={{ maxWidth: 1180, margin: '0 auto', padding: '20px' }}>
+        <Toaster
+          position="top-right"
+          toastOptions={{
+            style: { background: '#0F172A', color: '#F8FAFC', border: '1px solid #334155', fontWeight: 600, fontSize: '13px' },
+            success: { iconTheme: { primary: '#10B981', secondary: '#0F172A' } },
+            error: { iconTheme: { primary: '#F43F5E', secondary: '#0F172A' } },
+          }}
+        />
+        <PrintOperatorPortal
+          user={currentUser}
+          serverOnline={serverOnline}
+          onLogout={handleLogout}
+        />
+      </div>
+    );
+  }
+
+  // ── 3. IF TEACHER: SHOW ACADEMIC 3-COLUMN DASHBOARD (MATCHING USER REFERENCE DESIGN) ──
   if (currentUser.role === 'teacher') {
     return (
       <div style={{ maxWidth: 1600, margin: '0 auto', padding: '16px 20px' }}>
@@ -1122,6 +1695,7 @@ export default function App() {
               {activeTab === 'vault' && 'Cryptographic Blind Vault Registry'}
               {activeTab === 'entropy' && 'Physical Entropy & Noise Server'}
               {activeTab === 'edge' && 'Edge Print Node & Physical Key Provisioning'}
+              {activeTab === 'queue' && 'Queued Exam Papers & Operator Assignments'}
             </h1>
             <div className="academic-topbar-right">
               <span className={`badge ${serverOnline ? 'badge-online' : 'badge-offline'}`}>
@@ -1381,6 +1955,13 @@ export default function App() {
                   autoDurationEnabled={autoDurationEnabled}
                   setAutoDurationEnabled={setAutoDurationEnabled}
                   currentUser={currentUser}
+                />
+              )}
+              {activeTab === 'queue' && (
+                <QueuedPrintJobsTab
+                  serverOnline={serverOnline}
+                  addLog={addLog}
+                  onGoToEdge={() => setActiveTab('edge')}
                 />
               )}
             </div>
@@ -8276,6 +8857,16 @@ function PhysicalKeyProvisioningCard({
   const [jobBranch, setJobBranch] = useState(defaultBranch);
   const [jobSubject, setJobSubject] = useState(defaultSubject);
   const [jobCopies, setJobCopies] = useState(5);
+  const [operators, setOperators] = useState([]);
+  const [opsLoading, setOpsLoading] = useState(false);
+  const [newOpUsername, setNewOpUsername] = useState('');
+  const [newOpFullName, setNewOpFullName] = useState('');
+  const [newOpPassword, setNewOpPassword] = useState('');
+  const [creatingOp, setCreatingOp] = useState(false);
+  const [assignedOperator, setAssignedOperator] = useState('');
+  const [operatorNote, setOperatorNote] = useState('');
+  const [queueLoading, setQueueLoading] = useState(false);
+  const [queueResult, setQueueResult] = useState(null);
   const [vaultTopics, setVaultTopics] = useState([
     'Data Mining & Analytics',
     'General',
@@ -8687,6 +9278,101 @@ function PhysicalKeyProvisioningCard({
     }
   }, [serverOnline, adminPassword]);
 
+  const loadOperators = useCallback(async () => {
+    if (!serverOnline) return;
+    setOpsLoading(true);
+    try {
+      const res = await api.listOperators(adminPassword);
+      const list = res.operators || [];
+      setOperators(list);
+      setAssignedOperator(prev => {
+        if (!prev) return '';
+        const stillActive = list.some(o => o.active && o.username === prev);
+        return stillActive ? prev : '';
+      });
+    } catch {
+      // Ignore until valid adminPassword
+    } finally {
+      setOpsLoading(false);
+    }
+  }, [serverOnline, adminPassword]);
+
+  useEffect(() => {
+    loadOperators();
+  }, [loadOperators]);
+
+  const handleCreateOperator = async (e) => {
+    e.preventDefault();
+    if (!newOpUsername.trim() || !newOpPassword) {
+      toast.error('Enter operator username and password');
+      return;
+    }
+    setCreatingOp(true);
+    try {
+      const res = await api.createOperator(
+        { username: newOpUsername.trim(), full_name: newOpFullName.trim(), password: newOpPassword },
+        adminPassword
+      );
+      toast.success(`Print Operator '${res.operator.username}' created!`);
+      setNewOpUsername('');
+      setNewOpFullName('');
+      setNewOpPassword('');
+      setAssignedOperator(res.operator.username);
+      await loadOperators();
+    } catch (err) {
+      toast.error(err.message || 'Failed to create operator');
+    } finally {
+      setCreatingOp(false);
+    }
+  };
+
+  const handleDeactivateOperator = async (uname) => {
+    try {
+      await api.deactivateOperator(uname, adminPassword);
+      toast.success(`Operator '${uname}' deactivated`);
+      await loadOperators();
+    } catch (err) {
+      toast.error(err.message || 'Failed to deactivate operator');
+    }
+  };
+
+  const executeQueuePrintJob = async () => {
+    if (!assignedOperator.trim()) {
+      toast.error('Select or assign a Print Operator first');
+      return;
+    }
+    if (!isQuotaValid) {
+      toast.error('Verify difficulty quota & vault stock before queuing');
+      return;
+    }
+    setQueueLoading(true);
+    setErrorMsg('');
+    setQueueResult(null);
+    try {
+      const res = await api.createPrintJob(
+        {
+          user_id: currentUser?.id || 'COE-CHIEF',
+          exam_title: jobExamTitle,
+          topics: selectedTopicsList,
+          total_questions: totalQuestionsPerPaper,
+          difficulty_quota: activeQuota,
+          copies: Math.max(1, parseInt(jobCopies) || 1),
+          operator_note: operatorNote,
+          assigned_operator: assignedOperator.trim(),
+        },
+        adminPassword
+      );
+      setQueueResult(res.job || res);
+      toast.success(`Signed print job queued for @${assignedOperator.trim()}!`);
+      addLog('PROVISION', `Signed print job ${res.job_id} queued for operator '${assignedOperator.trim()}' (${jobCopies} copies)`);
+    } catch (err) {
+      setErrorMsg(err.message || 'Failed to queue print job');
+      toast.error(err.message || 'Failed to queue print job');
+    } finally {
+      setQueueLoading(false);
+    }
+  };
+
   const handleDebug = async (targetDrive = null) => {
     const driveToInspect = targetDrive || selectedDrive;
     if (!driveToInspect) {
@@ -8759,6 +9445,10 @@ function PhysicalKeyProvisioningCard({
         userId,
         printJobPayload,
         {
+          exam_title: jobExamTitle,
+          copies: Math.max(1, parseInt(jobCopies) || 5),
+          operator_note: operatorNote,
+          assigned_operator: assignedOperator || 'USB-KIOSK',
           difficulty_quota: activeQuota,
           total_questions: totalQuestionsPerPaper,
           topics: selectedTopicsList,
@@ -8939,6 +9629,152 @@ function PhysicalKeyProvisioningCard({
           <span style={{ fontWeight: 600 }}>{errorMsg}</span>
         </div>
       )}
+
+      {/* ── PRINT OPERATORS MANAGEMENT PANEL (COE ONLY) ── */}
+      <div style={{ background: '#FFFFFF', borderRadius: 16, border: '1px solid #E2E8F0', padding: '20px 22px', boxShadow: '0 4px 16px -2px rgba(15, 37, 71, 0.04)', display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span style={{ background: '#ECFDF5', color: '#047857', fontWeight: 800, fontSize: 12, padding: '4px 10px', borderRadius: 8 }}>
+              RBAC QUEUE
+            </span>
+            <div>
+              <h3 style={{ margin: 0, fontSize: 15, fontWeight: 800, color: '#0F172A' }}>
+                Print Operators (Isolated Print Room Logins)
+              </h3>
+              <p style={{ margin: '2px 0 0', fontSize: 12, color: '#64748B' }}>
+                Create Print Operator credentials with zero access to vault questions, PDF previews, or COE controls.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            style={{ fontSize: 12, padding: '6px 12px', border: '1px solid #CBD5E1', borderRadius: 8 }}
+            onClick={loadOperators}
+            disabled={opsLoading || !serverOnline}
+          >
+            {opsLoading ? '↻ Loading...' : `↻ Refresh (${operators.length})`}
+          </button>
+        </div>
+
+        <form onSubmit={handleCreateOperator} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, alignItems: 'end', background: '#F8FAFC', padding: 12, borderRadius: 10, border: '1px solid #E2E8F0' }}>
+          <div>
+            <label className="input-label" style={{ fontSize: 11, fontWeight: 700, color: '#334155' }}>Operator Username</label>
+            <input
+              className="inp"
+              style={{ width: '100%', fontSize: 12.5, background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 8, padding: '7px 10px' }}
+              value={newOpUsername}
+              onChange={e => setNewOpUsername(e.target.value)}
+              placeholder="e.g. printer_room_1"
+            />
+          </div>
+          <div>
+            <label className="input-label" style={{ fontSize: 11, fontWeight: 700, color: '#334155' }}>Full Name</label>
+            <input
+              className="inp"
+              style={{ width: '100%', fontSize: 12.5, background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 8, padding: '7px 10px' }}
+              value={newOpFullName}
+              onChange={e => setNewOpFullName(e.target.value)}
+              placeholder="e.g. Print Station A"
+            />
+          </div>
+          <div>
+            <label className="input-label" style={{ fontSize: 11, fontWeight: 700, color: '#334155' }}>Password</label>
+            <input
+              type="password"
+              className="inp"
+              style={{ width: '100%', fontSize: 12.5, background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 8, padding: '7px 10px' }}
+              value={newOpPassword}
+              onChange={e => setNewOpPassword(e.target.value)}
+              placeholder="Min 4 chars"
+            />
+          </div>
+          <button
+            type="submit"
+            className="btn btn-primary"
+            style={{ padding: '8px 14px', fontSize: 12.5, fontWeight: 800, background: 'linear-gradient(135deg, #059669, #0D9488)', color: '#FFFFFF', borderRadius: 8 }}
+            disabled={creatingOp || !serverOnline}
+          >
+            {creatingOp ? 'Creating...' : '+ Add Print Operator'}
+          </button>
+        </form>
+
+        {operators.length > 0 ? (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
+            {operators.map(op => {
+              const isSelected = op.active && assignedOperator === op.username;
+              return (
+              <div
+                key={op.username}
+                onClick={() => {
+                  if (op.active) setAssignedOperator(op.username);
+                }}
+                style={{
+                padding: '10px 12px',
+                borderRadius: 10,
+                border: isSelected ? '2px solid #059669' : `1px solid ${op.active ? '#BBF7D0' : '#E2E8F0'}`,
+                background: isSelected ? '#DCFCE7' : (op.active ? '#F0FDF4' : '#F8FAFC'),
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                cursor: op.active ? 'pointer' : 'default'
+              }}>
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 800, color: '#0F172A' }}>
+                    @{op.username} {isSelected && <span style={{ fontSize: 10.5, color: '#047857' }}>(Selected ✓)</span>}
+                  </div>
+                  <div style={{ fontSize: 11.5, color: '#475569' }}>{op.full_name || op.username}</div>
+                  <span style={{ fontSize: 10, fontWeight: 800, color: op.active ? '#15803D' : '#64748B', textTransform: 'uppercase' }}>
+                    {op.active ? '● Active' : '○ Deactivated'}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  {op.active && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 700,
+                        color: isSelected ? '#FFFFFF' : '#047857',
+                        background: isSelected ? '#059669' : '#FFFFFF',
+                        padding: '4px 8px',
+                        border: '1px solid #86EFAC',
+                        borderRadius: 6
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setAssignedOperator(op.username);
+                      }}
+                    >
+                      {isSelected ? 'Selected' : 'Assign'}
+                    </button>
+                  )}
+                  {op.active && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ fontSize: 11, color: '#DC2626', padding: '4px 8px', border: '1px solid #FECACA', borderRadius: 6, background: '#FFFFFF' }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeactivateOperator(op.username);
+                      }}
+                    >
+                      Deactivate
+                    </button>
+                  )}
+                </div>
+              </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div style={{ fontSize: 12, color: '#64748B', fontStyle: 'italic' }}>
+            No Print Operators registered yet. Add one above to assign signed print jobs.
+          </div>
+        )}
+      </div>
 
       {/* ── STEP 1: DETECT & SELECT TARGET STORAGE ── */}
       <div style={{ background: '#FFFFFF', borderRadius: 16, border: '1px solid #E2E8F0', padding: '20px 22px', boxShadow: '0 4px 16px -2px rgba(15, 37, 71, 0.04)' }}>
@@ -9647,7 +10483,7 @@ function PhysicalKeyProvisioningCard({
         )}
       </div>
 
-      {/* ── STEP 3: BURN MASTER KEY & EXECUTE PRINT JOB ── */}
+      {/* ── STEP 3: SELECT PRINT OPERATOR, SIGN & QUEUE PRINT JOB ── */}
       <div style={{ background: '#FFFFFF', borderRadius: 16, border: '1px solid #E2E8F0', padding: '22px 24px', boxShadow: '0 4px 16px -2px rgba(15, 37, 71, 0.04)', display: 'flex', flexDirection: 'column', gap: 16 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 14 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -9656,12 +10492,74 @@ function PhysicalKeyProvisioningCard({
             </span>
             <div>
               <h3 style={{ margin: 0, fontSize: 15, fontWeight: 800, color: '#0F172A' }}>
-                Burn Cryptographic Key & Sign Blueprint
+                Select Print Operator, Sign &amp; Queue Paper
               </h3>
               <p style={{ margin: '2px 0 0', fontSize: 12, color: '#64748B' }}>
-                Writes <code>secret_key.json</code>, <code>key_metadata.json</code>, and <code>print_job.json</code> onto {selectedDrive || 'selected USB'}.
+                Choose the authorized Print Operator to queue an HMAC-signed job in <code>print_jobs</code>, or optionally provision {selectedDrive || 'USB'}.
               </p>
             </div>
+          </div>
+        </div>
+
+        {/* Inline Operator Selector + Operator Note directly before Queue button */}
+        <div style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+          gap: 12,
+          padding: '14px 16px',
+          background: '#F0FDF4',
+          border: `1.5px solid ${assignedOperator.trim() ? '#34D399' : '#F59E0B'}`,
+          borderRadius: 12,
+          alignItems: 'end'
+        }}>
+          <div>
+            <label className="input-label" style={{ fontSize: 11.5, fontWeight: 800, color: '#065F46', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span>🖨️</span> Select Print Operator *
+            </label>
+            <select
+              className="inp"
+              style={{
+                width: '100%',
+                fontSize: 13,
+                fontWeight: 700,
+                background: '#FFFFFF',
+                border: `1.5px solid ${assignedOperator.trim() ? '#10B981' : '#F59E0B'}`,
+                borderRadius: 8,
+                padding: '8px 12px',
+                color: '#0F172A'
+              }}
+              value={assignedOperator}
+              onChange={e => setAssignedOperator(e.target.value)}
+            >
+              <option value="">-- Select Print Operator --</option>
+              {operators.filter(o => o.active).map(op => (
+                <option key={op.username} value={op.username}>
+                  @{op.username} ({op.full_name || op.username})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="input-label" style={{ fontSize: 11.5, fontWeight: 800, color: '#065F46' }}>
+              Operator Note / Instructions (Optional)
+            </label>
+            <input
+              type="text"
+              className="inp"
+              style={{ width: '100%', fontSize: 12.5, background: '#FFFFFF', border: '1px solid #86EFAC', borderRadius: 8, padding: '8px 12px' }}
+              value={operatorNote}
+              onChange={e => setOperatorNote(e.target.value)}
+              placeholder="e.g. Print double-sided, seal Hall A packets by 9:30 AM"
+            />
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 14 }}>
+          <div style={{ fontSize: 12, color: '#475569' }}>
+            {assignedOperator.trim()
+              ? <span>Target Operator: <strong style={{ color: '#047857' }}>@{assignedOperator}</strong> · <strong>{jobCopies}</strong> {jobCopies === 1 ? 'Copy' : 'Copies'}</span>
+              : <span style={{ color: '#B45309', fontWeight: 700 }}>⚠️ Please select a Print Operator above before queuing.</span>}
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
@@ -9681,6 +10579,31 @@ function PhysicalKeyProvisioningCard({
               type="button"
               className="btn btn-primary"
               style={{
+                padding: '10px 20px',
+                fontSize: 13.5,
+                fontWeight: 800,
+                background: (!assignedOperator.trim() || queueLoading || !isQuotaValid)
+                  ? '#94A3B8'
+                  : 'linear-gradient(135deg, #059669 0%, #0D9488 100%)',
+                color: '#FFFFFF',
+                borderRadius: 10,
+                cursor: (!assignedOperator.trim() || queueLoading || !isQuotaValid) ? 'not-allowed' : 'pointer'
+              }}
+              onClick={executeQueuePrintJob}
+              disabled={!assignedOperator.trim() || queueLoading || !isQuotaValid}
+              title={!assignedOperator.trim() ? 'Select an Assigned Print Operator first' : 'Sign and queue Print Job (no USB required)'}
+            >
+              {queueLoading
+                ? '📨 Signing & Queuing...'
+                : !assignedOperator.trim()
+                  ? '📨 Select Operator to Queue'
+                  : `📨 Sign & Queue for @${assignedOperator} (${jobCopies} Copies)`}
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{
                 padding: '10px 24px',
                 fontSize: 14,
                 fontWeight: 800,
@@ -9694,16 +10617,36 @@ function PhysicalKeyProvisioningCard({
               }}
               onClick={() => setConfirmModal(true)}
               disabled={!selectedDrive || provisioning || !isQuotaValid}
-              title={hasStockShortfall ? 'Insufficient vault stock for requested difficulty quota' : (!isQuotaValid ? 'Difficulty quota invalid' : 'Burn Master Key + Blueprint')}
+              title={hasStockShortfall ? 'Insufficient vault stock for requested difficulty quota' : (!isQuotaValid ? 'Difficulty quota invalid' : 'Optional: Burn Master Key + Blueprint onto USB')}
             >
               {provisioning
                 ? '⚡ Writing Key & Blueprint...'
                 : hasStockShortfall
                   ? '⛔ Insufficient Vault Stock for Quota'
-                  : `⚡ Burn Master Key + Blueprint to ${selectedDrive || 'Drive'}`}
+                  : `⚡ Optional USB Burn (${selectedDrive || 'No Drive'})`}
             </button>
           </div>
         </div>
+
+        {/* Queued Print Job Confirmation Card */}
+        {queueResult && (
+          <div style={{ padding: '14px 18px', background: '#ECFDF5', border: '1.5px solid #6EE7B7', borderRadius: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <span style={{ fontWeight: 800, fontSize: 14, color: '#065F46' }}>
+                ✅ Signed Print Job Queued in `print_jobs`: {queueResult.job_id}
+              </span>
+              <span style={{ background: '#D1FAE5', color: '#065F46', fontSize: 11, fontWeight: 800, padding: '3px 8px', borderRadius: 6 }}>
+                HMAC-SHA256 SIGNED · {queueResult.status?.toUpperCase() || 'PENDING'}
+              </span>
+            </div>
+            <div style={{ fontSize: 12.5, color: '#047857', display: 'flex', flexWrap: 'wrap', gap: 14 }}>
+              <span><strong>Exam:</strong> {queueResult.exam_title}</span>
+              <span><strong>Operator:</strong> @{queueResult.assigned_operator}</span>
+              <span><strong>Copies:</strong> {queueResult.copies}</span>
+              {queueResult.operator_note && <span><strong>Note:</strong> {queueResult.operator_note}</span>}
+            </div>
+          </div>
+        )}
 
         {/* Success Result Card */}
         {result && (
@@ -9885,6 +10828,389 @@ function PhysicalKeyProvisioningCard({
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+// ── COE QUEUED PRINT JOBS TAB (VIEW ASSIGNMENTS, UNASSIGN / REASSIGN) ────────
+function QueuedPrintJobsTab({ serverOnline, addLog, onGoToEdge }) {
+  const [jobs, setJobs] = useState([]);
+  const [operators, setOperators] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [adminPassword, setAdminPassword] = useState('1234');
+  const [filterMode, setFilterMode] = useState('all'); // all | pending | unassigned | completed
+  const [searchQuery, setSearchQuery] = useState('');
+  const [busyJobId, setBusyJobId] = useState('');
+  const [reassignDraft, setReassignDraft] = useState({});
+
+  const loadQueueData = useCallback(async () => {
+    if (!serverOnline) return;
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const [jobsRes, opsRes] = await Promise.all([
+        api.listAllPrintJobs(adminPassword),
+        api.listOperators(adminPassword),
+      ]);
+      setJobs(jobsRes.jobs || []);
+      setOperators(opsRes.operators || []);
+    } catch (err) {
+      setErrorMsg(err.message || 'Failed to load queued print jobs');
+    } finally {
+      setLoading(false);
+    }
+  }, [serverOnline, adminPassword]);
+
+  useEffect(() => {
+    loadQueueData();
+  }, [loadQueueData]);
+
+  const handleUnassign = async (job) => {
+    setBusyJobId(job.job_id);
+    setErrorMsg('');
+    try {
+      const res = await api.unassignPrintJob(job.job_id, adminPassword);
+      const updated = res.job;
+      setJobs(prev => prev.map(j => (j.job_id === job.job_id ? updated : j)));
+      toast.success(`Unassigned ${job.job_id} from @${job.assigned_operator}`);
+      addLog('PROVISION', `COE unassigned print job ${job.job_id} (was assigned to @${job.assigned_operator})`);
+    } catch (err) {
+      setErrorMsg(err.message || 'Failed to unassign print job');
+      toast.error(err.message || 'Failed to unassign print job');
+    } finally {
+      setBusyJobId('');
+    }
+  };
+
+  const handleAssign = async (jobId) => {
+    const targetOp = (reassignDraft[jobId] || '').trim();
+    if (!targetOp) {
+      toast.error('Select a Print Operator first');
+      return;
+    }
+    setBusyJobId(jobId);
+    setErrorMsg('');
+    try {
+      const res = await api.assignPrintJob(jobId, targetOp, adminPassword);
+      const updated = res.job;
+      setJobs(prev => prev.map(j => (j.job_id === jobId ? updated : j)));
+      setReassignDraft(prev => ({ ...prev, [jobId]: '' }));
+      toast.success(`Assigned ${jobId} to @${targetOp}`);
+      addLog('PROVISION', `COE assigned print job ${jobId} to @${targetOp}`);
+    } catch (err) {
+      setErrorMsg(err.message || 'Failed to assign print job');
+      toast.error(err.message || 'Failed to assign print job');
+    } finally {
+      setBusyJobId('');
+    }
+  };
+
+  const operatorMap = useMemo(() => {
+    const map = {};
+    operators.forEach(o => {
+      map[o.username] = o;
+    });
+    return map;
+  }, [operators]);
+
+  const counts = useMemo(() => ({
+    all: jobs.length,
+    pending: jobs.filter(j => j.status === 'pending').length,
+    unassigned: jobs.filter(j => j.status === 'pending' && !j.assigned_operator).length,
+    completed: jobs.filter(j => j.status === 'completed').length,
+  }), [jobs]);
+
+  const filteredJobs = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return jobs.filter(j => {
+      if (filterMode === 'pending' && j.status !== 'pending') return false;
+      if (filterMode === 'unassigned' && (j.status !== 'pending' || Boolean(j.assigned_operator))) return false;
+      if (filterMode === 'completed' && j.status !== 'completed') return false;
+      if (!q) return true;
+      return (
+        String(j.job_id || '').toLowerCase().includes(q) ||
+        String(j.exam_title || '').toLowerCase().includes(q) ||
+        String(j.assigned_operator || '').toLowerCase().includes(q) ||
+        (j.topics || []).some(t => String(t).toLowerCase().includes(q))
+      );
+    });
+  }, [jobs, filterMode, searchQuery]);
+
+  const activeOps = useMemo(() => operators.filter(o => o.active), [operators]);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      {/* Header Controls Card */}
+      <div style={{ background: '#FFFFFF', borderRadius: 16, border: '1px solid #E2E8F0', padding: '18px 22px', boxShadow: '0 4px 16px -2px rgba(15, 37, 71, 0.04)', display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+          <div>
+            <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800, color: '#0F172A' }}>
+              📋 Queued Exam Papers &amp; Print Operator Assignments
+            </h3>
+            <p style={{ margin: '3px 0 0', fontSize: 12.5, color: '#64748B' }}>
+              Inspect all queued papers, see which Print Operator holds each job, and unassign or reassign pending jobs at any time.
+            </p>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <span style={{ fontSize: 12, fontWeight: 600, color: '#475569' }}>Admin Key:</span>
+              <input
+                type="password"
+                className="inp"
+                style={{ width: 92, padding: '6px 10px', fontSize: 12.5, textAlign: 'center', background: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: 8 }}
+                value={adminPassword}
+                onChange={e => setAdminPassword(e.target.value)}
+              />
+            </div>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ fontSize: 12.5, padding: '7px 14px', border: '1px solid #CBD5E1', borderRadius: 8 }}
+              onClick={loadQueueData}
+              disabled={loading || !serverOnline}
+            >
+              {loading ? '↻ Refreshing...' : '↻ Refresh Queue'}
+            </button>
+            {onGoToEdge && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ fontSize: 12.5, padding: '7px 14px', borderRadius: 8, background: 'linear-gradient(135deg, #059669, #0D9488)', color: '#FFFFFF', fontWeight: 800 }}
+                onClick={onGoToEdge}
+              >
+                + Queue New Paper
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Summary Filter Pills + Search */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, paddingTop: 6, borderTop: '1px solid #F1F5F9' }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {[
+              { id: 'all', label: `All (${counts.all})` },
+              { id: 'pending', label: `Pending (${counts.pending})` },
+              { id: 'unassigned', label: `Unassigned (${counts.unassigned})` },
+              { id: 'completed', label: `Completed (${counts.completed})` },
+            ].map(tab => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilterMode(tab.id)}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: 999,
+                  fontSize: 12,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  border: filterMode === tab.id ? '1.5px solid #2563EB' : '1px solid #CBD5E1',
+                  background: filterMode === tab.id ? '#EFF6FF' : '#FFFFFF',
+                  color: filterMode === tab.id ? '#1D4ED8' : '#475569',
+                }}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+          <input
+            type="text"
+            className="inp"
+            style={{ minWidth: 230, fontSize: 12.5, padding: '7px 12px', borderRadius: 8, border: '1px solid #CBD5E1', background: '#F8FAFC' }}
+            value={searchQuery}
+            onChange={e => setSearchQuery(e.target.value)}
+            placeholder="Filter by Job ID, exam title, or @operator..."
+          />
+        </div>
+      </div>
+
+      {errorMsg && (
+        <div style={{ padding: '12px 16px', background: '#FFF1F2', border: '1px solid #FECDD3', borderRadius: 12, color: '#E11D48', fontSize: 13, fontWeight: 600 }}>
+          ⚠️ {errorMsg}
+        </div>
+      )}
+
+      {loading && jobs.length === 0 ? (
+        <div style={{ background: '#FFFFFF', borderRadius: 16, border: '1px solid #E2E8F0', padding: 36, textAlign: 'center', color: '#64748B', fontSize: 14 }}>
+          Loading queued print jobs...
+        </div>
+      ) : filteredJobs.length === 0 ? (
+        <div style={{ background: '#FFFFFF', borderRadius: 16, border: '1px dashed #CBD5E1', padding: 40, textAlign: 'center', color: '#64748B' }}>
+          <div style={{ fontSize: 32, marginBottom: 8 }}>📭</div>
+          <div style={{ fontSize: 15, fontWeight: 800, color: '#0F172A' }}>No Matching Print Jobs</div>
+          <div style={{ fontSize: 12.5, marginTop: 4 }}>
+            Queue an exam paper from the Edge Print Node tab or change the filter above.
+          </div>
+        </div>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {filteredJobs.map(job => {
+            const quota = job.difficulty_quota || { easy: 0, medium: 0, hard: 0 };
+            const isCompleted = job.status === 'completed';
+            const assignedOp = job.assigned_operator || '';
+            const opInfo = assignedOp ? operatorMap[assignedOp] : null;
+            const isBusy = busyJobId === job.job_id;
+
+            return (
+              <div
+                key={job.job_id}
+                style={{
+                  background: '#FFFFFF',
+                  borderRadius: 14,
+                  border: `1.5px solid ${!assignedOp && !isCompleted ? '#FCD34D' : '#E2E8F0'}`,
+                  padding: '16px 20px',
+                  boxShadow: '0 4px 14px -4px rgba(15, 23, 42, 0.05)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 12
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12 }}>
+                  <div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span className="mono" style={{ fontSize: 12, fontWeight: 800, color: '#2563EB' }}>{job.job_id}</span>
+                      <span style={{
+                        background: isCompleted ? '#DCFCE7' : '#FEF3C7',
+                        color: isCompleted ? '#166534' : '#B45309',
+                        padding: '2px 8px',
+                        borderRadius: 6,
+                        fontSize: 10.5,
+                        fontWeight: 800,
+                        textTransform: 'uppercase'
+                      }}>
+                        {job.status}
+                      </span>
+                      <span style={{
+                        background: job.signature_valid === false ? '#FEE2E2' : '#ECFDF5',
+                        color: job.signature_valid === false ? '#B91C1C' : '#047857',
+                        padding: '2px 8px',
+                        borderRadius: 6,
+                        fontSize: 10.5,
+                        fontWeight: 800
+                      }}>
+                        {job.signature_valid === false ? '⛔ HMAC Mismatch' : '✅ HMAC Signed'}
+                      </span>
+                    </div>
+                    <h4 style={{ margin: '5px 0 2px', fontSize: 15.5, fontWeight: 800, color: '#0F172A' }}>
+                      {job.exam_title}
+                    </h4>
+                    <div style={{ fontSize: 11.5, color: '#64748B' }}>
+                      Created: {job.created_at ? new Date(job.created_at).toLocaleString() : 'N/A'}
+                      {job.completed_at ? ` · Completed: ${new Date(job.completed_at).toLocaleString()}` : ''}
+                    </div>
+                  </div>
+
+                  {/* Assigned Operator Badge & Copies */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span style={{
+                      background: assignedOp ? '#DBEAFE' : '#FEF3C7',
+                      color: assignedOp ? '#1E40AF' : '#92400E',
+                      border: `1px solid ${assignedOp ? '#93C5FD' : '#F59E0B'}`,
+                      padding: '5px 12px',
+                      borderRadius: 999,
+                      fontSize: 12,
+                      fontWeight: 800
+                    }}>
+                      {assignedOp
+                        ? `🖨️ Assigned to: @${assignedOp}${opInfo?.full_name ? ` (${opInfo.full_name})` : ''}`
+                        : '⚠️ Unassigned (Held in COE Queue)'}
+                    </span>
+                    <span style={{
+                      background: '#F1F5F9',
+                      color: '#0F172A',
+                      padding: '5px 10px',
+                      borderRadius: 999,
+                      fontSize: 12,
+                      fontWeight: 800
+                    }}>
+                      {job.copies} {job.copies === 1 ? 'Copy' : 'Copies'}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Topics + Quota + Operator Note */}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', fontSize: 12 }}>
+                  {(job.topics || []).map((t, idx) => (
+                    <span key={idx} style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', color: '#334155', padding: '3px 8px', borderRadius: 6, fontWeight: 700 }}>
+                      📚 {t}
+                    </span>
+                  ))}
+                  <span style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', color: '#334155', padding: '3px 8px', borderRadius: 6, fontWeight: 700 }}>
+                    {job.total_questions} Qs (E:{quota.easy ?? 0} / M:{quota.medium ?? 0} / H:{quota.hard ?? 0})
+                  </span>
+                  {job.operator_note && (
+                    <span style={{ background: '#FFFBEB', border: '1px solid #FCD34D', color: '#92400E', padding: '3px 9px', borderRadius: 6, fontWeight: 600 }}>
+                      📌 {job.operator_note}
+                    </span>
+                  )}
+                </div>
+
+                {/* Unassign / Reassign Actions for Pending Jobs */}
+                {!isCompleted ? (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, paddingTop: 10, borderTop: '1px solid #F1F5F9' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <select
+                        className="inp"
+                        style={{ fontSize: 12, padding: '6px 10px', borderRadius: 8, border: '1px solid #CBD5E1', background: '#F8FAFC' }}
+                        value={reassignDraft[job.job_id] || ''}
+                        onChange={e => setReassignDraft(prev => ({ ...prev, [job.job_id]: e.target.value }))}
+                        disabled={isBusy}
+                      >
+                        <option value="">-- {assignedOp ? 'Reassign to another operator' : 'Assign to operator'} --</option>
+                        {activeOps.map(op => (
+                          <option key={op.username} value={op.username}>
+                            @{op.username} ({op.full_name || op.username})
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        style={{
+                          fontSize: 12,
+                          padding: '6px 12px',
+                          borderRadius: 8,
+                          fontWeight: 700,
+                          background: !(reassignDraft[job.job_id] || '').trim() || isBusy ? '#94A3B8' : '#2563EB',
+                          color: '#FFFFFF',
+                        }}
+                        disabled={!(reassignDraft[job.job_id] || '').trim() || isBusy}
+                        onClick={() => handleAssign(job.job_id)}
+                      >
+                        {assignedOp ? 'Reassign' : 'Assign Operator'}
+                      </button>
+                    </div>
+
+                    {assignedOp && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{
+                          fontSize: 12,
+                          fontWeight: 800,
+                          color: '#DC2626',
+                          background: '#FFF1F2',
+                          border: '1px solid #FECACA',
+                          padding: '6px 14px',
+                          borderRadius: 8,
+                        }}
+                        disabled={isBusy}
+                        onClick={() => handleUnassign(job)}
+                      >
+                        {isBusy ? 'Updating...' : `✖ Unassign from @${assignedOp}`}
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div style={{ fontSize: 11.5, color: '#15803D', fontWeight: 700, paddingTop: 6, borderTop: '1px solid #F1F5F9' }}>
+                    🔒 Printed &amp; Locked — Completed jobs cannot be unassigned.
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

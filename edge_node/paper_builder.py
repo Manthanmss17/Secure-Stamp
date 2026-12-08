@@ -18,8 +18,11 @@ import sys
 import re
 import json
 import math
+import ctypes
 import hashlib
 import logging
+import subprocess
+import tempfile
 from typing import Any, Dict, List, Tuple, Optional
 from fpdf import FPDF
 
@@ -186,23 +189,14 @@ def _render_shrink_or_wrap_header(
     return size
 
 
-def build_exam_pdf(
+def _render_exam_pdf_obj(
     job: Dict[str, Any],
     decrypted_questions: List[Dict[str, Any]],
-    output_dir: str = DEFAULT_OUT_DIR
-) -> Tuple[str, str]:
+    single_copy: bool = False,
+) -> Tuple[ExamPaperPDF, str, int]:
     """
-    Builds a professional Indian university examination paper PDF.
-
-    Args:
-        job: Verified print_job dict
-        decrypted_questions: List of dicts [{'qid': ..., 'text': ..., 'difficulty': ..., 'topic': ..., 'marks': ...}]
-        output_dir: Output folder for PDF files
-
-    Returns:
-        (pdf_path, paper_sha256)
+    Shared internal renderer producing an ExamPaperPDF object in RAM.
     """
-    os.makedirs(output_dir, exist_ok=True)
     job_id = job.get("job_id", "JOB-UNKNOWN")
     institute = job.get("institute", "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts")
     exam_title = job.get("exam_title", "INTERNAL ASSESSMENT - I (IA-I) EXAMINATION")
@@ -211,7 +205,7 @@ def build_exam_pdf(
     duration = job.get("duration", "1 Hour")
     instructions = job.get("instructions", "1. Question No. 1 is compulsory.\n2. Answer any three questions.\n3. Figures to the right indicate full marks.")
     layout = str(job.get("layout", "standard")).strip().lower()
-    copies = max(1, int(job.get("copies", 1)))
+    copies = 1 if single_copy else max(1, int(job.get("copies", 1)))
 
     # Compute Max Marks as sum of rendered question marks
     sum_question_marks = sum(q.get("marks", 5) for q in decrypted_questions)
@@ -422,6 +416,40 @@ def build_exam_pdf(
         f"PDF Question Count Error: rendered {rendered_question_count} question instances, expected {expected_render_count}"
     )
 
+    return pdf, paper_sha256, rendered_question_count
+
+
+def build_exam_pdf_in_memory(
+    job: Dict[str, Any],
+    decrypted_questions: List[Dict[str, Any]],
+) -> bytearray:
+    """
+    Renders the formatted exam paper via fpdf2 directly into a mutable bytearray
+    in volatile RAM without writing any .pdf file to disk.
+    Renders 1 copy per document; repeat count is handled by print_pdf_ram_silently().
+    """
+    pdf, paper_sha256, rendered_count = _render_exam_pdf_obj(job, decrypted_questions, single_copy=True)
+    raw_out = pdf.output()
+    buf = bytearray(raw_out)
+    logger.info(
+        "Built exam PDF in volatile RAM (%d bytes, SHA-256: %s, Questions: %d, Pages: %d)",
+        len(buf), paper_sha256, rendered_count, pdf.page_no(),
+    )
+    return buf
+
+
+def build_exam_pdf(
+    job: Dict[str, Any],
+    decrypted_questions: List[Dict[str, Any]],
+    output_dir: str = DEFAULT_OUT_DIR
+) -> Tuple[str, str]:
+    """
+    Builds a professional Indian university examination paper PDF and writes it to output_dir.
+    """
+    os.makedirs(output_dir, exist_ok=True)
+    job_id = job.get("job_id", "JOB-UNKNOWN")
+    pdf, paper_sha256, rendered_question_count = _render_exam_pdf_obj(job, decrypted_questions, single_copy=False)
+
     out_file = os.path.join(output_dir, f"{job_id}.pdf")
     pdf.output(out_file)
 
@@ -429,6 +457,266 @@ def build_exam_pdf(
                 out_file, paper_sha256, rendered_question_count, pdf.page_no())
 
     return out_file, paper_sha256
+
+
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ("biSize", ctypes.c_uint32),
+        ("biWidth", ctypes.c_int32),
+        ("biHeight", ctypes.c_int32),
+        ("biPlanes", ctypes.c_uint16),
+        ("biBitCount", ctypes.c_uint16),
+        ("biCompression", ctypes.c_uint32),
+        ("biSizeImage", ctypes.c_uint32),
+        ("biXPelsPerMeter", ctypes.c_int32),
+        ("biYPelsPerMeter", ctypes.c_int32),
+        ("biClrUsed", ctypes.c_uint32),
+        ("biClrImportant", ctypes.c_uint32),
+    ]
+
+
+def _print_via_windows_gdi(
+    pdf_buffer: bytearray,
+    copies: int,
+    printer_name: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Primary Windows GDI path: PyMuPDF in-RAM rendering straight to win32print/win32ui DC."""
+    import win32print
+    import win32ui
+    import fitz
+
+    target_printer = (printer_name or "").strip() or win32print.GetDefaultPrinter()
+    if not target_printer:
+        raise RuntimeError("No target or default Windows printer is configured.")
+
+    doc = fitz.open(stream=bytes(pdf_buffer), filetype="pdf")
+    try:
+        gdi32 = ctypes.windll.gdi32
+        PHYSICALWIDTH = 110
+        PHYSICALHEIGHT = 111
+        DIB_RGB_COLORS = 0
+        SRCCOPY = 0x00CC0020
+
+        for copy_idx in range(copies):
+            hdc = win32ui.CreateDC()
+            hdc.CreatePrinterDC(target_printer)
+            try:
+                printable_w = hdc.GetDeviceCaps(PHYSICALWIDTH)
+                printable_h = hdc.GetDeviceCaps(PHYSICALHEIGHT)
+                hdc.StartDoc(f"SecureStamp-Copy-{copy_idx + 1}")
+                try:
+                    for page in doc:
+                        pix = page.get_pixmap(dpi=200, colorspace=fitz.csRGB, alpha=False)
+                        # Convert RGB -> BGR bottom-up DIB or pass negative height for top-down BGR
+                        samples = bytearray(pix.samples)
+                        # Swap R and B channels for Windows 24-bit BGR DIB
+                        for idx in range(0, len(samples), 3):
+                            samples[idx], samples[idx + 2] = samples[idx + 2], samples[idx]
+
+                        bmi = _BITMAPINFOHEADER()
+                        bmi.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+                        bmi.biWidth = pix.width
+                        bmi.biHeight = -pix.height  # top-down DIB
+                        bmi.biPlanes = 1
+                        bmi.biBitCount = 24
+                        bmi.biCompression = 0  # BI_RGB
+                        bmi.biSizeImage = len(samples)
+
+                        scale = min(printable_w / max(1, pix.width), printable_h / max(1, pix.height))
+                        dest_w = int(pix.width * scale)
+                        dest_h = int(pix.height * scale)
+
+                        hdc.StartPage()
+                        raw_dib = (ctypes.c_ubyte * len(samples)).from_buffer(samples)
+                        gdi32.StretchDIBits(
+                            hdc.GetHandleOutput(),
+                            0, 0, dest_w, dest_h,
+                            0, 0, pix.width, pix.height,
+                            raw_dib,
+                            ctypes.byref(bmi),
+                            DIB_RGB_COLORS,
+                            SRCCOPY,
+                        )
+                        hdc.EndPage()
+                        samples[:] = b"\x00" * len(samples)
+                finally:
+                    hdc.EndDoc()
+            finally:
+                hdc.DeleteDC()
+
+        return {"method": "windows_gdi", "printer": target_printer, "copies": copies, "pages_per_copy": len(doc)}
+    finally:
+        doc.close()
+
+
+def list_available_printers() -> Dict[str, Any]:
+    """
+    Enumerates installed Windows printers along with silent driver readiness
+    (pywin32 GDI direct vs SUMATRA_PATH fallback).
+    """
+    sumatra_path = os.environ.get("SUMATRA_PATH", "").strip()
+    sumatra_ready = bool(sumatra_path and os.path.isfile(sumatra_path))
+
+    try:
+        import win32print
+        import win32ui  # noqa: F401
+        gdi_ready = True
+    except ImportError:
+        gdi_ready = False
+
+    printers: List[Dict[str, Any]] = []
+    default_printer = ""
+
+    if gdi_ready:
+        try:
+            import win32print
+            default_printer = win32print.GetDefaultPrinter() or ""
+            flags = win32print.PRINTER_ENUM_LOCAL | win32print.PRINTER_ENUM_CONNECTIONS
+            for p_info in win32print.EnumPrinters(flags, None, 2):
+                p_name = str(p_info.get("pPrinterName") or "").strip()
+                if p_name:
+                    printers.append({
+                        "name": p_name,
+                        "default": (p_name == default_printer),
+                        "port": str(p_info.get("pPortName") or ""),
+                    })
+        except Exception as enum_err:
+            logger.warning("win32print EnumPrinters failed: %s", enum_err)
+
+    if not printers:
+        try:
+            proc = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    "Get-CimInstance Win32_Printer | Select-Object Name,Default,PortName | ConvertTo-Json -Compress",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=6,
+            )
+            raw_json = (proc.stdout or "").strip()
+            if raw_json:
+                parsed = json.loads(raw_json)
+                if isinstance(parsed, dict):
+                    parsed = [parsed]
+                for item in (parsed or []):
+                    p_name = str(item.get("Name") or "").strip()
+                    is_def = bool(item.get("Default", False))
+                    if p_name:
+                        if is_def and not default_printer:
+                            default_printer = p_name
+                        printers.append({
+                            "name": p_name,
+                            "default": is_def,
+                            "port": str(item.get("PortName") or ""),
+                        })
+        except Exception as ps_err:
+            logger.warning("PowerShell printer discovery failed: %s", ps_err)
+
+    if not default_printer and printers:
+        default_printer = printers[0]["name"]
+
+    return {
+        "printers": printers,
+        "default_printer": default_printer,
+        "gdi_ready": gdi_ready,
+        "sumatra_ready": sumatra_ready,
+    }
+
+
+def _secure_wipe_and_delete(file_path: str) -> None:
+    """Overwrites a temporary file with 0x00 bytes before deleting it."""
+    if not file_path or not os.path.exists(file_path):
+        return
+    try:
+        fsize = os.path.getsize(file_path)
+        if fsize > 0:
+            with open(file_path, "r+b") as fh:
+                fh.seek(0)
+                fh.write(b"\x00" * fsize)
+                fh.flush()
+                os.fsync(fh.fileno())
+    except Exception as wipe_err:
+        logger.warning("Failed overwriting temp spool file '%s': %s", file_path, wipe_err)
+    finally:
+        try:
+            os.remove(file_path)
+        except Exception as rm_err:
+            logger.warning("Failed deleting temp spool file '%s': %s", file_path, rm_err)
+
+
+def print_pdf_ram_silently(
+    pdf_buffer: bytearray,
+    copies: int = 1,
+    printer_name: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Silently dispatches an in-memory PDF bytearray to the selected (or default) Windows printer.
+    Primary path: PyMuPDF + win32print/win32ui GDI direct printing (zero disk writes).
+    Fallback path: SumatraPDF.exe silent printing (SUMATRA_PATH) using a
+    randomized %TEMP% file overwritten with 0x00 bytes and deleted immediately in finally:.
+    Fails closed if neither print method is available/configured.
+    """
+    if not isinstance(pdf_buffer, (bytearray, bytes)) or len(pdf_buffer) == 0:
+        raise ValueError("pdf_buffer must be a non-empty bytearray or bytes object.")
+    copies_int = int(copies)
+    if copies_int < 1:
+        raise ValueError("copies must be >= 1.")
+
+    # Primary Windows GDI Path
+    try:
+        import win32print  # noqa: F401
+        import win32ui  # noqa: F401
+        gdi_available = True
+    except ImportError:
+        gdi_available = False
+
+    if gdi_available:
+        return _print_via_windows_gdi(
+            bytearray(pdf_buffer) if isinstance(pdf_buffer, bytes) else pdf_buffer,
+            copies_int,
+            printer_name=printer_name,
+        )
+
+    # Fallback SumatraPDF Path
+    sumatra_path = os.environ.get("SUMATRA_PATH", "").strip()
+    if not sumatra_path or not os.path.isfile(sumatra_path):
+        raise RuntimeError(
+            "No silent Windows printer available (fail-closed): "
+            "pywin32 (win32print/win32ui) is not installed and SUMATRA_PATH is not configured."
+        )
+
+    target_printer = (printer_name or "").strip()
+    cmd_args = (
+        [sumatra_path, "-print-to", target_printer, "-silent"]
+        if target_printer
+        else [sumatra_path, "-print-to-default", "-silent"]
+    )
+
+    fd, tmp_pdf_path = tempfile.mkstemp(prefix="securestamp_spool_", suffix=".pdf")
+    try:
+        with os.fdopen(fd, "wb") as tmp_f:
+            tmp_f.write(pdf_buffer)
+            tmp_f.flush()
+            os.fsync(tmp_f.fileno())
+
+        for _ in range(copies_int):
+            subprocess.run(
+                cmd_args + [tmp_pdf_path],
+                check=True,
+                timeout=90,
+                capture_output=True,
+            )
+        return {
+            "method": "sumatra_pdf",
+            "sumatra_path": sumatra_path,
+            "printer": target_printer or "default",
+            "copies": copies_int,
+        }
+    finally:
+        _secure_wipe_and_delete(tmp_pdf_path)
 
 
 # ── MANDATORY PROGRAMMATIC VERIFICATION TEST SUITE ──

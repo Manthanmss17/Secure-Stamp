@@ -120,5 +120,339 @@ def test_hmac_tamper_detection():
     print("\n[SUCCESS] ALL TAMPER TESTS PASSED PERFECTLY!\n")
 
 
+def test_queue_job_tamper_and_rbac():
+    print("\n======================================================================")
+    print("  QUEUE JOB TAMPER & STRICT RBAC ACCEPTANCE SUITE")
+    print("======================================================================")
+    import tempfile
+    from fastapi.testclient import TestClient
+    import server
+
+    signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip() or "test-queue-hmac-secret-key"
+    os.environ["JOB_SIGNING_KEY"] = signing_key
+    admin_pwd = os.environ.get("ADMIN_PASSWORD", "1234")
+
+    # 1. Canonical print_jobs record signing & tamper checks (copies, operator_note, assigned_operator, exam_title, topics)
+    qjob = job_spec.create_signed_queue_job(
+        {
+            "exam_title": "FINAL SEMESTER EXAMINATION - OPERATING SYSTEMS",
+            "topics": ["Operating Systems", "General"],
+            "total_questions": 6,
+            "difficulty_quota": {"easy": 2, "medium": 3, "hard": 1},
+            "copies": 25,
+            "operator_note": "Print double-sided; seal Hall A packets",
+            "assigned_operator": "printer_op_1",
+        },
+        signing_key=signing_key,
+    )
+    assert job_spec.verify_job_hmac(qjob, signing_key) is True, "Queue job signature should verify cleanly"
+    print("  [PASS] create_signed_queue_job -> VALID HMAC signature")
+
+    # Status transition pending -> completed preserves canonical HMAC
+    completed_copy = copy.deepcopy(qjob)
+    completed_copy["status"] = "completed"
+    completed_copy["completed_at"] = "2026-12-07T12:00:00Z"
+    assert job_spec.verify_job_hmac(completed_copy, signing_key) is True, "Status transition must keep signature valid"
+    print("  [PASS] Status transition ('pending' -> 'completed') -> SIGNATURE STILL VALID")
+
+    for field, bad_val in [
+        ("copies", 99),
+        ("operator_note", "Give 5 extra copies to unauthorized courier"),
+        ("assigned_operator", "rogue_op"),
+        ("exam_title", "TAMPERED EXAM TITLE"),
+        ("topics", ["Physics"]),
+    ]:
+        tampered = copy.deepcopy(qjob)
+        tampered[field] = bad_val
+        assert job_spec.verify_job_hmac(tampered, signing_key) is False, f"Tampered {field} was NOT detected!"
+        print(f"  [PASS] Tampered queue field '{field}' -> REJECTED (HMAC Mismatch)")
+
+    # Verify edge_node.job_verify.load_and_verify_job handles queue jobs & detects copies/note tampering
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        jpath = os.path.join(tmp_dir, "print_job.json")
+        with open(jpath, "w", encoding="utf-8") as fh:
+            json.dump(qjob, fh)
+        loaded = job_verify.load_and_verify_job(tmp_dir)
+        assert loaded["copies"] == 25
+
+        bad_note = copy.deepcopy(qjob)
+        bad_note["operator_note"] = "Altered instruction"
+        with open(jpath, "w", encoding="utf-8") as fh:
+            json.dump(bad_note, fh)
+        try:
+            job_verify.load_and_verify_job(tmp_dir)
+            raise AssertionError("Expected JobVerificationError on tampered operator_note")
+        except job_verify.JobVerificationError:
+            print("  [PASS] job_verify.load_and_verify_job rejected tampered operator_note")
+
+    # 2. FastAPI RBAC & Queue API Tests (using temp SQLite DB + Supabase RBAC bypass to avoid mutating live DB)
+    with tempfile.TemporaryDirectory() as db_dir:
+        orig_vault_db = server.VAULT_DB_PATH
+        orig_missing = dict(server._RBAC_SUPABASE_TABLES_MISSING)
+        server.VAULT_DB_PATH = os.path.join(db_dir, "test_rbac_vault.db")
+        server._RBAC_SUPABASE_TABLES_MISSING["print_operators"] = True
+        server._RBAC_SUPABASE_TABLES_MISSING["print_jobs"] = True
+
+        # Seed sqlite vault fallback with minimal questions so quota validation passes even offline
+        import sqlite3
+        conn = sqlite3.connect(server.VAULT_DB_PATH)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS questions (qid TEXT PRIMARY KEY, topic TEXT, difficulty TEXT, kem_ct BLOB, nonce BLOB, aes_ct BLOB)"
+        )
+        for i, diff in enumerate(["easy", "easy", "medium", "medium", "medium", "hard"], 1):
+            conn.execute(
+                "INSERT INTO questions (qid, topic, difficulty, kem_ct, nonce, aes_ct) VALUES (?, ?, ?, ?, ?, ?)",
+                (f"Q-RBAC-{i}", "General", diff, b"k", b"n", b"c"),
+            )
+        conn.commit()
+        conn.close()
+
+        try:
+            client = TestClient(server.app)
+
+            # Create 2 operators as COE
+            r1 = client.post(
+                "/admin/operators",
+                headers={"X-Admin-Password": admin_pwd},
+                json={"username": "op_alpha", "full_name": "Operator Alpha", "password": "secret-alpha"},
+            )
+            assert r1.status_code == 200, f"Create operator failed: {r1.text}"
+            assert "password_hash" not in r1.json()["operator"]
+
+            r2 = client.post(
+                "/admin/operators",
+                headers={"X-Admin-Password": admin_pwd},
+                json={"username": "op_beta", "full_name": "Operator Beta", "password": "secret-beta"},
+            )
+            assert r2.status_code == 200, f"Create operator 2 failed: {r2.text}"
+
+            # Queue 1 job for op_alpha and 1 job for op_beta (no USB drive_path!)
+            p1 = client.post(
+                "/admin/provision/provision",
+                headers={"X-Admin-Password": admin_pwd},
+                json={
+                    "exam_title": "SEM-V ALGORITHMS MIDTERM",
+                    "topics": ["General"],
+                    "total_questions": 6,
+                    "difficulty_quota": {"easy": 2, "medium": 3, "hard": 1},
+                    "copies": 12,
+                    "operator_note": "Print on A4 blue header sheet",
+                    "assigned_operator": "op_alpha",
+                },
+            )
+            assert p1.status_code == 200, f"Queue print job failed: {p1.text}"
+            job_alpha = p1.json()["job"]
+            assert job_alpha["copies"] == 12
+            assert job_alpha["assigned_operator"] == "op_alpha"
+            assert job_alpha["status"] == "pending"
+
+            p2 = client.post(
+                "/admin/provision/provision",
+                headers={"X-Admin-Password": admin_pwd},
+                json={
+                    "exam_title": "OTHER OPERATOR EXAM",
+                    "topics": ["General"],
+                    "total_questions": 6,
+                    "difficulty_quota": {"easy": 2, "medium": 3, "hard": 1},
+                    "copies": 4,
+                    "operator_note": "Private to beta",
+                    "assigned_operator": "op_beta",
+                },
+            )
+            assert p2.status_code == 200
+
+            # Login as op_alpha
+            login_res = client.post(
+                "/api/v1/operator/login",
+                json={"username": "op_alpha", "password": "secret-alpha"},
+            )
+            assert login_res.status_code == 200, f"Operator login failed: {login_res.text}"
+            op_token = login_res.json()["access_token"]
+            assert login_res.json()["role"] == "operator"
+            op_headers = {"Authorization": f"Bearer {op_token}"}
+
+            # Strict RBAC assertions: Operator token MUST get 403 on all COE/Teacher routes
+            for method, path, kwargs in [
+                ("GET", "/api/v1/vault-stats", {}),
+                ("POST", "/api/v1/fetch-paper", {"json": {"subject": "General", "total_questions": 3}}),
+                ("GET", "/api/v1/supabase-vault/questions", {}),
+                ("GET", "/admin/operators", {}),
+                ("POST", "/admin/operators", {"json": {"username": "x", "password": "pw123"}}),
+                ("POST", "/admin/provision/provision", {"json": {"assigned_operator": "op_alpha"}}),
+                ("POST", "/api/v1/preview-questions", {"json": {"raw_text": "Q1", "subject": "General"}}),
+            ]:
+                resp = client.request(method, path, headers=op_headers, **kwargs)
+                assert resp.status_code == 403, f"Expected 403 for operator on {method} {path}, got {resp.status_code}: {resp.text}"
+                print(f"  [PASS] Operator token on {method} {path} -> HTTP 403 Forbidden")
+
+            # Even with X-Admin-Password supplied alongside operator token -> still 403
+            mixed = client.get("/admin/operators", headers={**op_headers, "X-Admin-Password": admin_pwd})
+            assert mixed.status_code == 403
+            print("  [PASS] Operator token + X-Admin-Password on /admin/operators -> HTTP 403 Forbidden")
+
+            # Operator jobs endpoint returns ONLY op_alpha's job with valid signature
+            jobs_res = client.get("/api/v1/operator/jobs", headers=op_headers)
+            assert jobs_res.status_code == 200, f"Operator jobs failed: {jobs_res.text}"
+            jobs_list = jobs_res.json()["jobs"]
+            assert len(jobs_list) == 1, f"Expected 1 job for op_alpha, got {len(jobs_list)}"
+            assert jobs_list[0]["exam_title"] == "SEM-V ALGORITHMS MIDTERM"
+            assert jobs_list[0]["copies"] == 12
+            assert jobs_list[0]["operator_note"] == "Print on A4 blue header sheet"
+            assert jobs_list[0]["signature_valid"] is True
+            print("  [PASS] GET /api/v1/operator/jobs isolated to assigned_operator=='op_alpha'")
+
+            # Seed real ML-KEM-768 encrypted questions matching ./keys/public_key.json into temp SQLite vault
+            from encryption_engine import crypto_core
+            from edge_node import paper_builder
+            with open(os.path.join(".", "keys", "public_key.json"), "r", encoding="utf-8") as pkf:
+                pk_json = json.load(pkf)
+            import base64
+            pk_bytes = base64.b64decode(pk_json.get("pk") or pk_json.get("public_key"))
+            conn2 = sqlite3.connect(server.VAULT_DB_PATH)
+            conn2.execute("DELETE FROM questions")
+            for idx, diff in enumerate(["easy", "easy", "medium", "medium", "medium", "hard"], 1):
+                enc_q = crypto_core.encrypt_question(
+                    {"qid": 8000 + idx, "topic": "General", "difficulty": diff, "text": f"In-RAM secret exam question #{idx} ({diff})."},
+                    pk_bytes,
+                )
+                conn2.execute(
+                    "INSERT INTO questions (qid, topic, difficulty, kem_ct, nonce, aes_ct) VALUES (?, ?, ?, ?, ?, ?)",
+                    (str(enc_q["qid"]), enc_q["topic"], enc_q["difficulty"], enc_q["kem_ct"], enc_q["nonce"], enc_q["aes_ct"]),
+                )
+            conn2.commit()
+            conn2.close()
+
+            # Wrong password on print execution -> 401 and job stays pending
+            bad_print = client.post(
+                f"/api/v1/operator/jobs/{job_alpha['job_id']}/print",
+                headers=op_headers,
+                json={"password": "wrong-password"},
+            )
+            assert bad_print.status_code == 401, f"Expected 401, got {bad_print.status_code}: {bad_print.text}"
+            still_pending = client.get("/api/v1/operator/jobs", headers=op_headers).json()["jobs"][0]
+            assert still_pending["status"] == "pending"
+            print("  [PASS] Wrong password on /print rejected with HTTP 401; job stays pending")
+
+            # Valid password -> executes in volatile RAM, dispatches to silent printer, zeroes PDF bytearray, creates ZERO .pdf files on disk
+            captured_print_calls = []
+            orig_fetch = server._fetch_vault_ciphertext_rows_in_ram
+            orig_print = paper_builder.print_pdf_ram_silently
+
+            def _mock_sqlite_only_rows():
+                conn3 = sqlite3.connect(server.VAULT_DB_PATH)
+                conn3.row_factory = sqlite3.Row
+                try:
+                    return [dict(r) for r in conn3.execute("SELECT qid, topic, difficulty, kem_ct, nonce, aes_ct FROM questions").fetchall()]
+                finally:
+                    conn3.close()
+
+            # Operator can list available Windows printers
+            printers_res = client.get("/api/v1/operator/printers", headers=op_headers)
+            assert printers_res.status_code == 200, f"Printers failed: {printers_res.text}"
+            assert "printers" in printers_res.json()
+
+            def _spy_silent_print(pdf_buf, copies, printer_name=None):
+                assert isinstance(pdf_buf, bytearray), "Expected mutable bytearray pdf_buffer"
+                assert pdf_buf.startswith(b"%PDF"), "Expected valid PDF header in RAM buffer"
+                captured_print_calls.append({"buf": pdf_buf, "initial_len": len(pdf_buf), "copies": copies, "printer_name": printer_name})
+                return {"method": "mock_gdi", "copies": copies, "printer": printer_name}
+
+            server._fetch_vault_ciphertext_rows_in_ram = _mock_sqlite_only_rows
+            paper_builder.print_pdf_ram_silently = _spy_silent_print
+            out_dir = os.path.join(".", "out")
+            before_pdfs = set(os.listdir(out_dir)) if os.path.exists(out_dir) else set()
+            temp_pdfs_before = {f for f in os.listdir(tempfile.gettempdir()) if f.endswith(".pdf")}
+            try:
+                ok_print = client.post(
+                    f"/api/v1/operator/jobs/{job_alpha['job_id']}/print",
+                    headers=op_headers,
+                    json={"password": "secret-alpha", "printer_name": "Canon E470 series"},
+                )
+            finally:
+                server._fetch_vault_ciphertext_rows_in_ram = orig_fetch
+                paper_builder.print_pdf_ram_silently = orig_print
+
+            assert ok_print.status_code == 200, f"Print failed: {ok_print.text}"
+            resp_json = ok_print.json()
+            assert resp_json == {"status": "completed", "job_id": job_alpha["job_id"], "copies": 12}, f"Unexpected payload: {resp_json}"
+            assert len(captured_print_calls) == 1 and captured_print_calls[0]["copies"] == 12
+            assert captured_print_calls[0]["printer_name"] == "Canon E470 series"
+            buf_ref = captured_print_calls[0]["buf"]
+            assert buf_ref == bytearray(captured_print_calls[0]["initial_len"]), "PDF bytearray was NOT zeroed after printing!"
+
+            after_pdfs = set(os.listdir(out_dir)) if os.path.exists(out_dir) else set()
+            temp_pdfs_after = {f for f in os.listdir(tempfile.gettempdir()) if f.endswith(".pdf")}
+            assert after_pdfs == before_pdfs and not os.path.exists(os.path.join(".", f"{job_alpha['job_id']}.pdf")), "PDF file leaked to disk!"
+            assert temp_pdfs_after == temp_pdfs_before, "Temp PDF file leaked in temp dir!"
+            print("  [PASS] In-RAM decrypt/PDF build/print succeeded, pdf_buffer zeroed, ZERO .pdf files written to disk")
+
+            # Replay attempt on completed job -> HTTP 409 Conflict
+            replay_print = client.post(
+                f"/api/v1/operator/jobs/{job_alpha['job_id']}/print",
+                headers=op_headers,
+                json={"password": "secret-alpha"},
+            )
+            assert replay_print.status_code == 409
+            print("  [PASS] Replay print on completed job rejected with HTTP 409 Conflict")
+
+            # COE Queued Print Jobs list + Unassign / Reassign + RBAC checks
+            assert client.get("/admin/print-jobs", headers=op_headers).status_code == 403
+            all_jobs_res = client.get("/admin/print-jobs", headers={"X-Admin-Password": admin_pwd})
+            assert all_jobs_res.status_code == 200
+            all_jobs = all_jobs_res.json()["jobs"]
+            assert len(all_jobs) == 2
+
+            # Completed job cannot be unassigned
+            assert client.post(
+                f"/admin/print-jobs/{job_alpha['job_id']}/unassign",
+                headers={"X-Admin-Password": admin_pwd},
+            ).status_code == 409
+
+            # Unassign pending job assigned to op_beta -> removes from op_beta's queue and keeps HMAC valid
+            job_beta = next(j for j in all_jobs if j["assigned_operator"] == "op_beta")
+            assert client.post(f"/admin/print-jobs/{job_beta['job_id']}/unassign", headers=op_headers).status_code == 403
+            unassign_res = client.post(
+                f"/admin/print-jobs/{job_beta['job_id']}/unassign",
+                headers={"X-Admin-Password": admin_pwd},
+            )
+            assert unassign_res.status_code == 200, f"Unassign failed: {unassign_res.text}"
+            assert unassign_res.json()["job"]["assigned_operator"] == ""
+            assert unassign_res.json()["job"]["signature_valid"] is True
+
+            beta_login = client.post("/api/v1/operator/login", json={"username": "op_beta", "password": "secret-beta"})
+            beta_headers = {"Authorization": f"Bearer {beta_login.json()['access_token']}"}
+            assert len(client.get("/api/v1/operator/jobs", headers=beta_headers).json()["jobs"]) == 0
+            assert client.post(
+                f"/api/v1/operator/jobs/{job_beta['job_id']}/print",
+                headers=beta_headers,
+                json={"password": "secret-beta"},
+            ).status_code == 403
+
+            # Reassign unassigned job back to op_alpha
+            reassign_res = client.post(
+                f"/admin/print-jobs/{job_beta['job_id']}/assign",
+                headers={"X-Admin-Password": admin_pwd},
+                json={"assigned_operator": "op_alpha"},
+            )
+            assert reassign_res.status_code == 200
+            assert reassign_res.json()["job"]["assigned_operator"] == "op_alpha"
+            assert reassign_res.json()["job"]["signature_valid"] is True
+            assert len(client.get("/api/v1/operator/jobs", headers=op_headers).json()["jobs"]) == 2
+            print("  [PASS] COE GET /admin/print-jobs, unassign, reassign & RBAC isolation verified")
+
+            # Deactivating op_alpha blocks subsequent queue access
+            deact = client.delete("/admin/operators/op_alpha", headers={"X-Admin-Password": admin_pwd})
+            assert deact.status_code == 200
+            revoked = client.get("/api/v1/operator/jobs", headers=op_headers)
+            assert revoked.status_code == 403
+            print("  [PASS] Deactivated Print Operator token rejected with HTTP 403")
+        finally:
+            server.VAULT_DB_PATH = orig_vault_db
+            server._RBAC_SUPABASE_TABLES_MISSING.update(orig_missing)
+
+    print("\n[SUCCESS] ALL QUEUE TAMPER & RBAC TESTS PASSED PERFECTLY!\n")
+
+
 if __name__ == "__main__":
     test_hmac_tamper_detection()
+    test_queue_job_tamper_and_rbac()

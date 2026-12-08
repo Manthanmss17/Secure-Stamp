@@ -3,11 +3,34 @@
 // In production (Vercel): uses VITE_API_URL env variable pointing to Render deployment
 
 const BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+const OPERATOR_TOKEN_KEY = 'securestamp_operator_token';
 
-const req = async (method, path, body = null) => {
+export const getOperatorToken = () => {
+  try {
+    return localStorage.getItem(OPERATOR_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+};
+
+export const setOperatorToken = (token) => {
+  try {
+    if (token) localStorage.setItem(OPERATOR_TOKEN_KEY, token);
+    else localStorage.removeItem(OPERATOR_TOKEN_KEY);
+  } catch {
+    // ignore storage errors
+  }
+};
+
+const req = async (method, path, body = null, extraHeaders = {}) => {
+  const headers = { 'Content-Type': 'application/json', ...extraHeaders };
+  const opToken = getOperatorToken();
+  if (opToken && !headers['X-Admin-Password'] && !headers['Authorization']) {
+    headers['Authorization'] = `Bearer ${opToken}`;
+  }
   const opts = {
     method,
-    headers: { 'Content-Type': 'application/json' },
+    headers,
   };
   if (body) opts.body = JSON.stringify(body);
   const res = await fetch(`${BASE}${path}`, opts);
@@ -123,6 +146,152 @@ export const api = {
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
       throw new Error(err.detail || 'Debug inspection failed');
+    }
+    return res.json();
+  },
+  listOperators: async (adminPassword = '1234') => {
+    const res = await fetch(`${BASE}/admin/operators`, {
+      headers: { 'X-Admin-Password': adminPassword }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to list print operators');
+    }
+    return res.json();
+  },
+  createOperator: async ({ username, full_name = '', password }, adminPassword = '1234') => {
+    const res = await fetch(`${BASE}/admin/operators`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Password': adminPassword
+      },
+      body: JSON.stringify({ username, full_name, password })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to create print operator');
+    }
+    return res.json();
+  },
+  deactivateOperator: async (username, adminPassword = '1234') => {
+    const res = await fetch(`${BASE}/admin/operators/${encodeURIComponent(username)}`, {
+      method: 'DELETE',
+      headers: { 'X-Admin-Password': adminPassword }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to deactivate print operator');
+    }
+    return res.json();
+  },
+  createPrintJob: async (payload, adminPassword = '1234') => {
+    const res = await fetch(`${BASE}/admin/provision/provision`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Password': adminPassword
+      },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to queue print job');
+    }
+    return res.json();
+  },
+  operatorLogin: async (username, password) => {
+    const res = await fetch(`${BASE}/api/v1/operator/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Operator login failed');
+    }
+    const data = await res.json();
+    if (data?.access_token) setOperatorToken(data.access_token);
+    return data;
+  },
+  getOperatorJobs: async (token = null) => {
+    const tok = token || getOperatorToken();
+    const res = await fetch(`${BASE}/api/v1/operator/jobs`, {
+      headers: {
+        'Authorization': `Bearer ${tok}`
+      }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to load operator print jobs');
+    }
+    return res.json();
+  },
+  getOperatorPrinters: async (token = null) => {
+    const tok = token || getOperatorToken();
+    const res = await fetch(`${BASE}/api/v1/operator/printers`, {
+      headers: {
+        'Authorization': `Bearer ${tok}`
+      }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to load available Windows printers');
+    }
+    return res.json();
+  },
+  executeOperatorPrint: async (jobId, password, printerName = null, token = null) => {
+    const tok = token || getOperatorToken();
+    const res = await fetch(`${BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/print`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${tok}`
+      },
+      body: JSON.stringify({
+        password,
+        printer_name: printerName || null
+      })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Silent print execution failed');
+    }
+    return res.json();
+  },
+  listAllPrintJobs: async (adminPassword = '1234') => {
+    const res = await fetch(`${BASE}/admin/print-jobs`, {
+      headers: { 'X-Admin-Password': adminPassword }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to fetch queued print jobs');
+    }
+    return res.json();
+  },
+  unassignPrintJob: async (jobId, adminPassword = '1234') => {
+    const res = await fetch(`${BASE}/admin/print-jobs/${encodeURIComponent(jobId)}/unassign`, {
+      method: 'POST',
+      headers: { 'X-Admin-Password': adminPassword }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to unassign print job');
+    }
+    return res.json();
+  },
+  assignPrintJob: async (jobId, assignedOperator, adminPassword = '1234') => {
+    const res = await fetch(`${BASE}/admin/print-jobs/${encodeURIComponent(jobId)}/assign`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Password': adminPassword
+      },
+      body: JSON.stringify({ assigned_operator: assignedOperator })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to assign print job');
     }
     return res.json();
   },
