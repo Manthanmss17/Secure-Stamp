@@ -93,12 +93,16 @@ DIFFICULTY_TIERS = ("easy", "medium", "hard")
 
 def _create_supabase_client():
     """
-    Initializes Supabase client using SUPABASE_SERVICE_KEY (falling back to
-    SUPABASE_ANON_KEY only if service key is unset) so RLS does not block
-    server-side inventory or fetch queries.
+    Initializes Supabase client using SUPABASE_SERVICE_KEY (or SUPABASE_KEY /
+    SUPABASE_ANON_KEY fallback) so cloud tables remain primary across workstations.
     """
-    supabase_url = os.environ.get("SUPABASE_URL")
-    supabase_key = os.environ.get("SUPABASE_SERVICE_KEY") or os.environ.get("SUPABASE_ANON_KEY")
+    supabase_url = (os.environ.get("SUPABASE_URL") or "").strip()
+    supabase_key = (
+        os.environ.get("SUPABASE_SERVICE_KEY")
+        or os.environ.get("SUPABASE_KEY")
+        or os.environ.get("SUPABASE_ANON_KEY")
+        or ""
+    ).strip()
     if not supabase_url or not supabase_key:
         return None
     from supabase import create_client
@@ -557,22 +561,139 @@ def _is_missing_table_error(exc: Exception) -> bool:
     return "pgrst205" in msg or "could not find the table" in msg or "does not exist" in msg
 
 
+_CLOUD_SYNC_STATE: Dict[str, Any] = {
+    "storage_backend": "local_sqlite",
+    "sync_error": None,
+}
+
+
+def _record_supabase_ok() -> None:
+    _CLOUD_SYNC_STATE["storage_backend"] = "supabase"
+    _CLOUD_SYNC_STATE["sync_error"] = None
+
+
+def _record_supabase_err(table_name: str, exc: Exception) -> None:
+    err_str = str(exc)
+    print(f"[SUPABASE SYNC ERROR] {table_name}: {err_str}")
+    _CLOUD_SYNC_STATE["storage_backend"] = "local_sqlite"
+    _CLOUD_SYNC_STATE["sync_error"] = f"{table_name}: {err_str}"
+
+
+def _get_cloud_sync_status(refresh: bool = False) -> Dict[str, Any]:
+    if refresh:
+        sb = _create_supabase_client()
+        if sb is None:
+            _CLOUD_SYNC_STATE["storage_backend"] = "local_sqlite"
+            _CLOUD_SYNC_STATE["sync_error"] = "SUPABASE_URL / SUPABASE_KEY not configured in .env"
+        elif _RBAC_SUPABASE_TABLES_MISSING.get("print_operators", False) or _RBAC_SUPABASE_TABLES_MISSING.get("print_jobs", False):
+            _CLOUD_SYNC_STATE["storage_backend"] = "local_sqlite"
+        else:
+            try:
+                sb.table("print_operators").select("id").limit(1).execute()
+                sb.table("print_jobs").select("job_id").limit(1).execute()
+                _record_supabase_ok()
+            except Exception as e:
+                _record_supabase_err("print_operators/print_jobs", e)
+    return {
+        "storage_backend": _CLOUD_SYNC_STATE["storage_backend"],
+        "sync_error": _CLOUD_SYNC_STATE["sync_error"],
+    }
+
+
+def _cache_operator_locally(row: Dict[str, Any]) -> None:
+    _ensure_rbac_sqlite_tables()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO print_operators (
+                id, username, full_name, password_hash, encrypted_sk, kdf_salt, kdf_nonce, active, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(row.get("id") or f"OP-{uuid.uuid4().hex[:8].upper()}"),
+                str(row["username"]).strip().lower(),
+                str(row.get("full_name") or row["username"]),
+                str(row.get("password_hash") or ""),
+                str(row.get("encrypted_sk") or ""),
+                str(row.get("kdf_salt") or ""),
+                str(row.get("kdf_nonce") or ""),
+                1 if bool(row.get("active", True)) else 0,
+                str(row.get("created_at") or datetime.datetime.now(datetime.timezone.utc).isoformat()),
+            ),
+        )
+        conn.commit()
+    except Exception:
+        pass
+    finally:
+        conn.close()
+
+
+def _cache_job_locally(job_record: Dict[str, Any]) -> None:
+    _ensure_rbac_sqlite_tables()
+    topics = job_record.get("topics") or []
+    if isinstance(topics, str):
+        try:
+            topics = json.loads(topics)
+        except Exception:
+            topics = [topics]
+    quota = job_record.get("difficulty_quota") or {}
+    if isinstance(quota, str):
+        try:
+            quota = json.loads(quota)
+        except Exception:
+            quota = {}
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO print_jobs (
+                job_id, exam_title, topics, total_questions, difficulty_quota,
+                copies, operator_note, assigned_operator, status, signature, created_at, completed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                job_record["job_id"],
+                job_record["exam_title"],
+                json.dumps(topics),
+                int(job_record.get("total_questions") or 0),
+                json.dumps(quota),
+                max(1, int(job_record.get("copies") or 1)),
+                str(job_record.get("operator_note") or ""),
+                str(job_record.get("assigned_operator") or ""),
+                str(job_record.get("status") or "pending"),
+                str(job_record.get("signature") or ""),
+                str(job_record.get("created_at") or ""),
+                job_record.get("completed_at"),
+            ),
+        )
+        conn.commit()
+    except Exception:
+        pass
+    finally:
+        conn.close()
+
+
 def _db_get_operator(username: str) -> Optional[Dict[str, Any]]:
     uname = username.strip().lower()
     sb = _create_supabase_client()
     if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_operators", False):
         try:
             res = sb.table("print_operators").select("*").eq("username", uname).limit(1).execute()
+            _record_supabase_ok()
             rows = res.data or []
             if rows:
                 row = dict(rows[0])
                 row["active"] = bool(row.get("active", True))
+                _cache_operator_locally(row)
                 return row
+            return None
         except Exception as e:
-            if _is_missing_table_error(e):
-                _RBAC_SUPABASE_TABLES_MISSING["print_operators"] = True
-            else:
-                print(f"[RBAC WARN] Supabase print_operators lookup error: {e}")
+            _record_supabase_err("print_operators", e)
+    else:
+        _CLOUD_SYNC_STATE["storage_backend"] = "local_sqlite"
+        if sb is None:
+            _CLOUD_SYNC_STATE["sync_error"] = "SUPABASE_URL / SUPABASE_KEY not configured"
 
     _ensure_rbac_sqlite_tables()
     conn = sqlite3.connect(VAULT_DB_PATH)
@@ -637,12 +758,15 @@ def _db_create_operator(
     if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_operators", False):
         try:
             sb.table("print_operators").insert(record).execute()
+            _record_supabase_ok()
+            _cache_operator_locally(record)
             return {k: v for k, v in record.items() if k not in _SECRET_FIELDS}
         except Exception as e:
-            if _is_missing_table_error(e):
-                _RBAC_SUPABASE_TABLES_MISSING["print_operators"] = True
-            else:
-                raise HTTPException(status_code=400, detail=f"Failed creating operator in Supabase: {e}")
+            if "23505" in str(e) or "duplicate key" in str(e).lower():
+                raise HTTPException(status_code=409, detail=f"Operator username '{uname}' already exists.")
+            _record_supabase_err("print_operators", e)
+    else:
+        _CLOUD_SYNC_STATE["storage_backend"] = "local_sqlite"
 
     _ensure_rbac_sqlite_tables()
     conn = sqlite3.connect(VAULT_DB_PATH)
@@ -668,13 +792,13 @@ def _db_list_operators() -> List[Dict[str, Any]]:
     if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_operators", False):
         try:
             res = sb.table("print_operators").select("id,username,full_name,active,created_at").order("created_at", desc=True).execute()
+            _record_supabase_ok()
             rows = res.data or []
             return [{**dict(r), "active": bool(r.get("active", True))} for r in rows]
         except Exception as e:
-            if _is_missing_table_error(e):
-                _RBAC_SUPABASE_TABLES_MISSING["print_operators"] = True
-            else:
-                print(f"[RBAC WARN] Supabase print_operators list error: {e}")
+            _record_supabase_err("print_operators", e)
+    else:
+        _CLOUD_SYNC_STATE["storage_backend"] = "local_sqlite"
 
     _ensure_rbac_sqlite_tables()
     conn = sqlite3.connect(VAULT_DB_PATH)
@@ -697,24 +821,23 @@ def _db_list_operators() -> List[Dict[str, Any]]:
 
 def _db_deactivate_operator(username: str) -> bool:
     uname = username.strip().lower()
+    updated_sb = False
     sb = _create_supabase_client()
     if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_operators", False):
         try:
             res = sb.table("print_operators").update({"active": False}).eq("username", uname).execute()
+            _record_supabase_ok()
             if res.data:
-                return True
+                updated_sb = True
         except Exception as e:
-            if _is_missing_table_error(e):
-                _RBAC_SUPABASE_TABLES_MISSING["print_operators"] = True
-            else:
-                print(f"[RBAC WARN] Supabase print_operators deactivate error: {e}")
+            _record_supabase_err("print_operators", e)
 
     _ensure_rbac_sqlite_tables()
     conn = sqlite3.connect(VAULT_DB_PATH)
     try:
         cur = conn.execute("UPDATE print_operators SET active = 0 WHERE username = ?", (uname,))
         conn.commit()
-        return cur.rowcount > 0
+        return updated_sb or (cur.rowcount > 0)
     finally:
         conn.close()
 
@@ -756,41 +879,15 @@ def _db_insert_print_job(job_record: Dict[str, Any]) -> Dict[str, Any]:
     if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_jobs", False):
         try:
             sb.table("print_jobs").insert(job_record).execute()
+            _record_supabase_ok()
+            _cache_job_locally(job_record)
             return job_record
         except Exception as e:
-            if _is_missing_table_error(e):
-                _RBAC_SUPABASE_TABLES_MISSING["print_jobs"] = True
-            else:
-                print(f"[RBAC WARN] Supabase print_jobs insert failed, using SQLite fallback: {e}")
+            _record_supabase_err("print_jobs", e)
+    else:
+        _CLOUD_SYNC_STATE["storage_backend"] = "local_sqlite"
 
-    _ensure_rbac_sqlite_tables()
-    conn = sqlite3.connect(VAULT_DB_PATH)
-    try:
-        conn.execute(
-            """
-            INSERT INTO print_jobs (
-                job_id, exam_title, topics, total_questions, difficulty_quota,
-                copies, operator_note, assigned_operator, status, signature, created_at, completed_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                job_record["job_id"],
-                job_record["exam_title"],
-                json.dumps(job_record["topics"]),
-                int(job_record["total_questions"]),
-                json.dumps(job_record["difficulty_quota"]),
-                int(job_record["copies"]),
-                job_record["operator_note"],
-                job_record["assigned_operator"],
-                job_record["status"],
-                job_record["signature"],
-                job_record["created_at"],
-                job_record.get("completed_at"),
-            ),
-        )
-        conn.commit()
-    finally:
-        conn.close()
+    _cache_job_locally(job_record)
     return job_record
 
 
@@ -807,12 +904,15 @@ def _db_list_operator_jobs(username: str) -> List[Dict[str, Any]]:
                 .order("created_at", desc=True)
                 .execute()
             )
-            return [_deserialize_print_job(dict(r)) for r in (res.data or [])]
+            _record_supabase_ok()
+            out = [_deserialize_print_job(dict(r)) for r in (res.data or [])]
+            for j in out:
+                _cache_job_locally(j)
+            return out
         except Exception as e:
-            if _is_missing_table_error(e):
-                _RBAC_SUPABASE_TABLES_MISSING["print_jobs"] = True
-            else:
-                print(f"[RBAC WARN] Supabase print_jobs query failed, using SQLite fallback: {e}")
+            _record_supabase_err("print_jobs", e)
+    else:
+        _CLOUD_SYNC_STATE["storage_backend"] = "local_sqlite"
 
     _ensure_rbac_sqlite_tables()
     conn = sqlite3.connect(VAULT_DB_PATH)
@@ -836,14 +936,17 @@ def _db_get_print_job(job_id: str) -> Optional[Dict[str, Any]]:
     if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_jobs", False):
         try:
             res = sb.table("print_jobs").select("*").eq("job_id", job_id).limit(1).execute()
+            _record_supabase_ok()
             rows = res.data or []
             if rows:
-                return _deserialize_print_job(dict(rows[0]))
+                j = _deserialize_print_job(dict(rows[0]))
+                _cache_job_locally(j)
+                return j
+            return None
         except Exception as e:
-            if _is_missing_table_error(e):
-                _RBAC_SUPABASE_TABLES_MISSING["print_jobs"] = True
-            else:
-                print(f"[RBAC WARN] Supabase print_jobs get failed, using SQLite fallback: {e}")
+            _record_supabase_err("print_jobs", e)
+    else:
+        _CLOUD_SYNC_STATE["storage_backend"] = "local_sqlite"
 
     _ensure_rbac_sqlite_tables()
     conn = sqlite3.connect(VAULT_DB_PATH)
@@ -861,11 +964,9 @@ def _db_mark_print_job_completed(job_id: str, completed_at: str) -> None:
     if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_jobs", False):
         try:
             sb.table("print_jobs").update({"status": "completed", "completed_at": completed_at}).eq("job_id", job_id).execute()
+            _record_supabase_ok()
         except Exception as e:
-            if _is_missing_table_error(e):
-                _RBAC_SUPABASE_TABLES_MISSING["print_jobs"] = True
-            else:
-                print(f"[RBAC WARN] Supabase print_jobs status update warning: {e}")
+            _record_supabase_err("print_jobs", e)
 
     _ensure_rbac_sqlite_tables()
     conn = sqlite3.connect(VAULT_DB_PATH)
@@ -885,12 +986,15 @@ def _db_list_all_print_jobs() -> List[Dict[str, Any]]:
     if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_jobs", False):
         try:
             res = sb.table("print_jobs").select("*").order("created_at", desc=True).execute()
-            return [_deserialize_print_job(dict(r)) for r in (res.data or [])]
+            _record_supabase_ok()
+            out = [_deserialize_print_job(dict(r)) for r in (res.data or [])]
+            for j in out:
+                _cache_job_locally(j)
+            return out
         except Exception as e:
-            if _is_missing_table_error(e):
-                _RBAC_SUPABASE_TABLES_MISSING["print_jobs"] = True
-            else:
-                print(f"[RBAC WARN] Supabase print_jobs list_all failed, using SQLite fallback: {e}")
+            _record_supabase_err("print_jobs", e)
+    else:
+        _CLOUD_SYNC_STATE["storage_backend"] = "local_sqlite"
 
     _ensure_rbac_sqlite_tables()
     conn = sqlite3.connect(VAULT_DB_PATH)
@@ -910,11 +1014,9 @@ def _db_update_print_job_assignment(job_id: str, assigned_operator: str, signatu
             sb.table("print_jobs").update(
                 {"assigned_operator": assigned_operator, "signature": signature}
             ).eq("job_id", job_id).execute()
+            _record_supabase_ok()
         except Exception as e:
-            if _is_missing_table_error(e):
-                _RBAC_SUPABASE_TABLES_MISSING["print_jobs"] = True
-            else:
-                print(f"[RBAC WARN] Supabase print_jobs assignment update warning: {e}")
+            _record_supabase_err("print_jobs", e)
 
     _ensure_rbac_sqlite_tables()
     conn = sqlite3.connect(VAULT_DB_PATH)
@@ -926,6 +1028,133 @@ def _db_update_print_job_assignment(job_id: str, assigned_operator: str, signatu
         conn.commit()
     finally:
         conn.close()
+
+
+def sync_local_state_to_supabase(force_probe: bool = False) -> Dict[str, Any]:
+    """
+    Auto-reconciliation: pushes any local vault.db print_operators (including wrapped SKs)
+    and print_jobs missing from Supabase up to the cloud.
+    """
+    synced_operators = 0
+    synced_jobs = 0
+
+    sb = _create_supabase_client()
+    if sb is None:
+        _CLOUD_SYNC_STATE["storage_backend"] = "local_sqlite"
+        _CLOUD_SYNC_STATE["sync_error"] = "SUPABASE_URL / SUPABASE_KEY not configured"
+        return {
+            "synced_operators": 0,
+            "synced_jobs": 0,
+            **_get_cloud_sync_status(),
+        }
+
+    if force_probe:
+        _RBAC_SUPABASE_TABLES_MISSING["print_operators"] = False
+        _RBAC_SUPABASE_TABLES_MISSING["print_jobs"] = False
+
+    if _RBAC_SUPABASE_TABLES_MISSING.get("print_operators", False) or _RBAC_SUPABASE_TABLES_MISSING.get("print_jobs", False):
+        return {
+            "synced_operators": 0,
+            "synced_jobs": 0,
+            **_get_cloud_sync_status(),
+        }
+
+    _ensure_rbac_sqlite_tables()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        local_ops = [dict(r) for r in conn.execute("SELECT * FROM print_operators").fetchall()]
+        local_jobs = [dict(r) for r in conn.execute("SELECT * FROM print_jobs").fetchall()]
+    finally:
+        conn.close()
+
+    try:
+        sb_ops_res = sb.table("print_operators").select("username").execute()
+        existing_ops = {str(r.get("username") or "").strip().lower() for r in (sb_ops_res.data or [])}
+
+        for op in local_ops:
+            uname = str(op.get("username") or "").strip().lower()
+            if not uname or uname in existing_ops:
+                continue
+            payload = {
+                "id": op["id"],
+                "username": uname,
+                "full_name": op.get("full_name") or uname,
+                "password_hash": op["password_hash"],
+                "encrypted_sk": op.get("encrypted_sk") or "",
+                "kdf_salt": op.get("kdf_salt") or "",
+                "kdf_nonce": op.get("kdf_nonce") or "",
+                "active": bool(op.get("active", 1)),
+                "created_at": op.get("created_at"),
+            }
+            sb.table("print_operators").upsert(payload, on_conflict="username").execute()
+            synced_operators += 1
+
+        sb_jobs_res = sb.table("print_jobs").select("job_id,status").execute()
+        existing_jobs = {str(r.get("job_id") or ""): str(r.get("status") or "") for r in (sb_jobs_res.data or [])}
+
+        for j in local_jobs:
+            jid = str(j.get("job_id") or "")
+            if not jid:
+                continue
+            topics = j.get("topics")
+            if isinstance(topics, str):
+                try:
+                    topics = json.loads(topics)
+                except Exception:
+                    topics = [topics]
+            quota = j.get("difficulty_quota")
+            if isinstance(quota, str):
+                try:
+                    quota = json.loads(quota)
+                except Exception:
+                    quota = {}
+
+            if jid not in existing_jobs:
+                job_payload = {
+                    "job_id": jid,
+                    "exam_title": j["exam_title"],
+                    "topics": topics or ["General"],
+                    "total_questions": int(j.get("total_questions") or 0),
+                    "difficulty_quota": _job_spec_mod.normalize_difficulty_quota(quota or {}),
+                    "copies": max(1, int(j.get("copies") or 1)),
+                    "operator_note": str(j.get("operator_note") or ""),
+                    "assigned_operator": str(j.get("assigned_operator") or ""),
+                    "status": str(j.get("status") or "pending"),
+                    "signature": str(j.get("signature") or ""),
+                    "created_at": j.get("created_at"),
+                    "completed_at": j.get("completed_at"),
+                }
+                sb.table("print_jobs").upsert(job_payload, on_conflict="job_id").execute()
+                synced_jobs += 1
+            elif j.get("status") == "completed" and existing_jobs.get(jid) != "completed":
+                sb.table("print_jobs").update(
+                    {"status": "completed", "completed_at": j.get("completed_at")}
+                ).eq("job_id", jid).execute()
+                synced_jobs += 1
+
+        _record_supabase_ok()
+    except Exception as e:
+        _record_supabase_err("print_operators/print_jobs", e)
+
+    return {
+        "synced_operators": synced_operators,
+        "synced_jobs": synced_jobs,
+        **_get_cloud_sync_status(),
+    }
+
+
+@app.on_event("startup")
+def _startup_sync_cloud_state():
+    try:
+        res = sync_local_state_to_supabase()
+        if res.get("synced_operators") or res.get("synced_jobs"):
+            print(
+                f"  [☁️ SUPABASE SYNC] Reconciled {res['synced_operators']} operator(s) and "
+                f"{res['synced_jobs']} print_job(s) to Supabase."
+            )
+    except Exception as e:
+        print(f"[SUPABASE SYNC ERROR] startup: {e}")
 
 
 def _load_active_mlkem_secret_key() -> bytearray:
@@ -1052,6 +1281,17 @@ def read_root():
     }
 
 
+@app.get("/api/v1/health")
+def health_check():
+    """Health & live Supabase cloud synchronization status endpoint."""
+    return {
+        "system": "Project SecureStamp - Central Vault Server",
+        "status": "ONLINE",
+        "architecture": "Zero-Trust / Blind Server",
+        **_get_cloud_sync_status(refresh=True),
+    }
+
+
 @app.post("/api/v1/fetch-paper", response_model=PaperPayloadResponse)
 def fetch_paper(request: PaperFetchRequest, _rbac: Any = Depends(require_coe_or_teacher)):
     """
@@ -1169,13 +1409,46 @@ def fetch_paper(request: PaperFetchRequest, _rbac: Any = Depends(require_coe_or_
                        f". Requested={quota}, Available={available}, Shortfall={shortfalls}"
             )
 
-        sys_rng = secrets.SystemRandom()
-        chosen_rows = []
-        for tier in DIFFICULTY_TIERS:
-            if quota[tier] > 0:
-                chosen_rows.extend(sys_rng.sample(pools[tier], quota[tier]))
+        from edge_node import selection as _sel
+        import audit_log as _al
 
-        entropy_seed = get_physical_entropy()
+        chosen_rows = []
+        bucket_commits = {}
+        try:
+            for tier in DIFFICULTY_TIERS:
+                if quota[tier] > 0:
+                    picked, b_meta = _sel._fisher_yates_select(
+                        pools[tier],
+                        quota[tier],
+                        domain_context=f"FETCH-PAPER|{request.subject}|{tier}|COE",
+                    )
+                    chosen_rows.extend(picked)
+                    bucket_commits[tier] = b_meta["seed_commitment"]
+        except _sel.NoiseHealthError as nhe:
+            try:
+                _al.append_audit_event("NOISE_HEALTH_FAILED", {"route": "/api/v1/fetch-paper", "error": str(nhe)})
+            except Exception:
+                pass
+            raise HTTPException(status_code=500, detail=f"[check Noise] failure: {nhe}")
+
+        if bucket_commits:
+            entropy_seed = hashlib.sha256(
+                "|".join(f"{t}:{bucket_commits[t]}" for t in sorted(bucket_commits)).encode("utf-8")
+            ).hexdigest()
+        else:
+            s_buf, s_meta = _sel.harvest_and_validate_entropy(f"FETCH-PAPER|{request.subject}|empty|COE")
+            try:
+                entropy_seed = s_meta["seed_commitment"]
+            finally:
+                _sel._scrub_bytearray(s_buf)
+
+        fetch_audit_meta = {
+            "subject": request.subject,
+            "seed_commitment": entropy_seed,
+            "bucket_commitments": bucket_commits,
+            "noise_check": "PASS",
+            "selected_qids": [str(r[0]) for r in chosen_rows],
+        }
         active_subject = request.subject
         active_diff = f"Quota (E:{quota['easy']}/M:{quota['medium']}/H:{quota['hard']})"
     else:
@@ -1256,15 +1529,22 @@ def fetch_paper(request: PaperFetchRequest, _rbac: Any = Depends(require_coe_or_
                 detail="No encrypted questions found in Supabase or vault.db. Run AI Ingestion or upload a paper first."
             )
 
-        # Generate physical entropy seed
-        entropy_seed = get_physical_entropy()
+        from edge_node import selection as _sel
+        import audit_log as _al
 
-        # Seed local pseudo-random generator with entropy seed for selection
-        seed_int = int(entropy_seed[:16], 16)
-        rng = random.Random(seed_int)
-
-        shuffled_rows = list(rows)
-        rng.shuffle(shuffled_rows)
+        try:
+            shuffled_rows, shuffle_meta = _sel._fisher_yates_select(
+                rows,
+                len(rows),
+                domain_context=f"FETCH-PAPER|{active_subject}|all|COE",
+            )
+            entropy_seed = shuffle_meta.get("seed_commitment") or hashlib.sha256(f"{active_subject}|all".encode("utf-8")).hexdigest()
+        except _sel.NoiseHealthError as nhe:
+            try:
+                _al.append_audit_event("NOISE_HEALTH_FAILED", {"route": "/api/v1/fetch-paper", "error": str(nhe)})
+            except Exception:
+                pass
+            raise HTTPException(status_code=500, detail=f"[check Noise] failure: {nhe}")
 
         # Fast non-deterministic subset selection matching requested marks (<1ms)
         total_avail = sum(r[1] for r in shuffled_rows)
@@ -1300,12 +1580,11 @@ def fetch_paper(request: PaperFetchRequest, _rbac: Any = Depends(require_coe_or_
         else:
             best_rows = []
             best_sum = 0
-            for _ in range(50):
-                trial = list(shuffled_rows)
-                rng.shuffle(trial)
+            for start_idx in range(len(shuffled_rows)):
+                rotated = shuffled_rows[start_idx:] + shuffled_rows[:start_idx]
                 curr = []
                 curr_sum = 0
-                for r in trial:
+                for r in rotated:
                     if curr_sum + r[1] <= request.total_marks:
                         curr.append(r)
                         curr_sum += r[1]
@@ -1329,6 +1608,15 @@ def fetch_paper(request: PaperFetchRequest, _rbac: Any = Depends(require_coe_or_
                     accum += r[1]
                     if accum >= request.total_marks:
                         break
+
+        fetch_audit_meta = {
+            "subject": active_subject,
+            "seed_commitment": entropy_seed,
+            "noise_check": shuffle_meta.get("noise_check", "PASS"),
+            "shannon_entropy": shuffle_meta.get("shannon_entropy"),
+            "monobit_ratio": shuffle_meta.get("monobit_ratio"),
+            "selected_qids": [str(r[0]) for r in chosen_rows],
+        }
 
     selected_blocks: List[EncryptedQuestionBlock] = []
     accumulated_marks = 0
@@ -1367,6 +1655,12 @@ def fetch_paper(request: PaperFetchRequest, _rbac: Any = Depends(require_coe_or_
     sig_content = f"{paper_id}:{active_subject}:{accumulated_marks}:{session_valid_from}:{session_valid_until}:{entropy_seed}"
     server_signature = hashlib.sha256(sig_content.encode('utf-8')).hexdigest()
 
+    try:
+        import audit_log as _al
+        _al.append_audit_event("FETCH_PAPER_SELECTED", fetch_audit_meta)
+    except Exception:
+        pass
+
     print(f"  [🌐 SERVER] Serving blind encrypted payload for paper_id={paper_id} ({accumulated_marks} marks, {len(selected_blocks)} blocks, Subject: '{active_subject}') over API.")
 
     return PaperPayloadResponse(
@@ -1385,13 +1679,36 @@ def fetch_paper(request: PaperFetchRequest, _rbac: Any = Depends(require_coe_or_
 
 @app.get("/api/v1/entropy")
 def get_entropy():
-    """Returns a fresh physical noise entropy seed (SHA-256 hash)."""
-    seed = get_physical_entropy()
-    print(f"  [🌐 SERVER] Entropy seed requested: {seed[:16]}...")
+    """Runs multi-round OS CSPRNG + CPU jitter harvester and [check Noise] health validator."""
+    from edge_node import selection as _sel
+    import audit_log as _al
+
+    seed_buf: Optional[bytearray] = None
+    try:
+        seed_buf, telemetry = _sel.harvest_and_validate_entropy("API-ENTROPY-CHECK")
+    except _sel.NoiseHealthError as nhe:
+        try:
+            _al.append_audit_event("NOISE_HEALTH_FAILED", {"route": "/api/v1/entropy", "error": str(nhe)})
+        except Exception:
+            pass
+        raise HTTPException(status_code=500, detail=f"[check Noise] failure: {nhe}")
+    finally:
+        _sel._scrub_bytearray(seed_buf)
+        del seed_buf
+
+    print(
+        f"  [🌐 SERVER] Entropy [check Noise] PASS: commit={telemetry['seed_commitment'][:16]}... "
+        f"H={telemetry['shannon_entropy']:.4f} mono={telemetry['monobit_ratio']:.4f}"
+    )
     return {
-        "entropy_seed": seed,
-        "algorithm": "SHA-256",
-        "sources": ["perf_counter_ns", "os.urandom(64)", "pid"],
+        "entropy_seed": telemetry["seed_commitment"],
+        "seed_commitment": telemetry["seed_commitment"],
+        "shannon_entropy": telemetry["shannon_entropy"],
+        "monobit_ratio": telemetry["monobit_ratio"],
+        "jitter_unique_deltas": telemetry["jitter_unique_deltas"],
+        "noise_check": telemetry["noise_check"],
+        "algorithm": "HKDF-SHA256+CPU-JITTER+OS-CSPRNG",
+        "sources": ["os.urandom(32)x2", "perf_counter_ns(64)", "HKDF-SHA256"],
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()
     }
 
@@ -2299,13 +2616,14 @@ def create_print_operator(
         gc.collect()
 
     created = _db_create_operator(uname, req.full_name, pwd_hash, wrapped_key_bundle=wrapped_bundle)
-    return {"status": "SUCCESS", "operator": created}
+    return {"status": "SUCCESS", "operator": created, **_get_cloud_sync_status()}
 
 
 @app.get("/admin/operators")
 def list_print_operators(_coe: Dict[str, Any] = Depends(require_coe)):
     """COE-only route: List registered Print Operator accounts (password hashes omitted)."""
-    return {"status": "SUCCESS", "operators": _db_list_operators()}
+    operators = _db_list_operators()
+    return {"status": "SUCCESS", "operators": operators, **_get_cloud_sync_status()}
 
 
 @app.delete("/admin/operators/{username}")
@@ -2317,17 +2635,39 @@ def deactivate_print_operator(
     ok = _db_deactivate_operator(username)
     if not ok:
         raise HTTPException(status_code=404, detail=f"Operator '{username}' not found.")
-    return {"status": "SUCCESS", "username": username.strip().lower(), "active": False}
+    return {"status": "SUCCESS", "username": username.strip().lower(), "active": False, **_get_cloud_sync_status()}
 
 
 class AssignPrintJobRequest(BaseModel):
     assigned_operator: str
 
 
+@app.post("/admin/sync-cloud")
+def manual_sync_cloud(_coe: Dict[str, Any] = Depends(require_coe)):
+    """COE-only route: Manually push any local vault.db print_operators & print_jobs missing in Supabase."""
+    res = sync_local_state_to_supabase(force_probe=True)
+    return {"status": "SUCCESS", **res}
+
+
+@app.get("/admin/audit-logs")
+def get_admin_audit_logs(limit: int = 50, _coe: Dict[str, Any] = Depends(require_coe)):
+    """COE-only route: Read tamper-evident audit logs from Supabase public.audit_logs first, with local fallback."""
+    import audit_log
+    entries, backend, sync_err = audit_log.fetch_cloud_audit_logs(limit=limit)
+    return {
+        "status": "SUCCESS",
+        "logs": entries,
+        "total": len(entries),
+        "storage_backend": backend,
+        "sync_error": sync_err,
+    }
+
+
 @app.get("/admin/print-jobs")
 def list_all_print_jobs(_coe: Dict[str, Any] = Depends(require_coe)):
     """COE-only route: List all queued and completed print jobs across all operators."""
-    return {"status": "SUCCESS", "jobs": _db_list_all_print_jobs()}
+    jobs = _db_list_all_print_jobs()
+    return {"status": "SUCCESS", "jobs": jobs, **_get_cloud_sync_status()}
 
 
 @app.post("/admin/print-jobs/{job_id}/unassign")
@@ -2519,6 +2859,7 @@ def execute_operator_print_job(
     decrypted_questions: List[Dict[str, Any]] = []
     pdf_buffer: Optional[bytearray] = None
     selected_qids: List[str] = []
+    sel_telemetry: Dict[str, Any] = {}
 
     try:
         all_rows = _fetch_vault_ciphertext_rows_in_ram()
@@ -2527,16 +2868,26 @@ def execute_operator_print_job(
         sel_sections = [{"topic": t} for t in topics]
 
         try:
-            selected_records, selected_qids = _sel.select_stratified_from_rows(
+            selected_records, selected_qids, sel_telemetry = _sel.select_stratified_with_telemetry(
                 all_vault_rows=all_rows,
                 sections=sel_sections,
                 difficulty_quota=quota,
                 key_serial=f"OP-{operator['username']}",
                 job_id=job_id,
+                assigned_operator=operator["username"],
                 emit_shortfall_audit=False,
             )
         except _sel.VaultShortfallError as vse:
             raise HTTPException(status_code=400, detail=str(vse))
+        except _sel.NoiseHealthError as nhe:
+            try:
+                _al.append_audit_event(
+                    "NOISE_HEALTH_FAILED",
+                    {"route": f"/api/v1/operator/jobs/{job_id}/print", "job_id": job_id, "error": str(nhe)},
+                )
+            except Exception:
+                pass
+            raise HTTPException(status_code=500, detail=f"[check Noise] failure: {nhe}")
 
         for rec in selected_records:
             try:
@@ -2608,6 +2959,12 @@ def execute_operator_print_job(
                 "operator": operator["username"],
                 "copies": int(job["copies"]),
                 "question_count": len(selected_qids),
+                "selected_qids": list(selected_qids),
+                "seed_commitment": sel_telemetry.get("seed_commitment", ""),
+                "bucket_commitments": sel_telemetry.get("bucket_commitments", {}),
+                "noise_check": sel_telemetry.get("noise_check", "PASS"),
+                "shannon_entropy": sel_telemetry.get("shannon_entropy"),
+                "monobit_ratio": sel_telemetry.get("monobit_ratio"),
                 "completed_at": completed_at,
             },
         )
@@ -2958,93 +3315,92 @@ def debug_physical_drive(
 def get_security_logs(limit: int = 50, _rbac: Any = Depends(require_coe_or_teacher)):
     """
     Returns live tamper-evident hash-chained security and audit logs
-    from current system data (local_audit_log.jsonl).
+    from Supabase public.audit_logs first, with local JSONL fallback.
     """
     import audit_log
     logs = []
-    log_path = audit_log.DEFAULT_AUDIT_LOG_PATH
-    if os.path.exists(log_path):
+    entries, backend, sync_err = audit_log.fetch_cloud_audit_logs(limit=limit)
+    for entry in entries:
         try:
-            with open(log_path, "r", encoding="utf-8") as f:
-                lines = [l.strip() for l in f if l.strip()]
-            for line in lines[-limit:]:
+            event = entry.get("event", "EVENT")
+            details = entry.get("details", {})
+            ts = entry.get("timestamp", "")
+            time_str = ""
+            if ts:
                 try:
-                    entry = json.loads(line)
-                    event = entry.get("event", "EVENT")
-                    details = entry.get("details", {})
-                    ts = entry.get("timestamp", "")
-                    time_str = ""
-                    if ts:
-                        try:
-                            dt = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00"))
-                            time_str = dt.strftime("%H:%M:%S")
-                        except Exception:
-                            time_str = ts[:19]
-
-                    tag = "AUDIT"
-                    msg = f"{event}"
-                    if event == "KEY_PROVISIONED":
-                        tag = "PROVISION"
-                        serial = details.get("key_serial", "UNKNOWN")
-                        drive = details.get("drive_path", "")
-                        msg = f"Physical USB Key provisioned [Serial: {serial}] -> {drive} (HMAC-SHA256 verified ✓)"
-                    elif event == "JOB_VERIFIED":
-                        tag = "SECURITY"
-                        jid = details.get("job_id", "")
-                        ks = details.get("key_serial", "")
-                        msg = f"Tamper-proof HMAC verified for print blueprint {jid} (Key: {ks})"
-                    elif event == "KEY_ACCEPTED":
-                        tag = "HARDWARE"
-                        ks = details.get("key_serial", "")
-                        msg = f"Canonical ML-KEM-768 Private Key loaded from pendrive [Serial: {ks}]"
-                    elif event == "QUESTIONS_SELECTED":
-                        tag = "VAULT"
-                        qcount = details.get("total_questions", 0)
-                        qids = details.get("qids", [])
-                        msg = f"Non-deterministic selection: {qcount} encrypted questions fetched (QIDs: {', '.join(str(q) for q in qids)})"
-                    elif event == "JOB_CONSUMED":
-                        tag = "SHREDDER"
-                        jid = details.get("job_id", "")
-                        sha = details.get("paper_sha256", "")[:16]
-                        msg = f"Job marked CONSUMED on USB token: {jid} locked (Paper SHA-256: {sha}...)"
-                    elif event == "PRINT_OK":
-                        tag = "PRINT"
-                        pdf = details.get("pdf_path", "paper.pdf")
-                        layout = details.get("layout", "autonomous")
-                        msg = f"Official examination paper generated -> {pdf} ({layout.upper()} layout)"
-                    elif event == "JOB_REARMED":
-                        tag = "AUDIT"
-                        jid = details.get("job_id", "")
-                        rearmed_by = details.get("rearmed_by", "ADMIN")
-                        msg = f"Test job re-armed: {jid} reset by {rearmed_by}"
-                    elif event == "VAULT_INGEST":
-                        tag = "VAULT"
-                        subject = details.get("subject", "")
-                        count = details.get("count", 0)
-                        msg = f"Encrypted {count} questions for '{subject}' committed to Zero-Knowledge vault"
-                    elif event == "ENTROPY_GENERATED":
-                        tag = "SERVER"
-                        seed_short = details.get("seed", "")[:16]
-                        msg = f"Physical entropy generated from TRNG jitter: {seed_short}..."
-                    else:
-                        tag = "AUDIT"
-                        msg = f"{event} — {json.dumps(details)}"
-
-                    logs.append({
-                        "id": entry.get("entry_hash", f"{event}-{ts}"),
-                        "time": time_str or "00:00:00",
-                        "tag": tag,
-                        "msg": msg,
-                        "raw_event": event,
-                        "entry_hash": entry.get("entry_hash", ""),
-                        "prev_hash": entry.get("prev_hash", "")
-                    })
+                    dt = datetime.datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+                    time_str = dt.strftime("%H:%M:%S")
                 except Exception:
-                    continue
-        except Exception as e:
-            logger.warning("Error reading audit log: %s", e)
+                    time_str = str(ts)[:19]
 
-    return {"status": "SUCCESS", "logs": logs, "total": len(logs)}
+            tag = "AUDIT"
+            msg = f"{event}"
+            if event == "KEY_PROVISIONED":
+                tag = "PROVISION"
+                serial = details.get("key_serial", "UNKNOWN")
+                drive = details.get("drive_path", "")
+                msg = f"Physical USB Key provisioned [Serial: {serial}] -> {drive} (HMAC-SHA256 verified ✓)"
+            elif event == "JOB_VERIFIED":
+                tag = "SECURITY"
+                jid = details.get("job_id", "")
+                ks = details.get("key_serial", "")
+                msg = f"Tamper-proof HMAC verified for print blueprint {jid} (Key: {ks})"
+            elif event == "KEY_ACCEPTED":
+                tag = "HARDWARE"
+                ks = details.get("key_serial", "")
+                msg = f"Canonical ML-KEM-768 Private Key loaded from pendrive [Serial: {ks}]"
+            elif event == "QUESTIONS_SELECTED":
+                tag = "VAULT"
+                qcount = details.get("total_questions", 0)
+                qids = details.get("qids", [])
+                msg = f"Non-deterministic selection: {qcount} encrypted questions fetched (QIDs: {', '.join(str(q) for q in qids)})"
+            elif event == "JOB_CONSUMED":
+                tag = "SHREDDER"
+                jid = details.get("job_id", "")
+                sha = details.get("paper_sha256", "")[:16]
+                msg = f"Job marked CONSUMED on USB token: {jid} locked (Paper SHA-256: {sha}...)"
+            elif event == "PRINT_OK":
+                tag = "PRINT"
+                pdf = details.get("pdf_path", "paper.pdf")
+                layout = details.get("layout", "autonomous")
+                msg = f"Official examination paper generated -> {pdf} ({layout.upper()} layout)"
+            elif event == "JOB_REARMED":
+                tag = "AUDIT"
+                jid = details.get("job_id", "")
+                rearmed_by = details.get("rearmed_by", "ADMIN")
+                msg = f"Test job re-armed: {jid} reset by {rearmed_by}"
+            elif event == "VAULT_INGEST":
+                tag = "VAULT"
+                subject = details.get("subject", "")
+                count = details.get("count", 0)
+                msg = f"Encrypted {count} questions for '{subject}' committed to Zero-Knowledge vault"
+            elif event == "ENTROPY_GENERATED":
+                tag = "SERVER"
+                seed_short = details.get("seed", "")[:16]
+                msg = f"Physical entropy generated from TRNG jitter: {seed_short}..."
+            else:
+                tag = "AUDIT"
+                msg = f"{event} — {json.dumps(details)}"
+
+            logs.append({
+                "id": entry.get("entry_hash", f"{event}-{ts}"),
+                "time": time_str or "00:00:00",
+                "tag": tag,
+                "msg": msg,
+                "raw_event": event,
+                "entry_hash": entry.get("entry_hash", ""),
+                "prev_hash": entry.get("prev_hash", "")
+            })
+        except Exception:
+            continue
+
+    return {
+        "status": "SUCCESS",
+        "logs": logs,
+        "total": len(logs),
+        "storage_backend": backend,
+        "sync_error": sync_err,
+    }
 
 
 if __name__ == "__main__":

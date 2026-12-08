@@ -1136,6 +1136,7 @@ export default function App() {
   const [teacherTab, setTeacherTab] = useState('setting'); // 'setting' | 'blueprint' | 'submissions'
   const [activeTab, setActiveTab] = useState('submissions'); // admin tabs: submissions | vault | entropy | edge
   const [serverOnline, setServerOnline] = useState(false);
+  const [cloudSync, setCloudSync] = useState({ storage_backend: 'local_sqlite', sync_error: null });
   const [logs, setLogs] = useState([]);
   const [vaultStats, setVaultStats] = useState({ total: 0, subjects: [], records: [] });
   const [entropy, setEntropy] = useState('');
@@ -1178,12 +1179,15 @@ export default function App() {
 
   const serverOnlineRef = useRef(null);
 
-  // Server health check (only logs on status transition to avoid spamming)
+  // Server health + cloud sync status check (only logs on status transition to avoid spamming)
   useEffect(() => {
     const check = async () => {
       try {
-        await api.health();
+        const h = await api.health();
         setServerOnline(true);
+        if (h && h.storage_backend) {
+          setCloudSync({ storage_backend: h.storage_backend, sync_error: h.sync_error || null });
+        }
         if (serverOnlineRef.current === false || serverOnlineRef.current === null) {
           addLog('SYSTEM', 'SecureStamp Server ONLINE — Zero-Trust Blind Vault ready.');
         }
@@ -1697,7 +1701,23 @@ export default function App() {
               {activeTab === 'edge' && 'Edge Print Node & Physical Key Provisioning'}
               {activeTab === 'queue' && 'Queued Exam Papers & Operator Assignments'}
             </h1>
-            <div className="academic-topbar-right">
+            <div className="academic-topbar-right" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <span
+                title={cloudSync.sync_error || 'Connected to Supabase Cloud'}
+                style={{
+                  padding: '4px 10px',
+                  borderRadius: 999,
+                  fontSize: 11.5,
+                  fontWeight: 800,
+                  background: cloudSync.storage_backend === 'supabase' ? '#ECFDF5' : '#FEF3C7',
+                  color: cloudSync.storage_backend === 'supabase' ? '#047857' : '#92400E',
+                  border: `1px solid ${cloudSync.storage_backend === 'supabase' ? '#6EE7B7' : '#F59E0B'}`,
+                }}
+              >
+                {cloudSync.storage_backend === 'supabase'
+                  ? '☁️ Synced to Supabase Cloud'
+                  : '⚠️ Local Offline Mode — Not Shared Across PCs'}
+              </span>
               <span className={`badge ${serverOnline ? 'badge-online' : 'badge-offline'}`}>
                 <span className="pulse-dot" />
                 {serverOnline ? 'ONLINE' : 'OFFLINE'}
@@ -9278,6 +9298,9 @@ function PhysicalKeyProvisioningCard({
     }
   }, [serverOnline, adminPassword]);
 
+  const [opCloudSync, setOpCloudSync] = useState({ storage_backend: 'local_sqlite', sync_error: null });
+  const [syncingCloud, setSyncingCloud] = useState(false);
+
   const loadOperators = useCallback(async () => {
     if (!serverOnline) return;
     setOpsLoading(true);
@@ -9285,6 +9308,9 @@ function PhysicalKeyProvisioningCard({
       const res = await api.listOperators(adminPassword);
       const list = res.operators || [];
       setOperators(list);
+      if (res.storage_backend) {
+        setOpCloudSync({ storage_backend: res.storage_backend, sync_error: res.sync_error || null });
+      }
       setAssignedOperator(prev => {
         if (!prev) return '';
         const stillActive = list.some(o => o.active && o.username === prev);
@@ -9296,6 +9322,32 @@ function PhysicalKeyProvisioningCard({
       setOpsLoading(false);
     }
   }, [serverOnline, adminPassword]);
+
+  const handleSyncCloud = async () => {
+    setSyncingCloud(true);
+    try {
+      const res = await api.syncCloud(adminPassword);
+      setOpCloudSync({
+        storage_backend: res.storage_backend || 'local_sqlite',
+        sync_error: res.sync_error || null,
+      });
+      if (res.storage_backend === 'supabase') {
+        toast.success(`Synced ${res.synced_operators || 0} operator(s) and ${res.synced_jobs || 0} job(s) to Supabase Cloud!`);
+        addLog('SYSTEM', `Cloud sync complete: ${res.synced_operators || 0} operators, ${res.synced_jobs || 0} print jobs pushed to Supabase.`);
+        await loadOperators();
+      } else {
+        const rawErr = res.sync_error || '';
+        const friendlyErr = rawErr.includes('PGRST205')
+          ? 'Supabase tables missing (PGRST205): Run supabase_schema.sql in your Supabase SQL Editor, then click "Sync Local Data to Cloud" again.'
+          : (rawErr || 'Supabase cloud tables unavailable — running in local SQLite mode.');
+        toast.error(friendlyErr);
+      }
+    } catch (err) {
+      toast.error(err.message || 'Cloud sync failed');
+    } finally {
+      setSyncingCloud(false);
+    }
+  };
 
   useEffect(() => {
     loadOperators();
@@ -9646,16 +9698,49 @@ function PhysicalKeyProvisioningCard({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            style={{ fontSize: 12, padding: '6px 12px', border: '1px solid #CBD5E1', borderRadius: 8 }}
-            onClick={loadOperators}
-            disabled={opsLoading || !serverOnline}
-          >
-            {opsLoading ? '↻ Loading...' : `↻ Refresh (${operators.length})`}
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span
+              title={opCloudSync.sync_error || 'Synced with Supabase Cloud'}
+              style={{
+                padding: '4px 10px',
+                borderRadius: 999,
+                fontSize: 11.5,
+                fontWeight: 800,
+                background: opCloudSync.storage_backend === 'supabase' ? '#ECFDF5' : '#FEF3C7',
+                color: opCloudSync.storage_backend === 'supabase' ? '#047857' : '#92400E',
+                border: `1px solid ${opCloudSync.storage_backend === 'supabase' ? '#6EE7B7' : '#F59E0B'}`,
+              }}
+            >
+              {opCloudSync.storage_backend === 'supabase'
+                ? '☁️ Synced to Supabase Cloud'
+                : '⚠️ Local Offline Mode — Not Shared Across PCs'}
+            </span>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ fontSize: 12, padding: '6px 12px', border: '1px solid #93C5FD', background: '#EFF6FF', color: '#1D4ED8', borderRadius: 8, fontWeight: 700 }}
+              onClick={handleSyncCloud}
+              disabled={syncingCloud || !serverOnline}
+            >
+              {syncingCloud ? '↻ Syncing...' : '☁️ Sync Local Data to Cloud'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ fontSize: 12, padding: '6px 12px', border: '1px solid #CBD5E1', borderRadius: 8 }}
+              onClick={loadOperators}
+              disabled={opsLoading || !serverOnline}
+            >
+              {opsLoading ? '↻ Loading...' : `↻ Refresh (${operators.length})`}
+            </button>
+          </div>
         </div>
+
+        {opCloudSync.storage_backend !== 'supabase' && opCloudSync.sync_error && (
+          <div style={{ background: '#FFFBEB', border: '1px solid #F59E0B', borderRadius: 10, padding: '8px 12px', fontSize: 12, color: '#92400E' }}>
+            <strong>Cloud Sync Notice:</strong> {opCloudSync.sync_error}. Run <code>supabase_schema.sql</code> in Supabase SQL Editor, then click <strong>Sync Local Data to Cloud</strong>.
+          </div>
+        )}
 
         <form onSubmit={handleCreateOperator} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, alignItems: 'end', background: '#F8FAFC', padding: 12, borderRadius: 10, border: '1px solid #E2E8F0' }}>
           <div>

@@ -446,6 +446,115 @@ def test_queue_job_tamper_and_rbac():
             revoked = client.get("/api/v1/operator/jobs", headers=op_headers)
             assert revoked.status_code == 403
             print("  [PASS] Deactivated Print Operator token rejected with HTTP 403")
+
+            # Cloud Sync, Health & Audit Logs RBAC + Mocked Supabase Reconciliation checks
+            health_res = client.get("/api/v1/health")
+            assert health_res.status_code == 200
+            health_json = health_res.json()
+            assert health_json["storage_backend"] in ("supabase", "local_sqlite")
+            assert "sync_error" in health_json
+
+            assert client.post("/admin/sync-cloud", headers=beta_headers).status_code == 403
+            assert client.get("/admin/audit-logs", headers=beta_headers).status_code == 403
+
+            mock_tables = {
+                "print_operators": [],
+                "print_jobs": [],
+                "audit_logs": [
+                    {
+                        "id": 1,
+                        "event_type": "PRINT_JOB_COMPLETED",
+                        "job_id": "JOB-MOCK-1",
+                        "actor": "op_beta",
+                        "details": {"seed_commitment": "abc123", "noise_check": "PASS"},
+                        "entry_hash": "h1",
+                        "prev_hash": "0" * 64,
+                        "created_at": "2026-12-08T10:00:00Z",
+                    }
+                ],
+            }
+
+            class _MockQuery:
+                def __init__(self, table_name):
+                    self.table_name = table_name
+                    self.mode = "select"
+                    self.payload = None
+                    self._limit = None
+
+                def select(self, *_args, **_kwargs):
+                    self.mode = "select"
+                    return self
+
+                def upsert(self, payload, **_kwargs):
+                    self.mode = "upsert"
+                    self.payload = payload
+                    return self
+
+                def insert(self, payload, **_kwargs):
+                    self.mode = "insert"
+                    self.payload = payload
+                    return self
+
+                def order(self, *_args, **_kwargs):
+                    return self
+
+                def limit(self, n):
+                    self._limit = n
+                    return self
+
+                def execute(self):
+                    class _Res:
+                        def __init__(self, data):
+                            self.data = data
+
+                    if self.mode == "upsert" and self.payload is not None:
+                        rows = mock_tables[self.table_name]
+                        key = "username" if self.table_name == "print_operators" else "job_id"
+                        rows[:] = [r for r in rows if r.get(key) != self.payload.get(key)]
+                        rows.append(dict(self.payload))
+                        return _Res([self.payload])
+                    if self.mode == "insert" and self.payload is not None:
+                        mock_tables[self.table_name].append(dict(self.payload))
+                        return _Res([self.payload])
+                    rows = list(mock_tables[self.table_name])
+                    if self._limit is not None:
+                        rows = rows[: self._limit]
+                    return _Res(rows)
+
+            class _MockSupabase:
+                def table(self, name):
+                    return _MockQuery(name)
+
+            orig_create_sb = server._create_supabase_client
+            orig_audit_sb = __import__("audit_log")._get_supabase_client
+            orig_sync_state = dict(server._CLOUD_SYNC_STATE)
+            try:
+                server._RBAC_SUPABASE_TABLES_MISSING["print_operators"] = False
+                server._RBAC_SUPABASE_TABLES_MISSING["print_jobs"] = False
+                server._create_supabase_client = lambda: _MockSupabase()
+                __import__("audit_log")._get_supabase_client = lambda: _MockSupabase()
+
+                sync_res = client.post("/admin/sync-cloud", headers={"X-Admin-Password": admin_pwd})
+                assert sync_res.status_code == 200, sync_res.text
+                sync_data = sync_res.json()
+                assert sync_data["storage_backend"] == "supabase"
+                assert sync_data["synced_operators"] >= 2
+                assert sync_data["synced_jobs"] >= 2
+                assert len(mock_tables["print_operators"]) >= 2
+                assert len(mock_tables["print_jobs"]) >= 2
+
+                audit_res = client.get("/admin/audit-logs?limit=10", headers={"X-Admin-Password": admin_pwd})
+                assert audit_res.status_code == 200, audit_res.text
+                audit_data = audit_res.json()
+                assert audit_data["storage_backend"] == "supabase"
+                assert audit_data["total"] == 1
+                assert audit_data["logs"][0]["event"] == "PRINT_JOB_COMPLETED"
+                print("  [PASS] /api/v1/health, POST /admin/sync-cloud reconciliation & GET /admin/audit-logs RBAC verified")
+            finally:
+                server._create_supabase_client = orig_create_sb
+                __import__("audit_log")._get_supabase_client = orig_audit_sb
+                server._CLOUD_SYNC_STATE.clear()
+                server._CLOUD_SYNC_STATE.update(orig_sync_state)
         finally:
             server.VAULT_DB_PATH = orig_vault_db
             server._RBAC_SUPABASE_TABLES_MISSING.update(orig_missing)

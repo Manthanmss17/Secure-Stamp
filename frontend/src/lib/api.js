@@ -42,7 +42,8 @@ const req = async (method, path, body = null, extraHeaders = {}) => {
 };
 
 export const api = {
-  health:        ()      => req('GET',  '/'),
+  health:        ()      => req('GET',  '/api/v1/health'),
+  getCloudHealth: ()     => req('GET',  '/api/v1/health'),
   getEntropy:    ()      => req('GET',  '/api/v1/entropy'),
   getVaultStats: ()      => req('GET',  '/api/v1/vault-stats'),
   getSupabaseQuestions: (topic = null, diff = null) =>
@@ -292,6 +293,17 @@ export const api = {
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
       throw new Error(err.detail || 'Failed to assign print job');
+    }
+    return res.json();
+  },
+  syncCloud: async (adminPassword = '1234') => {
+    const res = await fetch(`${BASE}/admin/sync-cloud`, {
+      method: 'POST',
+      headers: { 'X-Admin-Password': adminPassword }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Cloud sync failed');
     }
     return res.json();
   },

@@ -481,6 +481,7 @@ def _print_via_windows_gdi(
     printer_name: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Primary Windows GDI path: PyMuPDF in-RAM rendering straight to win32print/win32ui DC."""
+    import ctypes.wintypes as wintypes
     import win32print
     import win32ui
     import fitz
@@ -489,11 +490,28 @@ def _print_via_windows_gdi(
     if not target_printer:
         raise RuntimeError("No target or default Windows printer is configured.")
 
+    try:
+        from PIL import Image, ImageWin
+        has_pil = True
+    except ImportError:
+        has_pil = False
+
     doc = fitz.open(stream=bytes(pdf_buffer), filetype="pdf")
     try:
         gdi32 = ctypes.windll.gdi32
-        PHYSICALWIDTH = 110
-        PHYSICALHEIGHT = 111
+        gdi32.StretchDIBits.argtypes = [
+            wintypes.HDC,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.POINTER(_BITMAPINFOHEADER),
+            ctypes.c_uint,
+            wintypes.DWORD,
+        ]
+        gdi32.StretchDIBits.restype = ctypes.c_int
+
+        HORZRES = 8
+        VERTRES = 10
         DIB_RGB_COLORS = 0
         SRCCOPY = 0x00CC0020
 
@@ -501,44 +519,65 @@ def _print_via_windows_gdi(
             hdc = win32ui.CreateDC()
             hdc.CreatePrinterDC(target_printer)
             try:
-                printable_w = hdc.GetDeviceCaps(PHYSICALWIDTH)
-                printable_h = hdc.GetDeviceCaps(PHYSICALHEIGHT)
+                printable_w = hdc.GetDeviceCaps(HORZRES) or hdc.GetDeviceCaps(110)
+                printable_h = hdc.GetDeviceCaps(VERTRES) or hdc.GetDeviceCaps(111)
                 hdc.StartDoc(f"SecureStamp-Copy-{copy_idx + 1}")
                 try:
                     for page in doc:
                         pix = page.get_pixmap(dpi=200, colorspace=fitz.csRGB, alpha=False)
-                        # Convert RGB -> BGR bottom-up DIB or pass negative height for top-down BGR
-                        samples = bytearray(pix.samples)
-                        # Swap R and B channels for Windows 24-bit BGR DIB
-                        for idx in range(0, len(samples), 3):
-                            samples[idx], samples[idx + 2] = samples[idx + 2], samples[idx]
-
-                        bmi = _BITMAPINFOHEADER()
-                        bmi.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
-                        bmi.biWidth = pix.width
-                        bmi.biHeight = -pix.height  # top-down DIB
-                        bmi.biPlanes = 1
-                        bmi.biBitCount = 24
-                        bmi.biCompression = 0  # BI_RGB
-                        bmi.biSizeImage = len(samples)
-
                         scale = min(printable_w / max(1, pix.width), printable_h / max(1, pix.height))
-                        dest_w = int(pix.width * scale)
-                        dest_h = int(pix.height * scale)
+                        dest_w = max(1, int(pix.width * scale))
+                        dest_h = max(1, int(pix.height * scale))
 
-                        hdc.StartPage()
-                        raw_dib = (ctypes.c_ubyte * len(samples)).from_buffer(samples)
-                        gdi32.StretchDIBits(
-                            hdc.GetHandleOutput(),
-                            0, 0, dest_w, dest_h,
-                            0, 0, pix.width, pix.height,
-                            raw_dib,
-                            ctypes.byref(bmi),
-                            DIB_RGB_COLORS,
-                            SRCCOPY,
-                        )
-                        hdc.EndPage()
-                        samples[:] = b"\x00" * len(samples)
+                        if has_pil:
+                            img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                            try:
+                                dib = ImageWin.Dib(img)
+                                hdc.StartPage()
+                                dib.draw(hdc.GetHandleOutput(), (0, 0, dest_w, dest_h))
+                                hdc.EndPage()
+                            finally:
+                                del dib
+                                img.close()
+                        else:
+                            # 4-byte DWORD-aligned 24-bit BGR DIB fallback
+                            src_stride = pix.width * 3
+                            dst_stride = (src_stride + 3) & ~3
+                            samples = bytearray(dst_stride * pix.height)
+                            raw_rgb = pix.samples
+                            for row in range(pix.height):
+                                s_off = row * src_stride
+                                d_off = row * dst_stride
+                                for col in range(0, src_stride, 3):
+                                    samples[d_off + col] = raw_rgb[s_off + col + 2]
+                                    samples[d_off + col + 1] = raw_rgb[s_off + col + 1]
+                                    samples[d_off + col + 2] = raw_rgb[s_off + col]
+
+                            bmi = _BITMAPINFOHEADER()
+                            bmi.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+                            bmi.biWidth = pix.width
+                            bmi.biHeight = -pix.height  # top-down DIB
+                            bmi.biPlanes = 1
+                            bmi.biBitCount = 24
+                            bmi.biCompression = 0  # BI_RGB
+                            bmi.biSizeImage = len(samples)
+
+                            raw_dib = (ctypes.c_ubyte * len(samples)).from_buffer(samples)
+                            try:
+                                hdc.StartPage()
+                                gdi32.StretchDIBits(
+                                    wintypes.HDC(hdc.GetHandleOutput()),
+                                    0, 0, dest_w, dest_h,
+                                    0, 0, pix.width, pix.height,
+                                    raw_dib,
+                                    ctypes.byref(bmi),
+                                    DIB_RGB_COLORS,
+                                    SRCCOPY,
+                                )
+                                hdc.EndPage()
+                            finally:
+                                samples[:] = b"\x00" * len(samples)
+                        del pix
                 finally:
                     hdc.EndDoc()
             finally:
