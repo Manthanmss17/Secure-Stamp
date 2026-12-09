@@ -2716,6 +2716,9 @@ function IngestionTab({
       setDedupThreshold(nextThreshold);
       setDedupSummary(data.dedup_summary || computeDedupSummary(nextQuestions, nextThreshold));
       setVerifiedChecked(false);
+      if (!data.dedup_summary && nextQuestions.length > 0) {
+        runDedupScan(nextQuestions, nextThreshold);
+      }
 
       const rawCorrections = data.spelling_corrections || [];
       const uniqueMap = new Map();
@@ -3131,6 +3134,9 @@ function IngestionTab({
       toast.success(`Exam questions verified & locked in Zero-Knowledge Vault!`);
       await refreshVault();
     } catch (e) {
+      if (String(e.message || '').includes('Duplicate Gate Blocked')) {
+        await runDedupScan(reviewedQuestions, dedupThreshold);
+      }
       toast.error(`Vaulting failed: ${e.message}`);
       addLog('ERROR', e.message);
     } finally {

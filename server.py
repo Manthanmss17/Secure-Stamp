@@ -2069,6 +2069,11 @@ async def preview_questions_endpoint(
             custom_cos=req.custom_cos,
             paper_mode=req.paper_mode or "theory"
         )
+        from dedup_engine import scan_duplicates
+        qs = preview.get("questions") or []
+        dedup_res = scan_duplicates(qs, threshold=85.0)
+        preview["questions"] = dedup_res["questions"]
+        preview["dedup_summary"] = dedup_res["summary"]
         preview["supabase_synced"] = 0
         return preview
     except Exception as e:
