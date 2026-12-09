@@ -15,6 +15,7 @@ High-fidelity Indian university examination paper generator (A4 format) using fp
 
 import os
 import sys
+import io
 import re
 import json
 import math
@@ -25,6 +26,12 @@ import subprocess
 import tempfile
 from typing import Any, Dict, List, Tuple, Optional
 from fpdf import FPDF
+
+_ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
+
+import pattern_schema as _pattern_schema
 
 logger = logging.getLogger("edge_node.paper_builder")
 
@@ -83,6 +90,11 @@ def _sanitize_text(text: str) -> str:
     return cleaned.encode("latin-1", "replace").decode("latin-1")
 
 
+def _safe_label_latin1(text: Any) -> str:
+    """Latin-1 encodes structural headings/labels without stripping colons or punctuation."""
+    return str(text or "").strip().encode("latin-1", "replace").decode("latin-1")
+
+
 class ExamPaperPDF(FPDF):
     """Custom FPDF class for Indian university examination papers."""
 
@@ -93,6 +105,9 @@ class ExamPaperPDF(FPDF):
         body_font: str = "Times",
         footer_font: str = "Helvetica",
         reserve_fingerprint_zones: bool = True,
+        show_qp_code_label: bool = False,
+        document_control_code: str = "",
+        center_watermark_b64: Optional[str] = None,
         *args,
         **kwargs,
     ):
@@ -102,20 +117,37 @@ class ExamPaperPDF(FPDF):
         self.body_font = body_font
         self.footer_font = footer_font
         self.reserve_fingerprint_zones = reserve_fingerprint_zones
+        self.show_qp_code_label = bool(show_qp_code_label)
+        self.document_control_code = _sanitize_text(str(document_control_code or "").strip())
+        self.center_watermark_b64 = center_watermark_b64
         self.set_left_margin(15)
         self.set_right_margin(15)
         self.set_top_margin(25 if reserve_fingerprint_zones else 15)
-        self.set_auto_page_break(auto=True, margin=21 if reserve_fingerprint_zones else 18)
+        has_iso_footer = self.show_qp_code_label or bool(self.document_control_code)
+        bottom_margin = 27 if (reserve_fingerprint_zones and has_iso_footer) else (21 if reserve_fingerprint_zones else (22 if has_iso_footer else 18))
+        self.set_auto_page_break(auto=True, margin=bottom_margin)
+
+    def header(self):
+        if self.center_watermark_b64:
+            orig_x, orig_y = self.get_x(), self.get_y()
+            _render_ram_center_watermark(self, self.center_watermark_b64)
+            self.set_xy(orig_x, orig_y)
 
     def footer(self):
+        if self.show_qp_code_label or self.document_control_code:
+            # Place ISO / Question Paper Code line at y=271.5mm, strictly above bottom geometric watermark band (277.4..279.6mm)
+            self.set_y(-25.5 if self.reserve_fingerprint_zones else -20.5)
+            self.set_text_color(30, 41, 59)
+            half_w = self.epw / 2.0
+            self.set_font(self.footer_font, "B", 8)
+            self.cell(half_w, 4.0, "Question Paper Code" if self.show_qp_code_label else "", align="L", new_x="RIGHT", new_y="TOP")
+            self.set_font(self.footer_font, "", 7.5)
+            self.cell(half_w, 4.0, self.document_control_code or "", align="R", new_x="LMARGIN", new_y="NEXT")
+
         self.set_y(-13 if self.reserve_fingerprint_zones else -15)
         self.set_font(self.footer_font, "", 8)
         self.set_text_color(100, 100, 100)
         self.cell(0, 4, f"Page {self.page_no()}", align="C", new_x="LMARGIN", new_y="NEXT")
-        self.set_font(self.footer_font, "", 7)
-        sha_str = f"{self.paper_sha256[:16]}..." if self.paper_sha256 else "CALCULATING_SHA"
-        footer_line = f"{sha_str} | {self.job_id} | SecureStamp"
-        self.cell(0, 4, footer_line, align="C", new_x="LMARGIN", new_y="NEXT")
 
 
 def _init_fonts(pdf: ExamPaperPDF) -> Tuple[str, str]:
@@ -174,14 +206,15 @@ def _render_shrink_or_wrap_header(
     min_size: float = 9.0,
     wrap_lh: float = 6.5,
     cell_h: float = 8.0,
-    is_bold: bool = True
+    is_bold: bool = True,
+    max_w: Optional[float] = None,
 ) -> float:
     """
-    BUG 1 FIX: Header text shrink-to-fit with wrap fallback.
-    Reduces font size until text fits within effective page width (epw), or wraps if min_size reached.
-    Returns the final font size used.
+    Header text shrink-to-fit with wrap fallback.
+    Reduces font size until text fits within max_w (constrained strictly left of the
+    top-right QR safe zone when near top), or wraps cleanly if min_size is reached.
     """
-    epw = pdf.epw
+    epw = max_w if max_w is not None else pdf.epw
     size = base_size
     font_family = getattr(pdf, "body_font", "Times")
     style = "B" if is_bold else ""
@@ -199,6 +232,214 @@ def _render_shrink_or_wrap_header(
     return size
 
 
+def _render_ram_header_photo(pdf: FPDF, header_photo_b64: Optional[str]) -> None:
+    """
+    Decodes header_photo_base64 strictly inside volatile RAM, validates it via PIL,
+    renders it side-by-side to the left of the top-right forensic QR box
+    [left_safe_margin=15mm, qr_y0=3mm, qr_x0 - 10pt (~167.47mm), qr_y1=24mm]
+    vertically centered, advances Y to max(qr_y1, header_bottom_y) + 8pt so
+    exam metadata/title begins cleanly beneath the header+QR strip, and scrubs
+    decoded bytearrays with 0x00 in finally:. Zero disk files are ever created.
+    """
+    if not header_photo_b64:
+        return
+    photo_buf: Optional[bytearray] = None
+    norm_buf: Optional[bytearray] = None
+    try:
+        photo_buf = _pattern_schema.extract_base64_image_bytes(header_photo_b64)
+        if not photo_buf:
+            return
+        from PIL import Image
+        img_stream = io.BytesIO(bytes(photo_buf))
+        with Image.open(img_stream) as pil_img:
+            rgb_img = pil_img.convert("RGB") if pil_img.mode in ("P", "RGBA", "LA", "CMYK") else pil_img
+            w_px, h_px = rgb_img.size
+            if w_px <= 0 or h_px <= 0:
+                return
+            out_bio = io.BytesIO()
+            rgb_img.save(out_bio, format="PNG")
+            norm_buf = bytearray(out_bio.getvalue())
+            if rgb_img is not pil_img:
+                rgb_img.close()
+
+        reserve_fp = getattr(pdf, "reserve_fingerprint_zones", True)
+        left_safe_margin = float(pdf.l_margin)
+        qr_x0 = 171.0
+        qr_y0 = 3.0
+        qr_y1 = 24.0
+        gap_10pt_mm = 10.0 * 25.4 / 72.0
+        gap_8pt_mm = 8.0 * 25.4 / 72.0
+
+        right_limit_mm = (qr_x0 - gap_10pt_mm) if reserve_fp else (left_safe_margin + pdf.epw)
+        max_w_mm = max(20.0, right_limit_mm - left_safe_margin)
+        max_h_mm = (qr_y1 - qr_y0) if reserve_fp else 22.0
+
+        aspect = w_px / float(h_px)
+        draw_h = min(max_h_mm, max_w_mm / max(0.05, aspect))
+        draw_w = draw_h * aspect
+        if draw_w > max_w_mm:
+            draw_w = max_w_mm
+            draw_h = draw_w / max(0.05, aspect)
+
+        x_pos = left_safe_margin + max(0.0, (max_w_mm - draw_w) / 2.0)
+        y_pos = qr_y0 + max(0.0, (max_h_mm - draw_h) / 2.0)
+        pdf.image(io.BytesIO(bytes(norm_buf)), x=x_pos, y=y_pos, w=draw_w, h=draw_h)
+
+        header_bottom_y = y_pos + draw_h
+        bottom_base = max(qr_y1, header_bottom_y) if reserve_fp else header_bottom_y
+        pdf.set_y(bottom_base + gap_8pt_mm)
+    finally:
+        if isinstance(photo_buf, bytearray) and len(photo_buf) > 0:
+            photo_buf[:] = b"\x00" * len(photo_buf)
+        if isinstance(norm_buf, bytearray) and len(norm_buf) > 0:
+            norm_buf[:] = b"\x00" * len(norm_buf)
+
+
+def _render_ram_center_watermark(pdf: FPDF, center_watermark_b64: Optional[str]) -> None:
+    """
+    Decodes center_watermark_base64 strictly in RAM, composites over white at ~9% opacity,
+    renders centered inside inner content safe margins (x=55..155mm, y=100..200mm),
+    and zeros temporary bytearrays in finally:.
+    """
+    if not center_watermark_b64:
+        return
+    wm_buf: Optional[bytearray] = None
+    norm_buf: Optional[bytearray] = None
+    try:
+        wm_buf = _pattern_schema.extract_base64_image_bytes(
+            center_watermark_b64,
+            max_bytes=_pattern_schema.MAX_WATERMARK_BYTES,
+            label="center_watermark_base64",
+        )
+        if not wm_buf:
+            return
+        from PIL import Image
+        img_stream = io.BytesIO(bytes(wm_buf))
+        with Image.open(img_stream) as pil_img:
+            if pil_img.mode in ("RGBA", "LA") or (pil_img.mode == "P" and "transparency" in pil_img.info):
+                rgba = pil_img.convert("RGBA")
+                alpha = rgba.getchannel("A").point(lambda a: int(a * 0.09))
+                white = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                rgba.putalpha(alpha)
+                composited = Image.alpha_composite(white, rgba).convert("RGB")
+                rgba.close()
+            else:
+                rgb = pil_img.convert("RGB")
+                white = Image.new("RGB", rgb.size, (255, 255, 255))
+                composited = Image.blend(white, rgb, 0.09)
+                if rgb is not pil_img:
+                    rgb.close()
+            w_px, h_px = composited.size
+            if w_px <= 0 or h_px <= 0:
+                composited.close()
+                return
+            out_bio = io.BytesIO()
+            composited.save(out_bio, format="PNG")
+            norm_buf = bytearray(out_bio.getvalue())
+            composited.close()
+
+        # Fit strictly inside center safe box (max 95mm x 95mm centered around x=105mm, y=150mm)
+        max_w_mm = 95.0
+        max_h_mm = 95.0
+        aspect = w_px / float(h_px)
+        draw_h = min(max_h_mm, max_w_mm / max(0.1, aspect))
+        draw_w = draw_h * aspect
+        if draw_w > max_w_mm:
+            draw_w = max_w_mm
+            draw_h = draw_w / max(0.1, aspect)
+
+        x_pos = (pdf.w - draw_w) / 2.0
+        y_pos = (pdf.h - draw_h) / 2.0
+        pdf.image(io.BytesIO(bytes(norm_buf)), x=x_pos, y=y_pos, w=draw_w, h=draw_h)
+    finally:
+        if isinstance(wm_buf, bytearray) and len(wm_buf) > 0:
+            wm_buf[:] = b"\x00" * len(wm_buf)
+        if isinstance(norm_buf, bytearray) and len(norm_buf) > 0:
+            norm_buf[:] = b"\x00" * len(norm_buf)
+
+
+def _draw_table_grid_header(
+    pdf: FPDF,
+    body_font: str,
+    col_widths: Dict[str, float],
+    show_co: bool,
+    show_blooms: bool,
+    split_sub_col: bool = False,
+) -> None:
+    """Draws TABLE_GRID column header row using thin pdf.line segments inside safe content box."""
+    x0 = pdf.l_margin
+    y0 = pdf.get_y()
+    hdr_h = 7.0
+    total_w = sum(col_widths.values())
+
+    pdf.set_line_width(0.35)
+    pdf.set_draw_color(51, 65, 85)
+    pdf.line(x0, y0, x0 + total_w, y0)
+    pdf.line(x0, y0 + hdr_h, x0 + total_w, y0 + hdr_h)
+
+    cx = x0
+    pdf.set_font(body_font, "B", 9.5)
+    pdf.set_text_color(15, 23, 42)
+
+    cols = [("qno", "Q. No.", "C")]
+    if split_sub_col and "sub" in col_widths:
+        cols.append(("sub", "", "C"))
+    cols.extend([("questions", "Questions", "L"), ("marks", "Marks", "C")])
+    if show_co:
+        cols.append(("co", "CO", "C"))
+    if show_blooms:
+        cols.append(("bloom", "BL", "C"))
+
+    pdf.line(x0, y0, x0, y0 + hdr_h)
+    for key, label, align in cols:
+        w = col_widths[key]
+        if label:
+            pdf.set_xy(cx + (2.0 if align == "L" else 0.0), y0 + 1.0)
+            pdf.cell(w - (2.0 if align == "L" else 0.0), 5.0, label, align=align)
+        cx += w
+        pdf.line(cx, y0, cx, y0 + hdr_h)
+
+    pdf.set_xy(x0, y0 + hdr_h)
+
+
+def _draw_grid_row_lines(
+    pdf: FPDF,
+    x0: float,
+    y_top: float,
+    y_bot: float,
+    col_widths: Dict[str, float],
+    show_co: bool,
+    show_blooms: bool,
+    split_sub_col: bool = False,
+    skip_bottom_cols: Optional[set] = None,
+    skip_vertical_after: Optional[set] = None,
+) -> None:
+    """Draws thin horizontal + vertical line borders for one TABLE_GRID row (never a tall rect)."""
+    skip_b = skip_bottom_cols or set()
+    skip_v = skip_vertical_after or set()
+    pdf.set_line_width(0.25)
+    pdf.set_draw_color(148, 163, 184)
+
+    order = ["qno"]
+    if split_sub_col and "sub" in col_widths:
+        order.append("sub")
+    order.extend(["questions", "marks"])
+    if show_co:
+        order.append("co")
+    if show_blooms:
+        order.append("bloom")
+
+    cx = x0
+    pdf.line(cx, y_top, cx, y_bot)
+    for key in order:
+        w = col_widths[key]
+        if key not in skip_b:
+            pdf.line(cx, y_bot, cx + w, y_bot)
+        cx += w
+        if key not in skip_v:
+            pdf.line(cx, y_top, cx, y_bot)
+
+
 def _render_exam_pdf_obj(
     job: Dict[str, Any],
     decrypted_questions: List[Dict[str, Any]],
@@ -206,37 +447,99 @@ def _render_exam_pdf_obj(
     reserve_fingerprint_zones: bool = True,
     question_gap_deltas: Optional[List[float]] = None,
     question_indent_deltas: Optional[List[float]] = None,
+    pattern_blueprint: Optional[Dict[str, Any]] = None,
 ) -> Tuple[ExamPaperPDF, str, int]:
     """
     Shared internal renderer producing an ExamPaperPDF object in RAM.
+    Supports both legacy section jobs and rich PaperPatternBlueprint jobs.
     """
+    raw_bp = pattern_blueprint or job.get("pattern_blueprint") or job.get("blueprint")
+    blueprint = raw_bp if isinstance(raw_bp, dict) else None
+    meta = (blueprint.get("exam_metadata") if blueprint else None) or {}
+    layout_opts = (
+        job.get("layout_options")
+        if isinstance(job.get("layout_options"), dict)
+        else ((blueprint.get("layout_options") if blueprint else None) or {})
+    )
+
     job_id = job.get("job_id", "JOB-UNKNOWN")
-    institute = job.get("institute", "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts")
-    exam_title = job.get("exam_title", "INTERNAL ASSESSMENT - I (IA-I) EXAMINATION")
-    semester = job.get("semester_name", "Class / Sem: BE / VII")
-    branch = job.get("branch_name", "Information Technology")
-    duration = job.get("duration", "1 Hour")
-    instructions = job.get("instructions", "1. Question No. 1 is compulsory.\n2. Answer any three questions.\n3. Figures to the right indicate full marks.")
+    if blueprint is not None and "institute_name" in meta:
+        institute = str(meta.get("institute_name") or "").strip()
+    elif "institute_name" in job:
+        institute = str(job.get("institute_name") or "").strip()
+    else:
+        institute = str(job.get("institute", "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts")).strip()
+
+    if blueprint is not None and "exam_title" in meta:
+        exam_title = str(meta.get("exam_title") or "").strip()
+    else:
+        exam_title = str(job.get("exam_title", "INTERNAL ASSESSMENT - I (IA-I) EXAMINATION")).strip()
+    semester = meta.get("class_semester") or job.get("semester_name", "Class / Sem: BE / VII")
+    branch = meta.get("department") or job.get("branch_name", "Information Technology")
+    duration = meta.get("duration") or job.get("duration", "1 Hour")
+    course_code = str(meta.get("course_code") or "").strip()
+    division = str(meta.get("division") or "").strip()
+    if blueprint is not None and "closing_text" in meta:
+        closing_text = str(meta.get("closing_text") or "").strip()
+    elif "closing_text" in job:
+        closing_text = str(job.get("closing_text") or "").strip()
+    else:
+        closing_text = "-- ALL THE BEST --"
+    exam_date = str(meta.get("exam_date") or "").strip()
+    time_slot = str(meta.get("time_slot") or "").strip()
+    show_qp_code_label = bool(meta.get("show_question_paper_code_label", False))
+    document_control_code = str(meta.get("document_control_code") or "").strip()
+    center_watermark_b64 = meta.get("center_watermark_base64") or job.get("center_watermark_base64")
+    raw_instr = blueprint.get("instructions") if (blueprint and blueprint.get("instructions") is not None) else job.get(
+        "instructions",
+        "1. Question No. 1 is compulsory.\n2. Answer any three questions.\n3. Figures to the right indicate full marks.",
+    )
+    if isinstance(raw_instr, list):
+        instructions = "\n".join(str(line).strip() for line in raw_instr if str(line).strip())
+    else:
+        instructions = str(raw_instr or "")
+
+    header_photo_b64 = job.get("header_photo_base64") or (blueprint.get("header_photo_base64") if blueprint else None)
     layout = str(job.get("layout", "standard")).strip().lower()
     copies = 1 if single_copy else max(1, int(job.get("copies", 1)))
 
-    # Compute Max Marks as sum of rendered question marks
+    bp_sections = (blueprint.get("sections") if blueprint else None) or job.get("sections") or []
+    has_pattern_sections = bool(
+        bp_sections and any(("sub_questions" in s or "question_no" in s or "allocated_marks" in s or "block_type" in s) for s in bp_sections)
+    )
+    use_pattern_layout = bool(blueprint or job.get("layout_options") or header_photo_b64 or has_pattern_sections)
+    instr_heading = str(meta.get("instructions_heading") or ("Note :-" if use_pattern_layout else "Instructions:")).strip()
+    border_style = str(layout_opts.get("border_style") or ("TABLE_GRID" if use_pattern_layout else "NO_BORDER")).strip().upper()
+    if border_style not in ("TABLE_GRID", "NO_BORDER"):
+        border_style = "TABLE_GRID"
+    show_blooms = bool(layout_opts.get("show_blooms_column", False))
+    show_co = bool(layout_opts.get("show_co_column", False))
+    label_style = str(layout_opts.get("sub_question_label_style") or "LOWER_PAREN").strip().upper()
+    if label_style not in ("LOWER_PAREN", "UPPER_SPLIT_COL"):
+        label_style = "LOWER_PAREN"
+    bl_format = str(layout_opts.get("bl_display_format") or "L_PREFIX").strip().upper()
+    if bl_format not in ("L_PREFIX", "NUMERIC"):
+        bl_format = "L_PREFIX"
+
+    # Compute Max Marks cleanly (explicit blueprint exam_metadata.max_marks if set, else section sum or question sum)
     sum_question_marks = sum(q.get("marks", 5) for q in decrypted_questions)
-    expected_marks = None
-    if "20m" in layout:
-        expected_marks = 20
-    elif "40m" in layout:
-        expected_marks = 40
-    elif "80m" in layout:
-        expected_marks = 80
+    if has_pattern_sections:
+        pattern_marks = sum(int(s.get("allocated_marks") or 0) for s in bp_sections)
+        meta_max = int(meta.get("max_marks") or 0)
+        max_marks = meta_max if meta_max > 0 else (pattern_marks or sum_question_marks)
+    else:
+        expected_marks = None
+        if "20m" in layout:
+            expected_marks = 20
+        elif "40m" in layout:
+            expected_marks = 40
+        elif "80m" in layout:
+            expected_marks = 80
+        if expected_marks is not None and expected_marks != sum_question_marks:
+            logger.warning("Job layout '%s' expects %d marks, but question marks sum to %d",
+                           job.get("layout"), expected_marks, sum_question_marks)
+        max_marks = sum_question_marks
 
-    if expected_marks is not None and expected_marks != sum_question_marks:
-        logger.warning("Job layout '%s' expects %d marks, but question marks sum to %d",
-                       job.get("layout"), expected_marks, sum_question_marks)
-
-    max_marks = sum_question_marks
-
-    # paper_sha256 is computed over the canonical question payload to avoid circular dependency with footer text rendering.
     canonical_payload = {
         "job_id": job_id,
         "qids": [str(q.get("qid")) for q in decrypted_questions],
@@ -250,53 +553,75 @@ def _render_exam_pdf_obj(
         job_id=job_id,
         paper_sha256=paper_sha256,
         reserve_fingerprint_zones=reserve_fingerprint_zones,
+        show_qp_code_label=show_qp_code_label,
+        document_control_code=document_control_code,
+        center_watermark_b64=center_watermark_b64,
         orientation="P",
         unit="mm",
         format="A4",
     )
     body_font, footer_font = _init_fonts(pdf)
 
-    # BUG 3 SPACING METRICS
-    LH = 5.2        # Line height for question text (mm)
-    GAP = 4.0       # Gap between question blocks (mm)
-    LABEL_LH = 6.0  # Height for Q.n / marks header row (mm)
+    LH = 5.2
+    GAP = 4.0
 
     rendered_question_count = 0
-    question_page_audit: List[Dict[str, Any]] = []
 
     for copy_idx in range(copies):
         pdf.add_page()
         epw = pdf.epw
 
+        # Optional custom RAM-only header photo (side-by-side left of top-right QR box [y=3..24mm])
+        if header_photo_b64:
+            _render_ram_header_photo(pdf, header_photo_b64)
+
         # ── 1. HEADER BLOCK (Page 1) ──
-        # Institute Name — 16pt bold serif ALL CAPS with shrink-to-fit (Bug 1 Fix)
         pdf.set_text_color(15, 23, 42)
-        inst_text = _sanitize_text(institute.upper())
-        _render_shrink_or_wrap_header(pdf, inst_text, base_size=16.0, min_size=9.0, wrap_lh=6.5, cell_h=8.0, is_bold=True)
+        # Keep header text bounding box strictly left of top-right QR box when above y=25mm
+        qr_safe_hdr_w = epw if (not reserve_fingerprint_zones or pdf.get_y() >= 25.0) else min(epw, 152.0)
+        if institute:
+            inst_text = _sanitize_text(institute.upper())
+            _render_shrink_or_wrap_header(pdf, inst_text, base_size=16.0, min_size=9.0, wrap_lh=6.5, cell_h=8.0, is_bold=True, max_w=qr_safe_hdr_w)
+            pdf.ln(1)
+            pdf.set_line_width(0.4)
+            pdf.line(pdf.l_margin, pdf.get_y(), pdf.l_margin + epw, pdf.get_y())
+            pdf.ln(2)
 
-        # Thin horizontal rule (0.4mm)
-        pdf.ln(1)
-        pdf.set_line_width(0.4)
-        pdf.line(pdf.l_margin, pdf.get_y(), pdf.l_margin + epw, pdf.get_y())
-        pdf.ln(2)
+        if exam_title:
+            exam_text = _sanitize_text(exam_title)
+            _render_shrink_or_wrap_header(pdf, exam_text, base_size=13.0, min_size=9.0, wrap_lh=5.5, cell_h=7.0, is_bold=True, max_w=qr_safe_hdr_w)
 
-        # Exam Title — 13pt bold serif with shrink-to-fit (Bug 1 Fix)
-        exam_text = _sanitize_text(exam_title)
-        _render_shrink_or_wrap_header(pdf, exam_text, base_size=13.0, min_size=9.0, wrap_lh=5.5, cell_h=7.0, is_bold=True)
-
-        # Semester | Branch | Class — 11pt
-        pdf.set_font(body_font, "", 11)
-        meta_line = f"{semester}  |  Branch: {branch}"
+        pdf.set_font(body_font, "", 10.5)
+        meta_parts = [p for p in [
+            semester,
+            f"Branch: {branch}" if branch else "",
+            f"Course Code: {course_code}" if course_code else "",
+            f"Div: {division}" if division else "",
+        ] if p]
+        meta_line = "  |  ".join(meta_parts)
         pdf.cell(epw, 6, _sanitize_text(meta_line), align="C", new_x="LMARGIN", new_y="NEXT")
 
         pdf.ln(1)
 
-        # Time & Max Marks Row — 10.5pt bold
-        pdf.set_font(body_font, "B", 10.5)
-        pdf.cell(epw / 2, 6, _sanitize_text(f"Time: {duration}"), align="L", new_x="RIGHT", new_y="TOP")
-        pdf.cell(epw / 2, 6, _sanitize_text(f"Max Marks: {max_marks}"), align="R", new_x="LMARGIN", new_y="NEXT")
+        pdf.set_font(body_font, "B", 10.0)
+        if exam_date or time_slot:
+            left_dt = f"Date: {exam_date}" if exam_date else f"Duration: {duration}"
+            right_tm = f"Time: {time_slot}" if time_slot else f"Max Marks: {max_marks}"
+            pdf.cell(epw / 2, 5.5, _sanitize_text(left_dt), align="L", new_x="RIGHT", new_y="TOP")
+            pdf.cell(epw / 2, 5.5, _sanitize_text(right_tm), align="R", new_x="LMARGIN", new_y="NEXT")
+            if exam_date and time_slot:
+                pdf.cell(epw / 2, 5.5, _sanitize_text(f"Duration: {duration}"), align="L", new_x="RIGHT", new_y="TOP")
+                pdf.cell(epw / 2, 5.5, _sanitize_text(f"Max Marks: {max_marks}"), align="R", new_x="LMARGIN", new_y="NEXT")
+            elif exam_date:
+                pdf.cell(epw / 2, 5.5, _sanitize_text(f"Duration: {duration}"), align="L", new_x="RIGHT", new_y="TOP")
+                pdf.cell(epw / 2, 5.5, _sanitize_text(f"Max Marks: {max_marks}"), align="R", new_x="LMARGIN", new_y="NEXT")
+            else:
+                pdf.cell(epw / 2, 5.5, "", align="L", new_x="RIGHT", new_y="TOP")
+                pdf.cell(epw / 2, 5.5, _sanitize_text(f"Max Marks: {max_marks}"), align="R", new_x="LMARGIN", new_y="NEXT")
+        else:
+            pdf.cell(epw / 2, 6, _sanitize_text(f"Time: {duration}"), align="L", new_x="RIGHT", new_y="TOP")
+            pdf.cell(epw / 2, 6, _sanitize_text(f"Max Marks: {max_marks}"), align="R", new_x="LMARGIN", new_y="NEXT")
 
-        # Thin rule closing the header
         pdf.ln(1)
         pdf.set_line_width(0.4)
         pdf.line(pdf.l_margin, pdf.get_y(), pdf.l_margin + epw, pdf.get_y())
@@ -312,7 +637,7 @@ def _render_exam_pdf_obj(
 
                 box_top_y = pdf.get_y()
                 pdf.set_font(body_font, "B", 9.5)
-                pdf.cell(epw, 5, "Instructions:", new_x="LMARGIN", new_y="NEXT")
+                pdf.cell(epw, 5, _safe_label_latin1(instr_heading or "Note :-"), new_x="LMARGIN", new_y="NEXT")
                 pdf.set_font(body_font, "", 9)
                 for line in instr_lines:
                     pdf.set_x(pdf.l_margin + 3)
@@ -324,7 +649,473 @@ def _render_exam_pdf_obj(
                 pdf.rect(pdf.l_margin, box_top_y, epw, box_h)
                 pdf.set_y(box_bot_y + 3)
 
-        # ── 3. SECTIONS & QUESTIONS ──
+        # ── 3. PATTERN RENDERING MODE (TABLE_GRID / NO_BORDER + OPTIONAL CO & BL + 3 BLOCK MODES) ──
+        if has_pattern_sections:
+            split_sub_col = (label_style == "UPPER_SPLIT_COL")
+            extra_w = (14.0 if show_co else 0.0) + (12.0 if show_blooms else 0.0)
+            if split_sub_col:
+                col_widths: Dict[str, float] = {
+                    "qno": 14.0,
+                    "sub": 10.0,
+                    "questions": epw - 40.0 - extra_w,
+                    "marks": 16.0,
+                }
+            else:
+                col_widths = {
+                    "qno": 16.0,
+                    "questions": epw - 32.0 - extra_w,
+                    "marks": 16.0,
+                }
+            if show_co:
+                col_widths["co"] = 14.0
+            if show_blooms:
+                col_widths["bloom"] = 12.0
+
+            if border_style == "TABLE_GRID":
+                _draw_table_grid_header(pdf, body_font, col_widths, show_co, show_blooms, split_sub_col=split_sub_col)
+
+            q_cursor = 0
+            q_global_idx = 1
+            for s_idx, sec in enumerate(bp_sections, 1):
+                q_no = _sanitize_text(str(sec.get("question_no") or sec.get("name") or f"Q.{s_idx}"))
+                sec_title = _sanitize_text(str(sec.get("title") or "Answer the following:"))
+                block_type = str(sec.get("block_type") or "SUB_QUESTIONS").strip().upper()
+                if block_type not in ("SUB_QUESTIONS", "SINGLE_QUESTION", "SHORT_NOTE_GROUP"):
+                    block_type = "SUB_QUESTIONS"
+                attempt_rule_explicit = _safe_label_latin1(str(sec.get("attempt_rule") or "").strip())
+                attempt_rule = _sanitize_text(attempt_rule_explicit or str(sec.get("attempt_label") or "").strip())
+                alloc_m = int(sec.get("allocated_marks") or 0)
+                raw_subs = sec.get("sub_questions") or sec.get("subparts") or []
+
+                if block_type == "SINGLE_QUESTION":
+                    q_need = 1
+                    subs = [{"label": "", "marks": int(raw_subs[0].get("marks", alloc_m or 5)) if raw_subs else (alloc_m or 5)}]
+                elif block_type == "SHORT_NOTE_GROUP":
+                    sn_cnt = max(len(raw_subs), int(sec.get("short_note_count") or 2), 1)
+                    q_need = sn_cnt
+                    subs = list(raw_subs) if len(raw_subs) >= sn_cnt else (
+                        list(raw_subs) + [{"label": str(i + 1), "marks": alloc_m or 5} for i in range(len(raw_subs), sn_cnt)]
+                    )
+                else:
+                    subs = list(raw_subs)
+                    if not subs:
+                        cnt = max(1, int(sec.get("count") or 1))
+                        mpq = max(1, int(sec.get("marks_per_question") or 5))
+                        subs = [
+                            {"label": (chr(65 + (i % 26)) if split_sub_col else chr(97 + (i % 26))), "marks": mpq}
+                            for i in range(cnt)
+                        ]
+                    q_need = len(subs)
+
+                sec_qs = decrypted_questions[q_cursor:q_cursor + q_need]
+                q_cursor += q_need
+                if not sec_qs:
+                    continue
+
+                if block_type == "SINGLE_QUESTION":
+                    q = sec_qs[0]
+                    sp_marks = int(alloc_m or subs[0].get("marks") or q.get("marks") or 5)
+                    bloom_tag = _pattern_schema.normalize_bloom_short(q.get("bloom_level") or q.get("bloom"), bl_format=bl_format)
+                    co_tag = _sanitize_text(str(q.get("co_mapping") or q.get("co") or f"CO{((q_global_idx - 1) % 4) + 1}").strip().upper())
+                    q_text_sanitized = _sanitize_text(str(q.get("text", "")).strip())
+
+                    pdf.set_font(body_font, "", 10.0)
+                    q_area_w = (col_widths.get("sub", 0.0) + col_widths["questions"]) if split_sub_col else col_widths["questions"]
+                    body_w = q_area_w - (4.0 if border_style == "TABLE_GRID" else 2.0)
+                    text_h = block_h(pdf, q_text_sanitized, body_w, LH)
+                    row_h = max(LH + 3.0, text_h + 3.0)
+
+                    if pdf.get_y() + row_h > pdf.page_break_trigger:
+                        pdf.add_page()
+                        if border_style == "TABLE_GRID":
+                            _draw_table_grid_header(pdf, body_font, col_widths, show_co, show_blooms, split_sub_col=split_sub_col)
+
+                    y_row = pdf.get_y()
+                    if border_style == "TABLE_GRID":
+                        pdf.set_font(body_font, "B", 10.0)
+                        pdf.set_text_color(15, 23, 42)
+                        pdf.set_xy(pdf.l_margin, y_row + 1.5)
+                        pdf.cell(col_widths["qno"], LH, q_no, align="C")
+
+                        pdf.set_font(body_font, "", 10.0)
+                        pdf.set_xy(pdf.l_margin + col_widths["qno"] + 2.0, y_row + 1.5)
+                        pdf.multi_cell(body_w, LH, q_text_sanitized)
+                        y_bot = max(y_row + row_h, pdf.get_y() + 1.5)
+
+                        pdf.set_font(body_font, "B", 9.5)
+                        cx_after_q = pdf.l_margin + col_widths["qno"] + q_area_w
+                        pdf.set_xy(cx_after_q, y_row + 1.5)
+                        pdf.cell(col_widths["marks"], LH, f"{sp_marks:02d}", align="C")
+
+                        cx_after_m = cx_after_q + col_widths["marks"]
+                        if show_co:
+                            pdf.set_xy(cx_after_m, y_row + 1.5)
+                            pdf.cell(col_widths["co"], LH, co_tag, align="C")
+                            cx_after_m += col_widths["co"]
+                        if show_blooms:
+                            pdf.set_xy(cx_after_m, y_row + 1.5)
+                            pdf.cell(col_widths["bloom"], LH, bloom_tag, align="C")
+
+                        _draw_grid_row_lines(
+                            pdf,
+                            pdf.l_margin,
+                            y_row,
+                            y_bot,
+                            col_widths,
+                            show_co,
+                            show_blooms,
+                            split_sub_col=split_sub_col,
+                            skip_vertical_after={"sub"} if split_sub_col else None,
+                        )
+                        pdf.set_xy(pdf.l_margin, y_bot)
+                    else:
+                        pdf.ln(2.0)
+                        extra_tags = ([co_tag] if show_co else []) + ([bloom_tag] if show_blooms else [])
+                        right_meta_w = 46.0 if len(extra_tags) == 2 else (34.0 if len(extra_tags) == 1 else 22.0)
+                        right_lbl = f"[{sp_marks:02d}M | {' | '.join(extra_tags)}]" if extra_tags else f"[{sp_marks:02d} Marks]"
+                        pdf.set_font(body_font, "B", 10.5)
+                        pdf.set_text_color(15, 23, 42)
+                        pdf.set_xy(pdf.l_margin, y_row + 2.0)
+                        pdf.cell(16.0, LH, q_no, align="L")
+                        pdf.set_xy(pdf.l_margin + epw - right_meta_w, y_row + 2.0)
+                        pdf.cell(right_meta_w, LH, right_lbl, align="R")
+                        pdf.set_font(body_font, "", 10.0)
+                        pdf.set_xy(pdf.l_margin + 16.0, y_row + 2.0)
+                        pdf.multi_cell(epw - 16.0 - right_meta_w - 2.0, LH, q_text_sanitized)
+                        pdf.set_xy(pdf.l_margin, max(pdf.get_y(), y_row + LH + 2.0) + 2.5)
+
+                    q_global_idx += 1
+                    rendered_question_count += 1
+                    continue
+
+                if block_type == "SHORT_NOTE_GROUP":
+                    note_header_txt = _safe_label_latin1(str(sec.get("title") or "Write short note on anyone:"))
+                    marks_lbl = f"{alloc_m:02d}" if alloc_m else f"{int(subs[0].get('marks') or 5):02d}"
+                    group_bloom = _pattern_schema.normalize_bloom_short(
+                        sec_qs[0].get("bloom_level") or sec_qs[0].get("bloom"),
+                        bl_format=bl_format,
+                    )
+
+                    # Measure total height of header + N short note items for clean vertical merging
+                    q_area_w = (col_widths.get("sub", 0.0) + col_widths["questions"]) if split_sub_col else col_widths["questions"]
+                    body_w = q_area_w - (4.0 if border_style == "TABLE_GRID" else 2.0)
+                    pdf.set_font(body_font, "", 10.0)
+                    item_heights: List[float] = []
+                    item_texts: List[str] = []
+                    for n_idx, q in enumerate(sec_qs, 1):
+                        raw_t = _sanitize_text(str(q.get("text", "")).strip())
+                        n_txt = f"{n_idx}) {raw_t}"
+                        item_texts.append(n_txt)
+                        item_heights.append(max(LH + 3.0, block_h(pdf, n_txt, body_w, LH) + 3.0))
+
+                    sec_hdr_h = 6.5
+                    total_group_h = sec_hdr_h + sum(item_heights)
+                    if pdf.get_y() + total_group_h > pdf.page_break_trigger:
+                        pdf.add_page()
+                        if border_style == "TABLE_GRID":
+                            _draw_table_grid_header(pdf, body_font, col_widths, show_co, show_blooms, split_sub_col=split_sub_col)
+
+                    if border_style == "TABLE_GRID":
+                        y_group_top = pdf.get_y()
+                        # Prompt header row inside group (merges down into items on qno, marks, bloom)
+                        pdf.set_font(body_font, "B", 10.0)
+                        pdf.set_text_color(15, 23, 42)
+                        pdf.set_xy(pdf.l_margin + col_widths["qno"] + 2.0, y_group_top + 1.0)
+                        pdf.cell(q_area_w - 2.0, 4.5, note_header_txt, align="L")
+                        _draw_grid_row_lines(
+                            pdf,
+                            pdf.l_margin,
+                            y_group_top,
+                            y_group_top + sec_hdr_h,
+                            col_widths,
+                            show_co,
+                            show_blooms,
+                            split_sub_col=split_sub_col,
+                            skip_bottom_cols={"qno", "marks", "bloom"},
+                            skip_vertical_after={"sub"} if split_sub_col else None,
+                        )
+                        pdf.set_xy(pdf.l_margin, y_group_top + sec_hdr_h)
+
+                        for idx_n, (q, n_txt, row_h_est) in enumerate(zip(sec_qs, item_texts, item_heights)):
+                            y_row = pdf.get_y()
+                            co_tag = _sanitize_text(str(q.get("co_mapping") or q.get("co") or f"CO{((q_global_idx - 1) % 4) + 1}").strip().upper())
+                            pdf.set_font(body_font, "", 10.0)
+                            pdf.set_text_color(15, 23, 42)
+                            pdf.set_xy(pdf.l_margin + col_widths["qno"] + 2.0, y_row + 1.5)
+                            pdf.multi_cell(body_w, LH, n_txt)
+                            y_bot = max(y_row + row_h_est, pdf.get_y() + 1.5)
+
+                            if show_co:
+                                cx_co = pdf.l_margin + col_widths["qno"] + q_area_w + col_widths["marks"]
+                                pdf.set_font(body_font, "B", 9.5)
+                                pdf.set_xy(cx_co, y_row + 1.5)
+                                pdf.cell(col_widths["co"], LH, co_tag, align="C")
+
+                            is_last_note = (idx_n == len(sec_qs) - 1)
+                            _draw_grid_row_lines(
+                                pdf,
+                                pdf.l_margin,
+                                y_row,
+                                y_bot,
+                                col_widths,
+                                show_co,
+                                show_blooms,
+                                split_sub_col=split_sub_col,
+                                skip_bottom_cols=set() if is_last_note else {"qno", "marks", "bloom"},
+                                skip_vertical_after={"sub"} if split_sub_col else None,
+                            )
+                            pdf.set_xy(pdf.l_margin, y_bot)
+                            q_global_idx += 1
+                            rendered_question_count += 1
+
+                        y_group_bot = pdf.get_y()
+                        mid_y = (y_group_top + y_group_bot) / 2.0 - 2.2
+                        pdf.set_font(body_font, "B", 10.0)
+                        pdf.set_text_color(15, 23, 42)
+                        pdf.set_xy(pdf.l_margin, mid_y)
+                        pdf.cell(col_widths["qno"], 4.5, q_no, align="C")
+
+                        cx_marks = pdf.l_margin + col_widths["qno"] + q_area_w
+                        pdf.set_xy(cx_marks, mid_y)
+                        pdf.cell(col_widths["marks"], 4.5, marks_lbl, align="C")
+
+                        if show_blooms:
+                            cx_bl = cx_marks + col_widths["marks"] + (col_widths["co"] if show_co else 0.0)
+                            pdf.set_xy(cx_bl, mid_y)
+                            pdf.cell(col_widths["bloom"], 4.5, group_bloom, align="C")
+                        pdf.set_xy(pdf.l_margin, y_group_bot)
+                    else:
+                        pdf.ln(3)
+                        pdf.set_line_width(0.35)
+                        pdf.line(pdf.l_margin, pdf.get_y(), pdf.l_margin + epw, pdf.get_y())
+                        pdf.ln(1.5)
+                        pdf.set_font(body_font, "B", 10.5)
+                        pdf.set_text_color(15, 23, 42)
+                        bl_suffix = f" | {group_bloom}" if show_blooms else ""
+                        pdf.cell(epw - 34.0, 5.5, f"{q_no}  {note_header_txt}", align="L", new_x="RIGHT", new_y="TOP")
+                        pdf.cell(34.0, 5.5, f"[{marks_lbl}M{bl_suffix}]", align="R", new_x="LMARGIN", new_y="NEXT")
+                        pdf.ln(1.0)
+                        for q, n_txt in zip(sec_qs, item_texts):
+                            co_tag = _sanitize_text(str(q.get("co_mapping") or q.get("co") or f"CO{((q_global_idx - 1) % 4) + 1}").strip().upper())
+                            y_row = pdf.get_y()
+                            if show_co:
+                                pdf.set_font(body_font, "B", 9.5)
+                                pdf.set_xy(pdf.l_margin + epw - 22.0, y_row)
+                                pdf.cell(22.0, LH, f"[{co_tag}]", align="R")
+                            pdf.set_font(body_font, "", 10.0)
+                            pdf.set_xy(pdf.l_margin + 10.0, y_row)
+                            pdf.multi_cell(epw - (34.0 if show_co else 12.0), LH, n_txt)
+                            pdf.set_xy(pdf.l_margin, max(pdf.get_y(), y_row + LH) + 2.0)
+                            q_global_idx += 1
+                            rendered_question_count += 1
+                    continue
+
+                # ── Default block_type == "SUB_QUESTIONS" ──
+                if attempt_rule and attempt_rule.lower() not in sec_title.lower() and sec_title.lower() != "answer the following:":
+                    header_desc = f"{sec_title} ({attempt_rule})"
+                elif attempt_rule:
+                    header_desc = attempt_rule
+                else:
+                    header_desc = sec_title
+
+                # Decide whether a separate section banner row is needed:
+                # In UPPER_SPLIT_COL without an explicit attempt_rule (e.g. Q.2 A/B/C), omit banner row and merge Q.n on the left!
+                show_banner_row = (not split_sub_col) or bool(attempt_rule_explicit)
+
+                sec_row_h = 6.5 if show_banner_row else 0.0
+                first_sub_text = _sanitize_text(str(sec_qs[0].get("text", "")).strip())
+                pdf.set_font(body_font, "", 10.0)
+                first_sub_h = max(LH + 2.0, block_h(pdf, first_sub_text, col_widths["questions"] - 4.0, LH) + 3.0)
+
+                if pdf.get_y() + sec_row_h + first_sub_h > pdf.page_break_trigger:
+                    pdf.add_page()
+                    if border_style == "TABLE_GRID":
+                        _draw_table_grid_header(pdf, body_font, col_widths, show_co, show_blooms, split_sub_col=split_sub_col)
+
+                if show_banner_row:
+                    if border_style == "TABLE_GRID":
+                        y_sec = pdf.get_y()
+                        pdf.set_font(body_font, "B", 10.0)
+                        pdf.set_text_color(15, 23, 42)
+                        pdf.set_xy(pdf.l_margin, y_sec + 1.0)
+                        pdf.cell(col_widths["qno"], 4.5, q_no, align="C")
+                        q_banner_x = pdf.l_margin + col_widths["qno"] + (col_widths.get("sub", 0.0) if split_sub_col else 0.0) + 2.0
+                        q_banner_w = col_widths["questions"] - 2.0
+                        pdf.set_xy(q_banner_x, y_sec + 1.0)
+                        pdf.cell(q_banner_w, 4.5, header_desc, align="L")
+                        cx_after_q = pdf.l_margin + col_widths["qno"] + (col_widths.get("sub", 0.0) if split_sub_col else 0.0) + col_widths["questions"]
+                        pdf.set_xy(cx_after_q, y_sec + 1.0)
+                        pdf.cell(col_widths["marks"], 4.5, f"[{alloc_m}]", align="C")
+                        cx_after_m = cx_after_q + col_widths["marks"]
+                        if show_co:
+                            pdf.set_xy(cx_after_m, y_sec + 1.0)
+                            pdf.cell(col_widths["co"], 4.5, "-", align="C")
+                            cx_after_m += col_widths["co"]
+                        if show_blooms:
+                            pdf.set_xy(cx_after_m, y_sec + 1.0)
+                            pdf.cell(col_widths["bloom"], 4.5, "-", align="C")
+                        _draw_grid_row_lines(
+                            pdf,
+                            pdf.l_margin,
+                            y_sec,
+                            y_sec + sec_row_h,
+                            col_widths,
+                            show_co,
+                            show_blooms,
+                            split_sub_col=split_sub_col,
+                        )
+                        pdf.set_xy(pdf.l_margin, y_sec + sec_row_h)
+                    else:
+                        pdf.ln(3)
+                        pdf.set_line_width(0.35)
+                        pdf.line(pdf.l_margin, pdf.get_y(), pdf.l_margin + epw, pdf.get_y())
+                        pdf.ln(1.5)
+                        pdf.set_font(body_font, "B", 10.5)
+                        pdf.set_text_color(15, 23, 42)
+                        pdf.cell(epw - 28.0, 5.5, f"{q_no}  {header_desc}", align="L", new_x="RIGHT", new_y="TOP")
+                        pdf.cell(28.0, 5.5, f"[{alloc_m} Marks]", align="R", new_x="LMARGIN", new_y="NEXT")
+                        pdf.ln(1.0)
+
+                merged_qno_top: Optional[float] = None
+                if split_sub_col and not show_banner_row and border_style == "TABLE_GRID":
+                    merged_qno_top = pdf.get_y()
+                elif not show_banner_row and border_style != "TABLE_GRID":
+                    pdf.ln(3)
+                    pdf.set_line_width(0.35)
+                    pdf.line(pdf.l_margin, pdf.get_y(), pdf.l_margin + epw, pdf.get_y())
+                    pdf.ln(1.5)
+                    pdf.set_font(body_font, "B", 10.5)
+                    pdf.set_text_color(15, 23, 42)
+                    pdf.cell(epw, 5.5, f"{q_no}  [{alloc_m} Marks]", align="L", new_x="LMARGIN", new_y="NEXT")
+                    pdf.ln(0.5)
+
+                for sp_idx, q in enumerate(sec_qs):
+                    sp_spec = subs[sp_idx] if sp_idx < len(subs) else {}
+                    raw_sp_lbl = _sanitize_text(str(sp_spec.get("label") or (chr(65 + (sp_idx % 26)) if split_sub_col else chr(97 + (sp_idx % 26)))))
+                    sp_lbl_display = raw_sp_lbl.upper() if split_sub_col else f"{raw_sp_lbl.lower()})"
+                    sp_marks = int(sp_spec.get("marks") or q.get("marks") or 5)
+                    bloom_tag = _pattern_schema.normalize_bloom_short(q.get("bloom_level") or q.get("bloom"), bl_format=bl_format)
+                    co_tag = _sanitize_text(str(q.get("co_mapping") or q.get("co") or f"CO{((q_global_idx - 1) % 4) + 1}").strip().upper())
+                    q_text_sanitized = _sanitize_text(str(q.get("text", "")).strip())
+
+                    pdf.set_font(body_font, "", 10.0)
+                    body_w = col_widths["questions"] - (4.0 if border_style == "TABLE_GRID" else 2.0)
+                    text_h = block_h(pdf, q_text_sanitized, body_w, LH)
+                    row_h = max(LH + 3.0, text_h + 3.0)
+
+                    if pdf.get_y() + row_h > pdf.page_break_trigger:
+                        if merged_qno_top is not None:
+                            # Draw Q.n centered across rows rendered before page break, then start fresh on next page
+                            prev_bot = pdf.get_y()
+                            pdf.line(pdf.l_margin, prev_bot, pdf.l_margin + col_widths["qno"], prev_bot)
+                            pdf.set_font(body_font, "B", 10.0)
+                            pdf.set_xy(pdf.l_margin, (merged_qno_top + prev_bot) / 2.0 - 2.2)
+                            pdf.cell(col_widths["qno"], 4.5, q_no, align="C")
+                        pdf.add_page()
+                        if border_style == "TABLE_GRID":
+                            _draw_table_grid_header(pdf, body_font, col_widths, show_co, show_blooms, split_sub_col=split_sub_col)
+                        if merged_qno_top is not None:
+                            merged_qno_top = pdf.get_y()
+
+                    y_row = pdf.get_y()
+                    is_last_sub = (sp_idx == len(sec_qs) - 1)
+                    if border_style == "TABLE_GRID":
+                        pdf.set_font(body_font, "B", 9.5)
+                        pdf.set_text_color(15, 23, 42)
+                        if split_sub_col:
+                            pdf.set_xy(pdf.l_margin + col_widths["qno"], y_row + 1.5)
+                            pdf.cell(col_widths["sub"], LH, sp_lbl_display, align="C")
+                            q_x = pdf.l_margin + col_widths["qno"] + col_widths["sub"]
+                        else:
+                            pdf.set_xy(pdf.l_margin, y_row + 1.5)
+                            pdf.cell(col_widths["qno"], LH, sp_lbl_display, align="C")
+                            q_x = pdf.l_margin + col_widths["qno"]
+
+                        pdf.set_font(body_font, "", 10.0)
+                        pdf.set_xy(q_x + 2.0, y_row + 1.5)
+                        pdf.multi_cell(body_w, LH, q_text_sanitized)
+                        y_bot = max(y_row + row_h, pdf.get_y() + 1.5)
+
+                        pdf.set_font(body_font, "B", 9.5)
+                        cx_after_q = q_x + col_widths["questions"]
+                        pdf.set_xy(cx_after_q, y_row + 1.5)
+                        pdf.cell(col_widths["marks"], LH, f"{sp_marks:02d}", align="C")
+
+                        cx_after_m = cx_after_q + col_widths["marks"]
+                        if show_co:
+                            pdf.set_xy(cx_after_m, y_row + 1.5)
+                            pdf.cell(col_widths["co"], LH, co_tag, align="C")
+                            cx_after_m += col_widths["co"]
+                        if show_blooms:
+                            pdf.set_xy(cx_after_m, y_row + 1.5)
+                            pdf.cell(col_widths["bloom"], LH, bloom_tag, align="C")
+
+                        skip_b = {"qno"} if (merged_qno_top is not None and not is_last_sub) else None
+                        _draw_grid_row_lines(
+                            pdf,
+                            pdf.l_margin,
+                            y_row,
+                            y_bot,
+                            col_widths,
+                            show_co,
+                            show_blooms,
+                            split_sub_col=split_sub_col,
+                            skip_bottom_cols=skip_b,
+                        )
+                        pdf.set_xy(pdf.l_margin, y_bot)
+                    else:
+                        pdf.set_font(body_font, "B", 10.0)
+                        pdf.set_text_color(10, 10, 10)
+                        pdf.set_xy(pdf.l_margin + 2.0, y_row)
+                        pdf.cell(14.0, LH, sp_lbl_display, align="L")
+
+                        extra_tags = []
+                        if show_co:
+                            extra_tags.append(co_tag)
+                        if show_blooms:
+                            extra_tags.append(bloom_tag)
+                        right_meta_w = 46.0 if len(extra_tags) == 2 else (34.0 if len(extra_tags) == 1 else 22.0)
+                        right_lbl = f"[{sp_marks:02d}M | {' | '.join(extra_tags)}]" if extra_tags else f"[{sp_marks:02d} Marks]"
+                        pdf.set_xy(pdf.l_margin + epw - right_meta_w, y_row)
+                        pdf.cell(right_meta_w, LH, right_lbl, align="R")
+
+                        pdf.set_font(body_font, "", 10.0)
+                        pdf.set_xy(pdf.l_margin + 16.0, y_row)
+                        pdf.multi_cell(epw - 16.0 - right_meta_w - 2.0, LH, q_text_sanitized)
+                        pdf.set_xy(pdf.l_margin, max(pdf.get_y(), y_row + LH) + 2.5)
+
+                    q_global_idx += 1
+                    rendered_question_count += 1
+
+                if merged_qno_top is not None:
+                    y_end_grp = pdf.get_y()
+                    pdf.set_font(body_font, "B", 10.0)
+                    pdf.set_text_color(15, 23, 42)
+                    pdf.set_xy(pdf.l_margin, (merged_qno_top + y_end_grp) / 2.0 - 2.2)
+                    pdf.cell(col_widths["qno"], 4.5, q_no, align="C")
+                    pdf.set_xy(pdf.l_margin, y_end_grp)
+
+            # Render any spillover decrypted questions safely if counts differed
+            while q_cursor < len(decrypted_questions):
+                q = decrypted_questions[q_cursor]
+                q_cursor += 1
+                q_text_sanitized = _sanitize_text(str(q.get("text", "")).strip())
+                pdf.set_font(body_font, "", 10.0)
+                pdf.multi_cell(epw, LH, f"Q{q_global_idx}. {q_text_sanitized}")
+                pdf.ln(2)
+                q_global_idx += 1
+                rendered_question_count += 1
+
+            if closing_text:
+                if pdf.get_y() + 10.0 > pdf.page_break_trigger:
+                    pdf.add_page()
+                pdf.ln(4)
+                pdf.set_font(body_font, "B", 11)
+                pdf.set_text_color(71, 85, 105)
+                pdf.cell(epw, 6, _sanitize_text(closing_text), align="C", new_x="LMARGIN", new_y="NEXT")
+            continue
+
+        # ── 3B. LEGACY SECTIONS & QUESTIONS PATH (100% BACKWARD COMPATIBLE) ──
         job_sections = job.get("sections", [])
         q_idx_global = 1
 
@@ -346,9 +1137,8 @@ def _render_exam_pdf_obj(
             if s_topic and s_topic.lower() != "general":
                 sec_title += f": {s_topic.upper()}"
 
-            # BUG 2 FIX: Glue section header to its first question
-            MARKS_COL_W = 22.0
-            sec_header_h = 6.0 + 0.4 + 1.5 + 6.0 + 1.0 + 0.4 + 3.0  # spacing above, rules, title, spacing below
+            MARKS_COL_W = 34.0 if show_blooms else 22.0
+            sec_header_h = 6.0 + 0.4 + 1.5 + 6.0 + 1.0 + 0.4 + 3.0
             first_q_h = 0.0
             if sec_questions:
                 first_q_text = _sanitize_text(str(sec_questions[0].get("text", "")))
@@ -358,7 +1148,6 @@ def _render_exam_pdf_obj(
             if pdf.get_y() + sec_header_h + first_q_h > pdf.page_break_trigger:
                 pdf.add_page()
 
-            # Render Section Header (spacing 6mm above / 3mm below, rule 0.4mm thick)
             pdf.ln(6)
             pdf.set_line_width(0.4)
             pdf.line(pdf.l_margin, pdf.get_y(), pdf.l_margin + epw, pdf.get_y())
@@ -372,13 +1161,11 @@ def _render_exam_pdf_obj(
             pdf.line(pdf.l_margin, pdf.get_y(), pdf.l_margin + epw, pdf.get_y())
             pdf.ln(3)
 
-            # Render each question in this section
             for q in sec_questions:
                 q_marks = q.get("marks", 5)
                 q_text = str(q.get("text", "")).strip()
                 q_text_sanitized = _sanitize_text(q_text)
 
-                # BUG 2 FIX: Pre-measure block height to prevent orphan question labels
                 gap_delta = (
                     float(question_gap_deltas[(q_idx_global - 1) % len(question_gap_deltas)])
                     if question_gap_deltas
@@ -399,13 +1186,12 @@ def _render_exam_pdf_obj(
                 if pdf.get_y() + need > pdf.page_break_trigger:
                     pdf.add_page()
 
-                # Record page numbers for orphan auditing
                 page_start_label = pdf.page_no()
                 y_row = pdf.get_y()
 
-                # Inline exam formatting: Q{n}. (left), question body (center column), [xx Marks] (right) on the same top baseline
                 q_label = f"Q{q_idx_global}."
-                marks_label = f"[{q_marks:02d} Marks]"
+                bloom_tag = _pattern_schema.normalize_bloom_short(q.get("bloom_level") or q.get("bloom"))
+                marks_label = f"[{q_marks:02d}M | {bloom_tag}]" if show_blooms else f"[{q_marks:02d} Marks]"
 
                 pdf.set_font(body_font, "B", 10.5)
                 pdf.set_text_color(10, 10, 10)
@@ -414,7 +1200,6 @@ def _render_exam_pdf_obj(
                 pdf.set_xy(pdf.l_margin + epw - MARKS_COL_W, y_row)
                 pdf.cell(MARKS_COL_W, LH, marks_label, align="R")
 
-                # Question body aligned with Q{n}. on line 1 and wrapped inside the indented question column
                 pdf.set_font(body_font, "", 10.5)
                 pdf.set_xy(pdf.l_margin + eff_indent, y_row)
                 pdf.multi_cell(body_col_w, LH, q_text_sanitized)
@@ -425,30 +1210,21 @@ def _render_exam_pdf_obj(
                 pdf.ln(eff_gap)
                 pdf.set_x(pdf.l_margin)
 
-                # Zero orphans assertion
                 assert page_start_label == page_end_text, (
                     f"Orphan detected for Q{q_idx_global}: label on page {page_start_label}, text on page {page_end_text}"
                 )
 
-                question_page_audit.append({
-                    "q_num": q_idx_global,
-                    "page_label": page_start_label,
-                    "page_text": page_end_text,
-                    "height": need
-                })
-
                 q_idx_global += 1
                 rendered_question_count += 1
 
-        # ── 4. END OF EXAMINATION PAPER ──
-        if pdf.get_y() + 4.0 + 6.0 > pdf.page_break_trigger:
-            pdf.add_page()
-        pdf.ln(4)
-        pdf.set_font(body_font, "B", 11)
-        pdf.set_text_color(71, 85, 105)
-        pdf.cell(epw, 6, "-- ALL THE BEST --", align="C", new_x="LMARGIN", new_y="NEXT")
+        if closing_text:
+            if pdf.get_y() + 4.0 + 6.0 > pdf.page_break_trigger:
+                pdf.add_page()
+            pdf.ln(4)
+            pdf.set_font(body_font, "B", 11)
+            pdf.set_text_color(71, 85, 105)
+            pdf.cell(epw, 6, _sanitize_text(closing_text), align="C", new_x="LMARGIN", new_y="NEXT")
 
-    # Strict question count verification before saving
     expected_render_count = len(decrypted_questions) * copies
     assert rendered_question_count == expected_render_count, (
         f"PDF Question Count Error: rendered {rendered_question_count} question instances, expected {expected_render_count}"
@@ -463,6 +1239,7 @@ def build_exam_pdf_in_memory(
     reserve_fingerprint_zones: bool = True,
     question_gap_deltas: Optional[List[float]] = None,
     question_indent_deltas: Optional[List[float]] = None,
+    pattern_blueprint: Optional[Dict[str, Any]] = None,
 ) -> bytearray:
     """
     Renders the formatted exam paper via fpdf2 directly into a mutable bytearray
@@ -476,6 +1253,7 @@ def build_exam_pdf_in_memory(
         reserve_fingerprint_zones=reserve_fingerprint_zones,
         question_gap_deltas=question_gap_deltas,
         question_indent_deltas=question_indent_deltas,
+        pattern_blueprint=pattern_blueprint,
     )
     raw_out = pdf.output()
     buf = bytearray(raw_out)
@@ -489,14 +1267,17 @@ def build_exam_pdf_in_memory(
 def build_exam_pdf(
     job: Dict[str, Any],
     decrypted_questions: List[Dict[str, Any]],
-    output_dir: str = DEFAULT_OUT_DIR
+    output_dir: str = DEFAULT_OUT_DIR,
+    pattern_blueprint: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, str]:
     """
     Builds a professional Indian university examination paper PDF and writes it to output_dir.
     """
     os.makedirs(output_dir, exist_ok=True)
     job_id = job.get("job_id", "JOB-UNKNOWN")
-    pdf, paper_sha256, rendered_question_count = _render_exam_pdf_obj(job, decrypted_questions, single_copy=False)
+    pdf, paper_sha256, rendered_question_count = _render_exam_pdf_obj(
+        job, decrypted_questions, single_copy=False, pattern_blueprint=pattern_blueprint
+    )
 
     out_file = os.path.join(output_dir, f"{job_id}.pdf")
     pdf.output(out_file)

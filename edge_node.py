@@ -146,13 +146,15 @@ def decrypt_and_assemble_in_ram(
     payload: Dict[str, Any],
     header_info: Optional[Dict[str, Any]] = None,
     blueprint: Optional[Dict[str, Any]] = None,
-    return_questions: bool = False
+    return_questions: bool = False,
+    pattern_blueprint: Optional[Dict[str, Any]] = None,
 ):
     """
     Decryption occurs strictly inside simulated RAM disk (./tmpfs_sandbox).
     Unwraps AES keys using RSA Private Key and decrypts AES-256-GCM ciphertext blocks.
     Formats the final thermal exam roll with College Header, Blueprint Sections, and OBE Matrix.
     """
+    blueprint = pattern_blueprint or blueprint or payload.get("pattern_blueprint") or payload.get("blueprint")
     os.makedirs(TMPFS_DIR, exist_ok=True)
     print(f"  [🔒 RAM DISK] Created ephemeral sandbox at {TMPFS_DIR}")
 
@@ -213,17 +215,21 @@ def decrypt_and_assemble_in_ram(
         auto_exam_title = "END SEMESTER AUTONOMOUS EXAMINATION"
     
     # ── 1. COLLEGE EXAMINATION HEADER ──
+    bp_meta = (blueprint or {}).get("exam_metadata") or {}
+    bp_instr = (blueprint or {}).get("instructions")
     hdr = header_info or {}
     show_college = hdr.get("include_header", hdr.get("include_college_header", True))
     
-    institute = hdr.get("institute", hdr.get("institute_name", "VASANTDADA PATIL PRATISHTHAN'S COLLEGE OF ENGINEERING AND VISUAL ARTS"))
+    institute = bp_meta.get("institute_name") or hdr.get("institute", hdr.get("institute_name", "VASANTDADA PATIL PRATISHTHAN'S COLLEGE OF ENGINEERING AND VISUAL ARTS"))
     autonomous = hdr.get("autonomous_status", "(An Autonomous Institute - Affiliated to University of Mumbai)")
     accreditation = hdr.get("accreditation", "NAAC 'A' Grade Accredited, ISO 9001:2015 Certified")
-    dept = hdr.get("department", "Department of Information Technology (NBA Accredited)")
-    exam_title = hdr.get("exam_title") or auto_exam_title
-    branch = hdr.get("branch", "B.Tech Information Technology")
-    semester = hdr.get("semester", "Class / Sem: BE / VII")
-    duration = hdr.get("duration") or auto_duration
+    dept = bp_meta.get("department") or hdr.get("department", "Department of Information Technology (NBA Accredited)")
+    exam_title = bp_meta.get("exam_title") or hdr.get("exam_title") or auto_exam_title
+    branch = bp_meta.get("department") or hdr.get("branch", "B.Tech Information Technology")
+    semester = bp_meta.get("class_semester") or hdr.get("semester", "Class / Sem: BE / VII")
+    duration = bp_meta.get("duration") or hdr.get("duration") or auto_duration
+    if bp_meta.get("max_marks"):
+        total_marks = int(bp_meta["max_marks"])
     show_instructions = hdr.get("include_instructions", True)
 
     paper_lines.append("=================================================================")
@@ -245,7 +251,7 @@ def decrypt_and_assemble_in_ram(
 
         # General instructions
         if show_instructions:
-            raw_inst = hdr.get("instructions")
+            raw_inst = bp_instr if bp_instr is not None else hdr.get("instructions")
             if raw_inst:
                 if isinstance(raw_inst, str):
                     instructions = [line.strip() for line in raw_inst.splitlines() if line.strip()]
@@ -286,7 +292,110 @@ def decrypt_and_assemble_in_ram(
 
     # ── 2. SECTIONS & QUESTIONS ──
     sections = (blueprint or {}).get("sections")
-    if total_marks <= 25:
+    has_pattern_subquestions = bool(
+        sections and any(("sub_questions" in s or "block_type" in s or "question_no" in s) for s in sections)
+    )
+    if has_pattern_subquestions:
+        layout_opts = (blueprint or {}).get("layout_options") or {}
+        border_style = str(layout_opts.get("border_style") or "TABLE_GRID").upper()
+        show_bloom = bool(layout_opts.get("show_blooms_column", True))
+        show_co = bool(layout_opts.get("show_co_column", True))
+        label_style = str(layout_opts.get("sub_question_label_style") or "LOWER_PAREN").upper()
+        bl_format = str(layout_opts.get("bl_display_format") or "L_PREFIX").upper()
+        meta = (blueprint or {}).get("exam_metadata") or {}
+        if (blueprint or {}).get("header_photo_base64"):
+            paper_lines.append(" [HEADER PHOTO EMBEDDED IN RAM - VERIFIED <= 200 KB]")
+        if meta.get("center_watermark_base64"):
+            paper_lines.append(" [CENTER WATERMARK EMBEDDED IN RAM - VERIFIED <= 150 KB]")
+        if border_style == "TABLE_GRID":
+            extra_border = ("+-----" if show_co else "") + ("+----" if show_bloom else "") + "+"
+            extra_hdr = ("| CO  " if show_co else "") + ("| BL " if show_bloom else "") + "|"
+            paper_lines.append("+-------+--------------------------------------+-------" + extra_border)
+            paper_lines.append("| Q. No | Questions                            | Marks " + extra_hdr)
+            paper_lines.append("+-------+--------------------------------------+-------" + extra_border)
+        q_ptr = 0
+        for s_idx, sec in enumerate(sections, 1):
+            q_no = str(sec.get("question_no") or sec.get("name") or f"Q.{s_idx}")
+            sec_title = str(sec.get("title") or "Answer the following:")
+            block_type = str(sec.get("block_type") or "SUB_QUESTIONS").upper()
+            att_lbl = str(sec.get("attempt_rule") or sec.get("attempt_label") or "")
+            alloc_m = int(sec.get("allocated_marks") or 0)
+            hdr_txt = sec_title if att_lbl.lower() in sec_title.lower() and att_lbl else (f"{sec_title} ({att_lbl})" if att_lbl else sec_title)
+            raw_subs = sec.get("sub_questions") or []
+            if block_type == "SINGLE_QUESTION":
+                q_obj = decrypted_questions[q_ptr] if q_ptr < len(decrypted_questions) else {}
+                q_ptr += 1
+                m_val = int(alloc_m or (raw_subs[0].get("marks") if raw_subs else 5) or q_obj.get("marks") or 5)
+                co_val = str(q_obj.get("co_mapping") or f"CO{(q_ptr % 4) + 1}")[:3].upper()
+                bl_num = str(q_obj.get("bloom_level") or "L2").strip().upper().lstrip("L") or "2"
+                bl_val = bl_num if bl_format == "NUMERIC" else f"L{bl_num}"
+                raw_c = str(q_obj.get("content") or q_obj.get("text") or "Question from Vault").replace("\n", " ")
+                clean_txt, _ = autocorrect_text(raw_c) if "autocorrect_text" in globals() else (raw_c, [])
+                if border_style == "TABLE_GRID":
+                    chunks = [clean_txt[i:i+36] for i in range(0, min(len(clean_txt), 108), 36)] or ["Question from Vault"]
+                    extra_vals = (f"| {co_val:<3} " if show_co else "") + (f"| {bl_val:<2} " if show_bloom else "") + "|"
+                    extra_blank = ("|     " if show_co else "") + ("|    " if show_bloom else "") + "|"
+                    extra_border = ("+-----" if show_co else "") + ("+----" if show_bloom else "") + "+"
+                    paper_lines.append(f"| {q_no:<5} | {chunks[0]:<36} |  {m_val:>2}   " + extra_vals)
+                    for ch in chunks[1:]:
+                        paper_lines.append(f"|       | {ch:<36} |       " + extra_blank)
+                    paper_lines.append("+-------+--------------------------------------+-------" + extra_border)
+                else:
+                    tags = ([co_val] if show_co else []) + ([bl_val] if show_bloom else [])
+                    sfx = f" [{' | '.join(tags)}]" if tags else ""
+                    paper_lines.append(f" {q_no} {clean_txt}  [{m_val} Marks]{sfx}")
+                paper_lines.append("")
+                continue
+
+            if block_type == "SHORT_NOTE_GROUP":
+                sn_cnt = max(len(raw_subs), int(sec.get("short_note_count") or 2), 1)
+                if border_style == "TABLE_GRID":
+                    extra_empty = ("|     " if show_co else "") + ("|    " if show_bloom else "") + "|"
+                    paper_lines.append(f"| {q_no:<5} | {sec_title[:36]:<36} | [{alloc_m:>2}M] " + extra_empty)
+                else:
+                    paper_lines.append(f" {q_no}  {sec_title}  [{alloc_m} Marks]")
+                for n_idx in range(sn_cnt):
+                    q_obj = decrypted_questions[q_ptr] if q_ptr < len(decrypted_questions) else {}
+                    q_ptr += 1
+                    co_val = str(q_obj.get("co_mapping") or f"CO{(q_ptr % 4) + 1}")[:3].upper()
+                    raw_c = str(q_obj.get("content") or q_obj.get("text") or "Question from Vault").replace("\n", " ")
+                    clean_txt, _ = autocorrect_text(raw_c) if "autocorrect_text" in globals() else (raw_c, [])
+                    paper_lines.append(f"   {n_idx + 1}) {clean_txt}  [{co_val}]")
+                paper_lines.append("")
+                continue
+
+            if border_style == "TABLE_GRID":
+                extra_empty = ("|     " if show_co else "") + ("|    " if show_bloom else "") + "|"
+                paper_lines.append(f"| {q_no:<5} | {hdr_txt[:36]:<36} | [{alloc_m:>2}M] " + extra_empty)
+            else:
+                paper_lines.append(f" {q_no}  {hdr_txt}  [{alloc_m} Marks]")
+            subs = raw_subs
+            for sp_idx, sp in enumerate(subs):
+                q_obj = decrypted_questions[q_ptr] if q_ptr < len(decrypted_questions) else {}
+                q_ptr += 1
+                raw_lbl = str(sp.get("label") or (chr(65 + (sp_idx % 26)) if label_style == "UPPER_SPLIT_COL" else chr(97 + (sp_idx % 26))))
+                lbl = raw_lbl.upper() if label_style == "UPPER_SPLIT_COL" else f"{raw_lbl.lower()})"
+                m_val = int(sp.get("marks") or q_obj.get("marks") or 5)
+                co_val = str(q_obj.get("co_mapping") or f"CO{(q_ptr % 4) + 1}")[:3].upper()
+                bl_num = str(q_obj.get("bloom_level") or "L2").strip().upper().lstrip("L") or "2"
+                bl_val = bl_num if bl_format == "NUMERIC" else f"L{bl_num}"
+                raw_c = str(q_obj.get("content") or q_obj.get("text") or "Question from Vault").replace("\n", " ")
+                clean_txt, _ = autocorrect_text(raw_c) if "autocorrect_text" in globals() else (raw_c, [])
+                if border_style == "TABLE_GRID":
+                    chunks = [clean_txt[i:i+36] for i in range(0, min(len(clean_txt), 108), 36)] or ["Question from Vault"]
+                    extra_vals = (f"| {co_val:<3} " if show_co else "") + (f"| {bl_val:<2} " if show_bloom else "") + "|"
+                    extra_blank = ("|     " if show_co else "") + ("|    " if show_bloom else "") + "|"
+                    extra_border = ("+-----" if show_co else "") + ("+----" if show_bloom else "") + "+"
+                    paper_lines.append(f"|  {lbl:<4} | {chunks[0]:<36} |  {m_val:>2}   " + extra_vals)
+                    for ch in chunks[1:]:
+                        paper_lines.append(f"|       | {ch:<36} |       " + extra_blank)
+                    paper_lines.append("+-------+--------------------------------------+-------" + extra_border)
+                else:
+                    tags = ([co_val] if show_co else []) + ([bl_val] if show_bloom else [])
+                    sfx = f" [{' | '.join(tags)}]" if tags else ""
+                    paper_lines.append(f"   {lbl} {clean_txt}  [{m_val} Marks]{sfx}")
+            paper_lines.append("")
+    elif total_marks <= 25:
         # Autonomous 5-Column Question Grid Table
         paper_lines.append("+-------+--------------------------------------+-------+-----+----+")
         paper_lines.append("| Q. No | Questions                            | Marks | CO  | BL |")

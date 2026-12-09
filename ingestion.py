@@ -29,7 +29,12 @@ from typing import List, Dict, Any, Tuple, Optional
 from PIL import Image
 from spell_corrector import autocorrect_text
 from ocr_preprocessor import adaptive_preprocess_image, assess_image_condition
-from question_classifier import classify_question_difficulty, detect_question_type, BLOOM_LEVEL_DEFINITIONS
+from question_classifier import (
+    classify_question_difficulty,
+    classify_short_note_type,
+    detect_question_type,
+    BLOOM_LEVEL_DEFINITIONS,
+)
 from question_segmenter import (
     segment_question_paper, clean_line_noise, extract_marks_from_text,
     extract_mcq_options, extract_subquestions
@@ -1058,7 +1063,8 @@ def parse_and_classify_questions(
             q_meta["difficulty"] = diff_res["difficulty"]
             q_meta["difficulty_score"] = diff_res["difficulty_score"]
             q_meta["difficulty_confidence"] = diff_res["confidence"]
-            q_meta["question_type"] = diff_res["question_type"]
+            q_meta["pedagogical_type"] = diff_res["question_type"]
+            q_meta["question_type"] = diff_res.get("short_note_type") or classify_short_note_type(clean_txt, marks=q_meta["marks"])
             q_meta["scores"] = diff_res["scores"]
             q_meta["question_number"] = str(len(questions)+1)
             q_meta["section"] = None
@@ -1168,7 +1174,8 @@ def parse_and_classify_questions(
                 "difficulty": diff_res["difficulty"],
                 "difficulty_score": diff_res["difficulty_score"],
                 "difficulty_confidence": diff_res["confidence"],
-                "question_type": diff_res["question_type"],
+                "pedagogical_type": diff_res["question_type"],
+                "question_type": diff_res.get("short_note_type") or classify_short_note_type(content, marks=marks),
                 "scores": diff_res["scores"],
                 "bloom_level": bl,
                 "co_mapping": co,
@@ -1256,7 +1263,14 @@ def parse_and_classify_questions(
 
             bloom_final = b_lvl if b_lvl != "L2-Understand" else diff_res["bloom_level"]
             diff_final = diff_res["difficulty"]
-            q_type = item.get("question_type") or ("MCQ" if (bool(opts) or paper_mode == "mcq") else diff_res["question_type"])
+            ped_type = item.get("pedagogical_type") or ("MCQ" if (bool(opts) or paper_mode == "mcq") else diff_res["question_type"])
+            raw_qt = str(item.get("question_type") or "").strip().lower()
+            q_type = raw_qt if raw_qt in ("short_note", "standard") else (
+                "standard" if (bool(opts) or paper_mode == "mcq")
+                else (diff_res.get("short_note_type") or classify_short_note_type(
+                    clean_content, marks=final_marks, subquestion_count=len(subqs), has_options=bool(opts)
+                ))
+            )
 
             q_meta = {
                 "question_id": f"Q-PAPER-{idx+100}",
@@ -1267,6 +1281,7 @@ def parse_and_classify_questions(
                 "difficulty": diff_final,
                 "difficulty_score": diff_res["difficulty_score"],
                 "difficulty_confidence": diff_res["confidence"],
+                "pedagogical_type": ped_type,
                 "question_type": q_type,
                 "scores": diff_res["scores"],
                 "needs_review": diff_res["needs_review"] or (ocr_conf < 0.70),
@@ -1308,7 +1323,17 @@ def encrypt_and_vault_question(
     Encrypts question content with AES-256-GCM, wraps AES key with RSA Public Key,
     and inserts ciphertext blob into vault.db tagged with author isolation metadata.
     """
-    q_type_final = q_data.get("question_type") or ("MCQ" if q_data.get("options") else "Theoretical")
+    raw_qt = str(q_data.get("question_type") or "").strip().lower()
+    if raw_qt in ("short_note", "standard"):
+        q_type_final = raw_qt
+    else:
+        q_type_final = classify_short_note_type(
+            q_data.get("content", ""),
+            marks=int(q_data.get("marks") or 5),
+            subquestion_count=len(q_data.get("subquestions") or []),
+            has_options=bool(q_data.get("options")),
+        )
+    ped_type_final = q_data.get("pedagogical_type") or ("MCQ" if q_data.get("options") else "Theoretical")
     payload_dict = {
         "question_id": q_data["question_id"],
         "subject": q_data["subject"],
@@ -1324,6 +1349,7 @@ def encrypt_and_vault_question(
         "diagram_data": q_data.get("diagram_data"),
         "has_diagram": bool(q_data.get("diagram_data")),
         "question_type": q_type_final,
+        "pedagogical_type": ped_type_final,
         "difficulty_score": int(q_data.get("difficulty_score", 50)),
         "author_id": author_id,
         "author_name": author_name,
@@ -1622,11 +1648,30 @@ def sync_questions_to_supabase(questions_list: List[Dict[str, Any]], default_top
             if q_diff not in ["easy", "medium", "hard"]:
                 q_diff = "medium"
 
+            raw_qt = str(q.get("question_type") or "").strip().lower()
+            if raw_qt in ("short_note", "standard"):
+                q_type_bin = raw_qt
+            else:
+                q_type_bin = classify_short_note_type(
+                    str(q_text),
+                    marks=int(q.get("marks") or 5),
+                    subquestion_count=len(q.get("subquestions") or []),
+                    has_options=bool(q.get("options")),
+                )
+
+            payload_envelope = json.dumps(
+                {
+                    "text": str(q_text).strip(),
+                    "question_type": q_type_bin,
+                },
+                ensure_ascii=False,
+            )
+
             rec = {
                 "qid": current_max_qid + idx,
                 "topic": q_topic,
                 "difficulty": q_diff,
-                "text": q_text.strip()
+                "text": payload_envelope,
             }
             enc_rec = encrypt_question(rec, pk_bytes)
             encrypted_records.append(enc_rec)

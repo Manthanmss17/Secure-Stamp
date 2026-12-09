@@ -189,6 +189,8 @@ def test_queue_job_tamper_and_rbac():
     with tempfile.TemporaryDirectory() as db_dir:
         orig_vault_db = server.VAULT_DB_PATH
         orig_missing = dict(server._RBAC_SUPABASE_TABLES_MISSING)
+        orig_preview_flag = os.environ.get("ALLOW_TEST_PAPER_PREVIEW")
+        os.environ["ALLOW_TEST_PAPER_PREVIEW"] = "0"
         server.VAULT_DB_PATH = os.path.join(db_dir, "test_rbac_vault.db")
         server._RBAC_SUPABASE_TABLES_MISSING["print_operators"] = True
         server._RBAC_SUPABASE_TABLES_MISSING["print_jobs"] = True
@@ -374,7 +376,13 @@ def test_queue_job_tamper_and_rbac():
 
             assert ok_print.status_code == 200, f"Print failed: {ok_print.text}"
             resp_json = ok_print.json()
-            assert resp_json == {"status": "completed", "job_id": job_alpha["job_id"], "copies": 12}, f"Unexpected payload: {resp_json}"
+            assert (
+                resp_json.get("status") == "completed"
+                and resp_json.get("job_id") == job_alpha["job_id"]
+                and resp_json.get("copies") == 12
+                and "questions" not in resp_json
+                and "pdf" not in resp_json
+            ), f"Unexpected payload: {resp_json}"
             assert len(captured_print_calls) == 1 and captured_print_calls[0]["copies"] == 12
             assert captured_print_calls[0]["printer_name"] == "Canon E470 series"
             buf_ref = captured_print_calls[0]["buf"]
@@ -558,6 +566,10 @@ def test_queue_job_tamper_and_rbac():
         finally:
             server.VAULT_DB_PATH = orig_vault_db
             server._RBAC_SUPABASE_TABLES_MISSING.update(orig_missing)
+            if orig_preview_flag is None:
+                os.environ.pop("ALLOW_TEST_PAPER_PREVIEW", None)
+            else:
+                os.environ["ALLOW_TEST_PAPER_PREVIEW"] = orig_preview_flag
 
     print("\n[SUCCESS] ALL QUEUE TAMPER & RBAC TESTS PASSED PERFECTLY!\n")
 

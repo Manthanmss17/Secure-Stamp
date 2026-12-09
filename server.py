@@ -55,6 +55,7 @@ import uuid
 import threading
 from fastapi import Depends, BackgroundTasks
 import job_spec as _job_spec_mod
+import pattern_schema as _pattern_schema
 
 app = FastAPI(
     title="Project SecureStamp - Blind Exam Vault Server",
@@ -369,6 +370,9 @@ class PaperFetchRequest(BaseModel):
     medium_pct: Optional[float] = None
     moderate_pct: Optional[float] = None
     hard_pct: Optional[float] = None
+    blueprint: Optional[Dict[str, Any]] = None
+    pattern_blueprint: Optional[Dict[str, Any]] = None
+    pattern_id: Optional[str] = None
 
 
 class EncryptedQuestionBlock(BaseModel):
@@ -548,10 +552,77 @@ def _ensure_rbac_sqlite_tables() -> None:
                 status TEXT NOT NULL DEFAULT 'pending',
                 signature TEXT NOT NULL,
                 created_at TEXT NOT NULL,
-                completed_at TEXT
+                completed_at TEXT,
+                blueprint_json TEXT,
+                pattern_id TEXT,
+                pattern_hash TEXT
             )
             """
         )
+        job_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(print_jobs)").fetchall()
+        }
+        if "blueprint_json" not in job_cols:
+            conn.execute("ALTER TABLE print_jobs ADD COLUMN blueprint_json TEXT")
+        if "pattern_id" not in job_cols:
+            conn.execute("ALTER TABLE print_jobs ADD COLUMN pattern_id TEXT")
+        if "pattern_hash" not in job_cols:
+            conn.execute("ALTER TABLE print_jobs ADD COLUMN pattern_hash TEXT")
+
+        bp_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(paper_blueprints)").fetchall()
+        }
+        if bp_cols and "pattern_id" not in bp_cols:
+            # Migrate legacy 3-column paper_blueprints(subject, blueprint_json, updated_at) to canonical schema
+            legacy_rows = conn.execute("SELECT subject, blueprint_json, updated_at FROM paper_blueprints").fetchall()
+            conn.execute("DROP TABLE paper_blueprints")
+            bp_cols = set()
+        else:
+            legacy_rows = []
+
+        if not bp_cols:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS paper_blueprints (
+                    pattern_id TEXT PRIMARY KEY,
+                    subject TEXT NOT NULL DEFAULT 'General',
+                    name TEXT NOT NULL,
+                    exam_type TEXT NOT NULL DEFAULT 'CUSTOM',
+                    is_system_preset INTEGER NOT NULL DEFAULT 0,
+                    blueprint_json TEXT NOT NULL,
+                    pattern_hash TEXT NOT NULL,
+                    created_by TEXT DEFAULT 'COE-CHIEF',
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            for l_subj, l_bp_str, l_upd in legacy_rows:
+                try:
+                    l_bp_obj = json.loads(l_bp_str) if isinstance(l_bp_str, str) else (l_bp_str or {})
+                    subj_clean = str(l_subj or "General").strip() or "General"
+                    norm_bp = _pattern_schema.normalize_blueprint_payload(l_bp_obj, subject=subj_clean)
+                    pid = f"subj_{re.sub(r'[^a-z0-9]+', '_', subj_clean.lower()).strip('_')}"
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO paper_blueprints (
+                            pattern_id, subject, name, exam_type, is_system_preset,
+                            blueprint_json, pattern_hash, created_by, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            pid,
+                            subj_clean,
+                            str(norm_bp.get("name") or subj_clean),
+                            str(norm_bp.get("exam_type") or "CUSTOM"),
+                            1 if norm_bp.get("is_system_preset") else 0,
+                            json.dumps(norm_bp),
+                            _pattern_schema.canonical_pattern_hash(norm_bp),
+                            "COE-CHIEF",
+                            str(l_upd or datetime.datetime.now(datetime.timezone.utc).isoformat()),
+                        ),
+                    )
+                except Exception as mig_err:
+                    logger.warning("Skipped migrating legacy paper_blueprints row '%s': %s", l_subj, mig_err)
         conn.commit()
     finally:
         conn.close()
@@ -644,17 +715,28 @@ def _cache_job_locally(job_record: Dict[str, Any]) -> None:
             quota = json.loads(quota)
         except Exception:
             quota = {}
+    bp_obj = job_record.get("pattern_blueprint") if isinstance(job_record.get("pattern_blueprint"), dict) else job_record.get("blueprint")
+    bp_json_str = json.dumps(bp_obj) if isinstance(bp_obj, dict) else (str(bp_obj) if bp_obj else None)
+    pat_id = str(job_record.get("pattern_id") or (bp_obj.get("pattern_id") if isinstance(bp_obj, dict) else "") or "").strip() or None
+    pat_hash = str(job_record.get("pattern_hash") or (_pattern_schema.canonical_pattern_hash(bp_obj) if isinstance(bp_obj, dict) else "") or "").strip() or None
     conn = sqlite3.connect(VAULT_DB_PATH)
     try:
+        jid = job_record["job_id"]
         conn.execute(
             """
             INSERT OR REPLACE INTO print_jobs (
                 job_id, exam_title, topics, total_questions, difficulty_quota,
-                copies, operator_note, assigned_operator, status, signature, created_at, completed_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                copies, operator_note, assigned_operator, status, signature, created_at, completed_at,
+                blueprint_json, pattern_id, pattern_hash
+            ) VALUES (
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                COALESCE(?, (SELECT blueprint_json FROM print_jobs WHERE job_id = ?)),
+                COALESCE(?, (SELECT pattern_id FROM print_jobs WHERE job_id = ?)),
+                COALESCE(?, (SELECT pattern_hash FROM print_jobs WHERE job_id = ?))
+            )
             """,
             (
-                job_record["job_id"],
+                jid,
                 job_record["exam_title"],
                 json.dumps(topics),
                 int(job_record.get("total_questions") or 0),
@@ -666,11 +748,14 @@ def _cache_job_locally(job_record: Dict[str, Any]) -> None:
                 str(job_record.get("signature") or ""),
                 str(job_record.get("created_at") or ""),
                 job_record.get("completed_at"),
+                bp_json_str, jid,
+                pat_id, jid,
+                pat_hash, jid,
             ),
         )
         conn.commit()
-    except Exception:
-        pass
+    except Exception as cache_err:
+        logger.warning("_cache_job_locally failed for job %s: %s", job_record.get("job_id"), cache_err)
     finally:
         conn.close()
 
@@ -843,6 +928,67 @@ def _db_deactivate_operator(username: str) -> bool:
         conn.close()
 
 
+def _attach_job_blueprint_fallback(job_dict: Dict[str, Any]) -> Dict[str, Any]:
+    existing_bp = job_dict.get("pattern_blueprint") if isinstance(job_dict.get("pattern_blueprint"), dict) else job_dict.get("blueprint")
+    if isinstance(existing_bp, dict) and existing_bp:
+        job_dict["blueprint"] = existing_bp
+        job_dict["pattern_blueprint"] = existing_bp
+        if not job_dict.get("pattern_id") and existing_bp.get("pattern_id"):
+            job_dict["pattern_id"] = existing_bp["pattern_id"]
+        if not job_dict.get("pattern_hash"):
+            try:
+                job_dict["pattern_hash"] = _pattern_schema.canonical_pattern_hash(existing_bp)
+            except Exception:
+                pass
+        return job_dict
+
+    jid = str(job_dict.get("job_id") or "").strip()
+    bp_found: Optional[Dict[str, Any]] = None
+    _ensure_rbac_sqlite_tables()
+    if jid:
+        conn = sqlite3.connect(VAULT_DB_PATH)
+        conn.row_factory = sqlite3.Row
+        try:
+            r = conn.execute("SELECT blueprint_json, pattern_id FROM print_jobs WHERE job_id = ? LIMIT 1", (jid,)).fetchone()
+            if r:
+                if r["blueprint_json"]:
+                    bp_found = json.loads(r["blueprint_json"])
+                if not job_dict.get("pattern_id") and r["pattern_id"]:
+                    job_dict["pattern_id"] = r["pattern_id"]
+        except Exception:
+            pass
+        finally:
+            conn.close()
+
+    if bp_found is None and jid:
+        sb = _create_supabase_client()
+        if sb is not None:
+            try:
+                res = sb.table("paper_blueprints").select("blueprint_json").eq("pattern_id", f"job_{jid}").limit(1).execute()
+                if res.data:
+                    raw_sb_bp = res.data[0].get("blueprint_json")
+                    if isinstance(raw_sb_bp, str) and raw_sb_bp.strip():
+                        raw_sb_bp = json.loads(raw_sb_bp)
+                    if isinstance(raw_sb_bp, dict):
+                        bp_found = raw_sb_bp
+            except Exception:
+                pass
+
+    if bp_found is None and job_dict.get("pattern_id"):
+        bp_found = _db_get_pattern_by_id(str(job_dict["pattern_id"]))
+
+    if isinstance(bp_found, dict) and bp_found:
+        job_dict["blueprint"] = bp_found
+        job_dict["pattern_blueprint"] = bp_found
+        if not job_dict.get("pattern_id") and bp_found.get("pattern_id"):
+            job_dict["pattern_id"] = bp_found["pattern_id"]
+        try:
+            job_dict["pattern_hash"] = _pattern_schema.canonical_pattern_hash(bp_found)
+        except Exception:
+            pass
+    return job_dict
+
+
 def _deserialize_print_job(row: Dict[str, Any]) -> Dict[str, Any]:
     topics = row.get("topics")
     if isinstance(topics, str):
@@ -856,6 +1002,14 @@ def _deserialize_print_job(row: Dict[str, Any]) -> Dict[str, Any]:
             quota = json.loads(quota)
         except Exception:
             quota = {}
+    bp_raw = row.get("pattern_blueprint") if row.get("pattern_blueprint") is not None else (
+        row.get("blueprint") if row.get("blueprint") is not None else row.get("blueprint_json")
+    )
+    if isinstance(bp_raw, str) and bp_raw.strip():
+        try:
+            bp_raw = json.loads(bp_raw)
+        except Exception:
+            bp_raw = None
     job_dict = {
         "job_id": row["job_id"],
         "exam_title": row["exam_title"],
@@ -870,26 +1024,361 @@ def _deserialize_print_job(row: Dict[str, Any]) -> Dict[str, Any]:
         "created_at": str(row.get("created_at") or ""),
         "completed_at": row.get("completed_at"),
     }
+    if row.get("pattern_id"):
+        job_dict["pattern_id"] = str(row["pattern_id"]).strip()
+    if row.get("pattern_hash"):
+        job_dict["pattern_hash"] = str(row["pattern_hash"]).strip()
+    if isinstance(bp_raw, dict):
+        job_dict["blueprint"] = bp_raw
+        job_dict["pattern_blueprint"] = bp_raw
+    _attach_job_blueprint_fallback(job_dict)
     signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip()
     job_dict["signature_valid"] = bool(signing_key and _job_spec_mod.verify_job_hmac(job_dict, signing_key))
     return job_dict
 
 
 def _db_insert_print_job(job_record: Dict[str, Any]) -> Dict[str, Any]:
+    bp_active = job_record.get("pattern_blueprint") if isinstance(job_record.get("pattern_blueprint"), dict) else job_record.get("blueprint")
+    if isinstance(bp_active, dict):
+        job_record["blueprint"] = bp_active
+        job_record["pattern_blueprint"] = bp_active
+        job_record.setdefault("pattern_id", bp_active.get("pattern_id"))
+        job_record.setdefault("pattern_hash", _pattern_schema.canonical_pattern_hash(bp_active))
+
     sb = _create_supabase_client()
     if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_jobs", False):
+        sb_payload = {
+            k: v for k, v in job_record.items()
+            if k not in ("blueprint", "pattern_blueprint", "pattern_id", "pattern_hash")
+        }
+        if isinstance(bp_active, dict):
+            sb_payload["blueprint_json"] = bp_active
         try:
-            sb.table("print_jobs").insert(job_record).execute()
+            sb.table("print_jobs").insert(sb_payload).execute()
             _record_supabase_ok()
             _cache_job_locally(job_record)
             return job_record
         except Exception as e:
-            _record_supabase_err("print_jobs", e)
+            err_s = str(e)
+            if "blueprint_json" in err_s or "PGRST204" in err_s or "42703" in err_s:
+                core_payload = {k: v for k, v in sb_payload.items() if k != "blueprint_json"}
+                try:
+                    sb.table("print_jobs").insert(core_payload).execute()
+                    if isinstance(bp_active, dict):
+                        try:
+                            bp_copy = dict(bp_active)
+                            bp_copy["pattern_id"] = f"job_{job_record['job_id']}"
+                            bp_copy["is_system_preset"] = False
+                            _db_upsert_blueprint(
+                                bp_copy,
+                                subject=(job_record.get("topics") or ["General"])[0],
+                                created_by="COE-CHIEF",
+                            )
+                        except Exception as bp_stash_err:
+                            logger.warning(
+                                "[BLUEPRINT WARN] Could not stash job blueprint 'job_%s' to Supabase paper_blueprints: %s",
+                                job_record["job_id"], bp_stash_err,
+                            )
+                    _record_supabase_ok()
+                    _cache_job_locally(job_record)
+                    return job_record
+                except Exception as inner_e:
+                    _record_supabase_err("print_jobs", inner_e)
+            else:
+                _record_supabase_err("print_jobs", e)
     else:
         _CLOUD_SYNC_STATE["storage_backend"] = "local_sqlite"
 
     _cache_job_locally(job_record)
     return job_record
+
+
+def _cache_blueprint_locally(rec: Dict[str, Any]) -> None:
+    _ensure_rbac_sqlite_tables()
+    bp_json = rec.get("blueprint_json")
+    bp_str = json.dumps(bp_json) if isinstance(bp_json, dict) else str(bp_json or "{}")
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO paper_blueprints (
+                pattern_id, subject, name, exam_type, is_system_preset,
+                blueprint_json, pattern_hash, created_by, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(rec["pattern_id"]),
+                str(rec.get("subject") or "General"),
+                str(rec.get("name") or rec["pattern_id"]),
+                str(rec.get("exam_type") or "CUSTOM"),
+                1 if bool(rec.get("is_system_preset", False)) else 0,
+                bp_str,
+                str(rec.get("pattern_hash") or ""),
+                str(rec.get("created_by") or "COE-CHIEF"),
+                str(rec.get("updated_at") or datetime.datetime.now(datetime.timezone.utc).isoformat()),
+            ),
+        )
+        conn.commit()
+    except Exception:
+        pass
+    finally:
+        conn.close()
+
+
+def _deserialize_blueprint_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    bp_obj = row.get("blueprint_json")
+    if isinstance(bp_obj, str):
+        try:
+            bp_obj = json.loads(bp_obj)
+        except Exception:
+            bp_obj = {}
+    if not isinstance(bp_obj, dict):
+        bp_obj = {}
+    return {
+        "pattern_id": str(row.get("pattern_id") or bp_obj.get("pattern_id") or ""),
+        "subject": str(row.get("subject") or "General"),
+        "name": str(row.get("name") or bp_obj.get("name") or "Custom Pattern"),
+        "exam_type": str(row.get("exam_type") or bp_obj.get("exam_type") or "CUSTOM"),
+        "is_system_preset": bool(row.get("is_system_preset", False)),
+        "blueprint": bp_obj,
+        "pattern_json": bp_obj,
+        "pattern_hash": str(row.get("pattern_hash") or ""),
+        "created_by": str(row.get("created_by") or "COE-CHIEF"),
+        "updated_at": str(row.get("updated_at") or ""),
+    }
+
+
+def _db_upsert_blueprint(pattern_dict: Dict[str, Any], subject: str = "General", created_by: str = "COE-CHIEF") -> Dict[str, Any]:
+    validated = _pattern_schema.PaperPatternBlueprint.model_validate(pattern_dict)
+    bp_clean = validated.model_dump()
+    if bp_clean.get("pattern_id") in _pattern_schema.SYSTEM_PRESET_IDS and not bp_clean.get("is_system_preset"):
+        raise ValueError("Cannot overwrite a built-in system preset ID; choose a custom pattern_id or name.")
+    p_hash = _pattern_schema.canonical_pattern_hash(bp_clean)
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    row_payload = {
+        "pattern_id": bp_clean["pattern_id"],
+        "subject": str(subject or (bp_clean.get("exam_metadata") or {}).get("subject") or "General").strip() or "General",
+        "name": bp_clean["name"],
+        "exam_type": bp_clean["exam_type"],
+        "is_system_preset": bool(bp_clean.get("is_system_preset", False)),
+        "blueprint_json": bp_clean,
+        "pattern_hash": p_hash,
+        "created_by": str(created_by or "COE-CHIEF"),
+        "updated_at": now_iso,
+    }
+    sb = _create_supabase_client()
+    if sb is not None:
+        try:
+            sb.table("paper_blueprints").upsert(row_payload, on_conflict="pattern_id").execute()
+            _record_supabase_ok()
+        except Exception as e:
+            _record_supabase_err("paper_blueprints", e)
+    _cache_blueprint_locally(row_payload)
+    return _deserialize_blueprint_row(row_payload)
+
+
+def _db_list_presets() -> List[Dict[str, Any]]:
+    system_list = [
+        {
+            "pattern_id": p["pattern_id"],
+            "subject": "General",
+            "name": p["name"],
+            "exam_type": p["exam_type"],
+            "is_system_preset": True,
+            "blueprint": p,
+            "pattern_json": p,
+            "pattern_hash": _pattern_schema.canonical_pattern_hash(p),
+            "created_by": "SYSTEM",
+            "updated_at": "",
+        }
+        for p in _pattern_schema.get_system_presets()
+    ]
+    custom_rows: List[Dict[str, Any]] = []
+    sb = _create_supabase_client()
+    got_cloud = False
+    if sb is not None:
+        try:
+            res = sb.table("paper_blueprints").select("*").order("updated_at", desc=True).execute()
+            _record_supabase_ok()
+            for r in (res.data or []):
+                row_d = dict(r)
+                _cache_blueprint_locally(row_d)
+                des = _deserialize_blueprint_row(row_d)
+                if not des["pattern_id"].startswith("job_") and des["pattern_id"] not in _pattern_schema.SYSTEM_PRESET_IDS:
+                    custom_rows.append(des)
+            got_cloud = True
+        except Exception as e:
+            _record_supabase_err("paper_blueprints", e)
+
+    if not got_cloud:
+        _ensure_rbac_sqlite_tables()
+        conn = sqlite3.connect(VAULT_DB_PATH)
+        conn.row_factory = sqlite3.Row
+        try:
+            cur = conn.execute("SELECT * FROM paper_blueprints ORDER BY updated_at DESC")
+            for r in cur.fetchall():
+                des = _deserialize_blueprint_row(dict(r))
+                if not des["pattern_id"].startswith("job_") and des["pattern_id"] not in _pattern_schema.SYSTEM_PRESET_IDS:
+                    custom_rows.append(des)
+        finally:
+            conn.close()
+
+    return system_list + custom_rows
+
+
+def _db_get_subject_blueprint(subject: str) -> Optional[Dict[str, Any]]:
+    subj_clean = str(subject or "General").strip() or "General"
+    slug_id = f"subj_{re.sub(r'[^a-z0-9]+', '_', subj_clean.lower()).strip('_')}"
+    sb = _create_supabase_client()
+    if sb is not None:
+        try:
+            res = sb.table("paper_blueprints").select("*").eq("pattern_id", slug_id).limit(1).execute()
+            rows = res.data or []
+            if not rows:
+                res2 = sb.table("paper_blueprints").select("*").eq("subject", subj_clean).order("updated_at", desc=True).limit(1).execute()
+                rows = res2.data or []
+            _record_supabase_ok()
+            if rows:
+                r = dict(rows[0])
+                _cache_blueprint_locally(r)
+                return _deserialize_blueprint_row(r)["blueprint"]
+        except Exception as e:
+            _record_supabase_err("paper_blueprints", e)
+
+    _ensure_rbac_sqlite_tables()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        cur = conn.execute("SELECT * FROM paper_blueprints WHERE pattern_id = ? LIMIT 1", (slug_id,))
+        r = cur.fetchone()
+        if not r:
+            cur = conn.execute(
+                "SELECT * FROM paper_blueprints WHERE LOWER(subject) = LOWER(?) ORDER BY updated_at DESC LIMIT 1",
+                (subj_clean,),
+            )
+            r = cur.fetchone()
+        if r:
+            return _deserialize_blueprint_row(dict(r))["blueprint"]
+    finally:
+        conn.close()
+    return None
+
+
+def _db_get_pattern_by_id(pattern_id: str) -> Optional[Dict[str, Any]]:
+    """Looks up full blueprint JSON by pattern_id in Supabase, local vault.db, then built-in presets."""
+    pid = str(pattern_id or "").strip()
+    if not pid:
+        return None
+    sb = _create_supabase_client()
+    if sb is not None:
+        try:
+            res = sb.table("paper_blueprints").select("*").eq("pattern_id", pid).limit(1).execute()
+            _record_supabase_ok()
+            rows = res.data or []
+            if rows:
+                row_d = dict(rows[0])
+                _cache_blueprint_locally(row_d)
+                bp_out = _deserialize_blueprint_row(row_d).get("blueprint")
+                if isinstance(bp_out, dict) and bp_out.get("sections"):
+                    return bp_out
+        except Exception as e:
+            _record_supabase_err("paper_blueprints", e)
+
+    _ensure_rbac_sqlite_tables()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        r = conn.execute("SELECT * FROM paper_blueprints WHERE pattern_id = ? LIMIT 1", (pid,)).fetchone()
+        if r:
+            bp_out = _deserialize_blueprint_row(dict(r)).get("blueprint")
+            if isinstance(bp_out, dict) and bp_out.get("sections"):
+                return bp_out
+    finally:
+        conn.close()
+
+    for sys_bp in _pattern_schema.get_system_presets():
+        if str(sys_bp.get("pattern_id") or "") == pid:
+            return dict(sys_bp)
+    return None
+
+
+def resolve_job_blueprint(
+    payload: Optional[Dict[str, Any]],
+    subject_hint: Optional[str] = None,
+    allow_subject_fallback: bool = True,
+) -> Optional[Dict[str, Any]]:
+    """
+    Canonical blueprint resolver used across provisioning, queuing, paper fetching,
+    edge simulation, and operator printing:
+      1. Explicit `pattern_blueprint` or `blueprint` with non-empty `sections`.
+      2. Lookup by `pattern_id` in Supabase `paper_blueprints` -> `vault.db` -> built-in presets.
+      3. Optional active saved blueprint (`get-blueprint` / `paper_blueprints`) for the subject.
+    Logs a clear warning if a requested `pattern_id` could not be resolved.
+    """
+    data = payload if isinstance(payload, dict) else {}
+    raw_bp = data.get("pattern_blueprint") if data.get("pattern_blueprint") is not None else data.get("blueprint")
+    subj = (
+        subject_hint
+        or data.get("subject")
+        or ((data.get("topics") or [None])[0] if isinstance(data.get("topics"), list) else None)
+        or ((raw_bp.get("exam_metadata") or {}).get("subject") if isinstance(raw_bp, dict) else None)
+        or "General"
+    )
+
+    if isinstance(raw_bp, dict) and raw_bp.get("sections"):
+        return _pattern_schema.normalize_blueprint_payload(raw_bp, subject=str(subj))
+
+    req_pid = str(data.get("pattern_id") or (raw_bp.get("pattern_id") if isinstance(raw_bp, dict) else "") or "").strip()
+    if req_pid:
+        found = _db_get_pattern_by_id(req_pid)
+        if isinstance(found, dict) and found.get("sections"):
+            return _pattern_schema.normalize_blueprint_payload(found, subject=str(subj))
+        logger.warning(
+            "[BLUEPRINT WARN] Requested pattern_id '%s' could not be resolved from paper_blueprints or built-in presets.",
+            req_pid,
+        )
+        print(f"[BLUEPRINT WARN] pattern_id '{req_pid}' failed to resolve; check Supabase paper_blueprints / vault.db")
+
+    if allow_subject_fallback and subj:
+        subj_bp = _db_get_subject_blueprint(str(subj))
+        if isinstance(subj_bp, dict) and subj_bp.get("sections"):
+            return _pattern_schema.normalize_blueprint_payload(subj_bp, subject=str(subj))
+        try:
+            import ingestion as ing
+            leg_bp = ing.get_paper_blueprint(str(subj))
+            if isinstance(leg_bp, dict) and leg_bp.get("sections"):
+                return _pattern_schema.normalize_blueprint_payload(leg_bp, subject=str(subj))
+        except Exception:
+            pass
+
+    return None
+
+
+def _db_delete_custom_preset(pattern_id: str) -> bool:
+    pid = str(pattern_id or "").strip()
+    if pid in _pattern_schema.SYSTEM_PRESET_IDS:
+        raise ValueError("Built-in system presets cannot be deleted.")
+    deleted = False
+    sb = _create_supabase_client()
+    if sb is not None:
+        try:
+            res = sb.table("paper_blueprints").delete().eq("pattern_id", pid).execute()
+            _record_supabase_ok()
+            if res.data:
+                deleted = True
+        except Exception as e:
+            _record_supabase_err("paper_blueprints", e)
+
+    _ensure_rbac_sqlite_tables()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        cur = conn.execute("DELETE FROM paper_blueprints WHERE pattern_id = ?", (pid,))
+        conn.commit()
+        if cur.rowcount > 0:
+            deleted = True
+    finally:
+        conn.close()
+    return deleted
 
 
 def _db_list_operator_jobs(username: str) -> List[Dict[str, Any]]:
@@ -1038,6 +1527,7 @@ def sync_local_state_to_supabase(force_probe: bool = False) -> Dict[str, Any]:
     """
     synced_operators = 0
     synced_jobs = 0
+    synced_blueprints = 0
 
     sb = _create_supabase_client()
     if sb is None:
@@ -1066,6 +1556,7 @@ def sync_local_state_to_supabase(force_probe: bool = False) -> Dict[str, Any]:
     try:
         local_ops = [dict(r) for r in conn.execute("SELECT * FROM print_operators").fetchall()]
         local_jobs = [dict(r) for r in conn.execute("SELECT * FROM print_jobs").fetchall()]
+        local_bps = [dict(r) for r in conn.execute("SELECT * FROM paper_blueprints").fetchall()]
     finally:
         conn.close()
 
@@ -1112,6 +1603,12 @@ def sync_local_state_to_supabase(force_probe: bool = False) -> Dict[str, Any]:
                     quota = {}
 
             if jid not in existing_jobs:
+                bp_raw = j.get("blueprint_json")
+                if isinstance(bp_raw, str) and bp_raw.strip():
+                    try:
+                        bp_raw = json.loads(bp_raw)
+                    except Exception:
+                        bp_raw = None
                 job_payload = {
                     "job_id": jid,
                     "exam_title": j["exam_title"],
@@ -1126,13 +1623,50 @@ def sync_local_state_to_supabase(force_probe: bool = False) -> Dict[str, Any]:
                     "created_at": j.get("created_at"),
                     "completed_at": j.get("completed_at"),
                 }
-                sb.table("print_jobs").upsert(job_payload, on_conflict="job_id").execute()
+                if isinstance(bp_raw, dict):
+                    job_payload["blueprint_json"] = bp_raw
+                try:
+                    sb.table("print_jobs").upsert(job_payload, on_conflict="job_id").execute()
+                except Exception as sync_job_err:
+                    if "blueprint_json" in str(sync_job_err) or "PGRST204" in str(sync_job_err) or "42703" in str(sync_job_err):
+                        job_payload.pop("blueprint_json", None)
+                        sb.table("print_jobs").upsert(job_payload, on_conflict="job_id").execute()
+                    else:
+                        raise
                 synced_jobs += 1
             elif j.get("status") == "completed" and existing_jobs.get(jid) != "completed":
                 sb.table("print_jobs").update(
                     {"status": "completed", "completed_at": j.get("completed_at")}
                 ).eq("job_id", jid).execute()
                 synced_jobs += 1
+
+        try:
+            sb_bps_res = sb.table("paper_blueprints").select("pattern_id").execute()
+            existing_bps = {str(r.get("pattern_id") or "") for r in (sb_bps_res.data or [])}
+            for bp_row in local_bps:
+                pid = str(bp_row.get("pattern_id") or "")
+                if not pid or pid in existing_bps:
+                    continue
+                bp_json = bp_row.get("blueprint_json")
+                if isinstance(bp_json, str):
+                    try:
+                        bp_json = json.loads(bp_json)
+                    except Exception:
+                        bp_json = {}
+                sb.table("paper_blueprints").upsert({
+                    "pattern_id": pid,
+                    "subject": bp_row.get("subject") or "General",
+                    "name": bp_row.get("name") or pid,
+                    "exam_type": bp_row.get("exam_type") or "CUSTOM",
+                    "is_system_preset": bool(bp_row.get("is_system_preset", False)),
+                    "blueprint_json": bp_json or {},
+                    "pattern_hash": bp_row.get("pattern_hash") or "",
+                    "created_by": bp_row.get("created_by") or "COE-CHIEF",
+                    "updated_at": bp_row.get("updated_at") or datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                }, on_conflict="pattern_id").execute()
+                synced_blueprints += 1
+        except Exception as bp_sync_err:
+            print(f"[SUPABASE SYNC WARN] paper_blueprints: {bp_sync_err}")
 
         _record_supabase_ok()
     except Exception as e:
@@ -1141,6 +1675,7 @@ def sync_local_state_to_supabase(force_probe: bool = False) -> Dict[str, Any]:
     return {
         "synced_operators": synced_operators,
         "synced_jobs": synced_jobs,
+        "synced_blueprints": synced_blueprints,
         **_get_cloud_sync_status(),
     }
 
@@ -1302,7 +1837,16 @@ def fetch_paper(request: PaperFetchRequest, _rbac: Any = Depends(require_coe_or_
     """
     has_quota_config = any(
         v is not None
-        for v in (request.difficulty_quota, request.easy_pct, request.medium_pct, request.moderate_pct, request.hard_pct)
+        for v in (
+            request.difficulty_quota,
+            request.easy_pct,
+            request.medium_pct,
+            request.moderate_pct,
+            request.hard_pct,
+            request.blueprint,
+            request.pattern_blueprint,
+            request.pattern_id,
+        )
     )
 
     def _sb_rows_to_tuples(subject_filter: str, diff_filter: Optional[str] = None, strict_subject: bool = False) -> List[Tuple]:
@@ -1355,16 +1899,36 @@ def fetch_paper(request: PaperFetchRequest, _rbac: Any = Depends(require_coe_or_
 
     if has_quota_config:
         try:
+            eff_quota_in = request.difficulty_quota
             inferred_total = request.total_questions
-            if inferred_total is None and request.difficulty_quota is None:
-                inferred_total = max(1, round(request.total_marks / 5))
+            eff_easy_pct = request.easy_pct
             eff_mod_pct = request.medium_pct if request.medium_pct is not None else request.moderate_pct
+            eff_hard_pct = request.hard_pct
+            norm_bp = resolve_job_blueprint(
+                {
+                    "pattern_blueprint": request.pattern_blueprint,
+                    "blueprint": request.blueprint,
+                    "pattern_id": request.pattern_id,
+                },
+                subject_hint=request.subject,
+                allow_subject_fallback=False,
+            )
+            if isinstance(norm_bp, dict):
+                if inferred_total is None and eff_quota_in is None:
+                    inferred_total = max(1, _pattern_schema.total_subquestions(norm_bp))
+                dist = norm_bp.get("difficulty_distribution") or {}
+                if eff_easy_pct is None and eff_mod_pct is None and eff_hard_pct is None and eff_quota_in is None:
+                    eff_easy_pct = dist.get("easy_pct", 30)
+                    eff_mod_pct = dist.get("medium_pct", 50)
+                    eff_hard_pct = dist.get("hard_pct", 20)
+            if inferred_total is None and eff_quota_in is None:
+                inferred_total = max(1, round(request.total_marks / 5))
             quota, _ = resolve_difficulty_quota(
                 total_questions=inferred_total,
-                difficulty_quota=request.difficulty_quota,
-                easy_pct=request.easy_pct,
+                difficulty_quota=eff_quota_in,
+                easy_pct=eff_easy_pct,
                 moderate_pct=eff_mod_pct,
-                hard_pct=request.hard_pct
+                hard_pct=eff_hard_pct
             )
         except ValueError as ve:
             raise HTTPException(status_code=400, detail=str(ve))
@@ -1714,9 +2278,14 @@ def get_entropy():
     }
 
 
+_SUPABASE_SHORT_NOTE_CACHE: Dict[Tuple[int, str], bool] = {}
+
+
 @app.get("/api/v1/vault-stats")
 def vault_stats(_rbac: Any = Depends(require_coe_or_teacher)):
     """Returns blind vault statistics from SQLite vault.db and Supabase 'questions' (no plaintext, no keys)."""
+    from edge_node import selection as _sel
+
     rows = []
     total = 0
     subjects: List[str] = []
@@ -1734,6 +2303,7 @@ def vault_stats(_rbac: Any = Depends(require_coe_or_teacher)):
                 has_dept = "department" in cols
                 has_year = "class_year" in cols
                 has_sem = "semester" in cols
+                has_qt = "question_type" in cols
 
                 author_select = "author_id" if "author_id" in cols else "'TR-101' as author_id"
                 author_name_select = "author_name" if has_author else "'Prof. S. Patil' as author_name"
@@ -1741,11 +2311,12 @@ def vault_stats(_rbac: Any = Depends(require_coe_or_teacher)):
                 year_select = "class_year" if has_year else "'BE' as class_year"
                 sem_select = "semester" if has_sem else "'Semester VII' as semester"
                 co_select = "co_mapping" if has_co else "'CO1' as co_mapping"
+                qt_select = "question_type" if has_qt else "'standard' as question_type"
 
                 cursor.execute(f"""
                     SELECT question_id, subject, topic, difficulty, bloom_level, {co_select}, source_lang, marks, valid_from, valid_until,
                            length(enc_key_blob) as key_size, length(ciphertext_blob) as cipher_size, created_at,
-                           {author_select}, {author_name_select}, {dept_select}, {year_select}, {sem_select}
+                           {author_select}, {author_name_select}, {dept_select}, {year_select}, {sem_select}, {qt_select}
                     FROM encrypted_questions
                     ORDER BY created_at DESC
                 """)
@@ -1765,15 +2336,22 @@ def vault_stats(_rbac: Any = Depends(require_coe_or_teacher)):
     by_bloom = {}
     by_subject = {}
     by_language = {}
+    short_note_count = 0
+    short_note_by_subject: Dict[str, int] = {}
 
     records = []
     for row in rows:
-        q_id, subj, topic, diff, b_lvl, co, lang, marks, v_from, v_until, key_sz, ciph_sz, created, a_id, a_name, dept, yr, sem = row
+        q_id, subj, topic, diff, b_lvl, co, lang, marks, v_from, v_until, key_sz, ciph_sz, created, a_id, a_name, dept, yr, sem, q_type_raw = row
         norm_tier = normalize_difficulty_tier(diff)
         diff = norm_tier.capitalize()
         b_lvl = b_lvl or "L2-Understand"
         co = co or "CO1"
         lang = lang or "English"
+        is_sn_local = str(q_type_raw or "").strip().lower() == "short_note"
+        if is_sn_local:
+            short_note_count += 1
+            sn_subj_key = str(subj or topic or "General").strip() or "General"
+            short_note_by_subject[sn_subj_key] = short_note_by_subject.get(sn_subj_key, 0) + 1
 
         if diff in by_level:
             by_level[diff]["count"] += 1
@@ -1826,9 +2404,36 @@ def vault_stats(_rbac: Any = Depends(require_coe_or_teacher)):
 
     if sb is not None:
         try:
-            sb_rows = _fetch_all_supabase_questions(sb, "qid, topic, difficulty, created_at, kem_ct, aes_ct")
+            sb_rows = _fetch_all_supabase_questions(sb, "qid, topic, difficulty, created_at, kem_ct, nonce, aes_ct")
             supabase_connected = True
             if sb_rows:
+                # Safely inspect uncached Supabase rows strictly in RAM (never exposes plaintext)
+                uncached_rows = [
+                    r for r in sb_rows
+                    if (int(r.get("qid") or 0), str(r.get("aes_ct") or "")[:24]) not in _SUPABASE_SHORT_NOTE_CACHE
+                ]
+                if uncached_rows:
+                    sk_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keys", "secret_key.json")
+                    if os.path.exists(sk_path):
+                        from encryption_engine import crypto_core as _cc
+                        sk_buf_stats: Optional[bytearray] = None
+                        try:
+                            sk_buf_stats = _load_active_mlkem_secret_key()
+                            for ur in uncached_rows:
+                                ck = (int(ur.get("qid") or 0), str(ur.get("aes_ct") or "")[:24])
+                                try:
+                                    raw_pt = _cc.decrypt_question(ur, sk_buf_stats)
+                                    pt_txt, qt_tag = _sel.unpack_decrypted_question_payload(raw_pt)
+                                    _SUPABASE_SHORT_NOTE_CACHE[ck] = _sel.is_short_note_candidate(pt_txt, qt_tag)
+                                    del raw_pt, pt_txt
+                                except Exception:
+                                    pass
+                        except Exception:
+                            pass
+                        finally:
+                            _cc.scrub_bytearray(sk_buf_stats)
+                            del sk_buf_stats
+
                 supabase_total = len(sb_rows)
                 for r in sb_rows:
                     top = str(r.get("topic") or "General").strip() or "General"
@@ -1837,6 +2442,11 @@ def vault_stats(_rbac: Any = Depends(require_coe_or_teacher)):
                     qid = r.get("qid")
                     created_at = r.get("created_at") or "2026-10-07T16:12:53Z"
                     supabase_subjects.add(top)
+
+                    ck = (int(qid or 0), str(r.get("aes_ct") or "")[:24])
+                    if _SUPABASE_SHORT_NOTE_CACHE.get(ck, False):
+                        short_note_count += 1
+                        short_note_by_subject[top] = short_note_by_subject.get(top, 0) + 1
 
                     ciph_sz = len(r.get("aes_ct") or "")
                     kem_sz = len(r.get("kem_ct") or "")
@@ -1908,6 +2518,8 @@ def vault_stats(_rbac: Any = Depends(require_coe_or_teacher)):
         "by_topic": by_topic,
         "by_topic_difficulty": by_topic,
         "difficulty_inventory": difficulty_inventory,
+        "short_note_count": short_note_count,
+        "short_note_by_subject": short_note_by_subject,
         "inventory_source": "supabase" if supabase_total > 0 else ("sqlite" if total > 0 else "empty"),
         "records": combined_records
     }
@@ -2381,6 +2993,7 @@ def confirm_vault_endpoint(
         )
         steps.append({"step": "VAULT_ENCRYPT", "status": "ok", "msg": f"Teacher-verified exam '{req.subject}' vaulted by {req.author_name} ({res['questions_count']} questions, {res['total_marks']} marks)."})
         steps.append({"step": "MEMORY_PURGE", "status": "ok", "msg": "Plaintext question buffers wiped from process heap via zero-knowledge purge."})
+        _SUPABASE_SHORT_NOTE_CACHE.clear()
 
         return {
             "status": "SUCCESS",
@@ -2419,59 +3032,95 @@ class BlueprintSaveRequest(BaseModel):
 def save_blueprint_endpoint(req: BlueprintSaveRequest):
     """Saves examination blueprint (sections, compulsory/choice rules, difficulty ratios) for a subject."""
     import ingestion as ing
-    ing.save_paper_blueprint(req.subject, req.blueprint)
-    return {"status": "SUCCESS", "subject": req.subject, "blueprint": req.blueprint}
+    try:
+        normalized = _pattern_schema.normalize_blueprint_payload(req.blueprint, subject=req.subject)
+        saved_rec = _db_upsert_blueprint(normalized, subject=req.subject, created_by="COE-CHIEF")
+    except Exception as ve:
+        raise HTTPException(status_code=400, detail=f"Invalid blueprint payload: {ve}")
+    try:
+        ing.save_paper_blueprint(req.subject, saved_rec["blueprint"])
+    except Exception:
+        pass
+    return {
+        "status": "SUCCESS",
+        "subject": req.subject,
+        "blueprint": saved_rec["blueprint"],
+        "pattern_hash": saved_rec["pattern_hash"],
+        **_get_cloud_sync_status(),
+    }
 
 
 @app.get("/api/v1/get-blueprint")
 def get_blueprint_endpoint(subject: str = "Computer Science"):
-    """Fetches active examination blueprint for a subject."""
+    """Fetches active examination blueprint for a subject (cloud-first with local fallback)."""
     import ingestion as ing
-    bp = ing.get_paper_blueprint(subject)
+    bp = _db_get_subject_blueprint(subject)
     if not bp:
-        # Default blueprint matching Autonomous College Examination format (20M IA)
-        bp = {
-            "subject": subject,
-            "difficulty_mix": {"Easy": 2, "Medium": 3, "Hard": 1},
-            "bloom_mix": {
-                "L1-Remember": 1,
-                "L2-Understand": 3,
-                "L3-Apply": 2,
-                "L4-Analyze": 0,
-                "L5-Evaluate": 0,
-                "L6-Create": 0
-            },
-            "co_mix": {"CO1": 40, "CO2": 35, "CO3": 25, "CO4": 0, "CO5": 0, "CO6": 0},
-            "sections": [
-                {
-                    "section_id": "sec_1",
-                    "name": "Q.1",
-                    "title": "COMPULSORY SHORT QUESTIONS",
-                    "instructions": "Question No. 1 is compulsory. Answer all sub-parts (a, b, c) [2M + 2M + 1M = 5 Marks].",
-                    "compulsory": True,
-                    "has_subparts": True,
-                    "subparts": [
-                        {"label": "a", "marks": 2},
-                        {"label": "b", "marks": 2},
-                        {"label": "c", "marks": 1}
-                    ],
-                    "total_questions": 3,
-                    "marks_per_question": 2
-                },
-                {
-                    "section_id": "sec_2",
-                    "name": "Q.2 – Q.5",
-                    "title": "DESCRIPTIVE / MODULE QUESTIONS (CHOICE)",
-                    "instructions": "Answer ANY THREE questions out of Q.2 to Q.5 (Each carries 5 Marks).",
-                    "compulsory": False,
-                    "has_subparts": False,
-                    "total_questions": 4,
-                    "attempt_questions": 3,
-                    "marks_per_question": 5
-                }
-            ]
-        }
-    return {"status": "SUCCESS", "subject": subject, "blueprint": bp}
+        legacy_bp = ing.get_paper_blueprint(subject)
+        if legacy_bp:
+            try:
+                bp = _pattern_schema.normalize_blueprint_payload(legacy_bp, subject=subject)
+            except Exception:
+                bp = legacy_bp
+    if not bp:
+        presets = _pattern_schema.get_system_presets()
+        bp = dict(presets[0])
+        bp["is_system_preset"] = False
+        bp["exam_metadata"] = {**(bp.get("exam_metadata") or {}), "subject": subject}
+    return {"status": "SUCCESS", "subject": subject, "blueprint": bp, **_get_cloud_sync_status()}
+
+
+class BlueprintPresetSaveRequest(BaseModel):
+    subject: str = "General"
+    blueprint: Dict[str, Any]
+
+
+@app.get("/api/v1/patterns")
+@app.get("/api/v1/blueprints/presets")
+@app.get("/admin/blueprints/presets")
+def list_blueprint_presets(_rbac: Any = Depends(require_coe_or_teacher)):
+    """Returns built-in system presets plus custom cloud/local saved pattern presets."""
+    presets = _db_list_presets()
+    return {"status": "SUCCESS", "presets": presets, **_get_cloud_sync_status()}
+
+
+@app.post("/api/v1/patterns")
+@app.post("/api/v1/blueprints/presets")
+@app.post("/admin/blueprints/presets")
+def save_blueprint_preset(
+    req: BlueprintPresetSaveRequest,
+    _coe: Dict[str, Any] = Depends(require_coe),
+):
+    """COE-only route: Validates and saves a custom named Paper Pattern preset to Supabase + vault.db."""
+    try:
+        raw = dict(req.blueprint)
+        raw["is_system_preset"] = False
+        if not raw.get("pattern_id") or raw.get("pattern_id") in _pattern_schema.SYSTEM_PRESET_IDS:
+            slug = re.sub(r"[^a-z0-9]+", "_", str(raw.get("name") or "custom").lower()).strip("_") or "custom"
+            raw["pattern_id"] = f"pat_{slug}_{uuid.uuid4().hex[:6]}"
+        normalized = _pattern_schema.normalize_blueprint_payload(raw, subject=req.subject)
+        normalized["is_system_preset"] = False
+        saved_rec = _db_upsert_blueprint(normalized, subject=req.subject, created_by="COE-CHIEF")
+        return {"status": "SUCCESS", "preset": saved_rec, **_get_cloud_sync_status()}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Invalid blueprint preset: {e}")
+
+
+@app.delete("/api/v1/patterns/{pattern_id}")
+@app.delete("/api/v1/blueprints/presets/{pattern_id}")
+@app.delete("/admin/blueprints/presets/{pattern_id}")
+def delete_blueprint_preset(
+    pattern_id: str,
+    _coe: Dict[str, Any] = Depends(require_coe),
+):
+    """COE-only route: Deletes a custom saved preset (built-in presets are protected)."""
+    try:
+        deleted = _db_delete_custom_preset(pattern_id)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Custom preset '{pattern_id}' not found.")
+    return {"status": "SUCCESS", "deleted": pattern_id, **_get_cloud_sync_status()}
 
 
 class EdgePrintRequest(BaseModel):
@@ -2482,6 +3131,8 @@ class EdgePrintRequest(BaseModel):
     pin: str = "1234"
     header_info: Optional[Dict[str, Any]] = None
     blueprint: Optional[Dict[str, Any]] = None
+    pattern_blueprint: Optional[Dict[str, Any]] = None
+    pattern_id: Optional[str] = None
 
 
 def get_edge_node_module():
@@ -2523,8 +3174,29 @@ def simulate_edge_print(req: EdgePrintRequest):
         private_key = serialization.load_pem_private_key(pem, password=req.pin.encode("utf-8"))
         logs.append({"tag": "HARDWARE", "msg": "RSA-2048 Private Key unwrapped from USB token via PIN."})
 
-        # 3. Fetch payload from server itself with optional difficulty & CO filter
-        payload_resp = fetch_paper(PaperFetchRequest(subject=req.subject, total_marks=req.total_marks, difficulty=req.difficulty, co=req.co))
+        # 3. Retrieve active blueprint first, then fetch encrypted blocks matching pattern quota if available
+        active_bp = resolve_job_blueprint(
+            {
+                "pattern_blueprint": req.pattern_blueprint,
+                "blueprint": req.blueprint,
+                "pattern_id": req.pattern_id,
+            },
+            subject_hint=req.subject,
+            allow_subject_fallback=True,
+        )
+        fetch_req_kwargs: Dict[str, Any] = {
+            "subject": req.subject,
+            "total_marks": req.total_marks,
+            "difficulty": req.difficulty,
+            "co": req.co,
+        }
+        if isinstance(active_bp, dict) and active_bp.get("sections"):
+            fetch_req_kwargs["blueprint"] = active_bp
+            fetch_req_kwargs["pattern_blueprint"] = active_bp
+            if active_bp.get("pattern_id"):
+                fetch_req_kwargs["pattern_id"] = active_bp["pattern_id"]
+
+        payload_resp = fetch_paper(PaperFetchRequest(**fetch_req_kwargs))
         payload = payload_resp.dict()
         logs.append({"tag": "SERVER", "msg": f"Blind encrypted payload received. Paper ID: {payload['paper_id']} (Level: {payload.get('difficulty', 'All')}, CO: {payload.get('co', 'All')})"})
 
@@ -2539,8 +3211,7 @@ def simulate_edge_print(req: EdgePrintRequest):
             raise ValueError("TIME-LOCK REJECTED: Session window is not valid.")
         logs.append({"tag": "TIMELOCK", "msg": f"Session window VERIFIED ✓ ({v_from.strftime('%H:%M')} → {v_until.strftime('%H:%M')} UTC)"})
 
-        # 5. Retrieve blueprint if not passed explicitly
-        active_bp = req.blueprint or ing.get_paper_blueprint(req.subject)
+        # 5. Decrypt in RAM sandbox and format with College Header & Blueprint
 
         # 6. Decrypt in RAM sandbox and format with College Header & Blueprint
         assembled, decrypted_questions = en.decrypt_and_assemble_in_ram(
@@ -2548,6 +3219,7 @@ def simulate_edge_print(req: EdgePrintRequest):
             payload,
             header_info=req.header_info,
             blueprint=active_bp,
+            pattern_blueprint=active_bp,
             return_questions=True
         )
         logs.append({"tag": "VAULT", "msg": "AES-256-GCM decryption complete inside tmpfs_sandbox RAM disk."})
@@ -2634,6 +3306,9 @@ class ProvisionRequest(BaseModel):
     medium_pct: Optional[float] = None
     moderate_pct: Optional[float] = None
     hard_pct: Optional[float] = None
+    blueprint: Optional[Dict[str, Any]] = None
+    pattern_blueprint: Optional[Dict[str, Any]] = None
+    pattern_id: Optional[str] = None
     total_questions: Optional[int] = None
     topics: Optional[List[str]] = None
 
@@ -2656,6 +3331,10 @@ class OperatorPrintConfirmRequest(BaseModel):
     force_new_batch: bool = False
     enable_text_watermark: bool = True
     preview_only: bool = False
+
+
+class OperatorPreflightRequest(BaseModel):
+    password: str
 
 
 class FingerprintGenerateRequest(BaseModel):
@@ -2862,41 +3541,83 @@ def get_operator_printers(operator: Dict[str, Any] = Depends(require_operator)):
     }
 
 
-@app.get("/api/v1/operator/jobs")
-def get_operator_jobs(operator: Dict[str, Any] = Depends(require_operator)):
-    """Print Operator route: Return pending and completed jobs assigned to the signed-in operator."""
-    jobs = _db_list_operator_jobs(operator["username"])
+def _estimate_job_page_metrics(job: Dict[str, Any]) -> Dict[str, int]:
+    """
+    Lightweight structural page/sheet estimation from blueprint_json slots, border style,
+    and copy count without decrypting any questions.
+    """
+    from edge_node import selection as _sel
+
+    bp = job.get("pattern_blueprint") or job.get("blueprint") or {}
+    slots = _sel.build_blueprint_slot_specs(bp) if isinstance(bp, dict) else []
+    slot_count = len(slots) if slots else max(1, int(job.get("total_questions") or 0))
+    if slot_count <= 0:
+        quota = job.get("difficulty_quota") or {}
+        slot_count = max(1, sum(max(0, int(v or 0)) for v in quota.values()))
+    bp_sections = (bp.get("sections") if isinstance(bp, dict) else None) or []
+    block_count = max(1, len(bp_sections))
+    border_style = str(((bp.get("layout_options") or {}) if isinstance(bp, dict) else {}).get("border_style") or "TABLE_GRID").upper()
+
+    effective_rows = slot_count + (0.4 * max(0, block_count - 1)) + (0.6 if border_style == "TABLE_GRID" else 0.0)
+    est_pages = 1 if effective_rows <= 10.0 else (1 + int(math.ceil((effective_rows - 10.0) / 13.0)))
+    copies = max(1, int(job.get("copies") or 1))
     return {
-        "status": "SUCCESS",
-        "username": operator["username"],
-        "jobs": jobs,
+        "estimated_pages_per_copy": est_pages,
+        "estimated_total_sheets": est_pages * copies,
     }
 
 
-@app.post("/api/v1/operator/jobs/{job_id}/print")
-def execute_operator_print_job(
+def _build_pdf_job_payload(job: Dict[str, Any], active_bp: Optional[Dict[str, Any]], topics: List[str], quota: Dict[str, int]) -> Dict[str, Any]:
+    """Constructs the paper_builder job payload preserving pattern_blueprint metadata."""
+    bp_meta = (active_bp.get("exam_metadata") if active_bp else None) or {}
+    pdf_job_payload: Dict[str, Any] = {
+        "job_id": job["job_id"],
+        "exam_title": bp_meta.get("exam_title") if "exam_title" in bp_meta else job["exam_title"],
+        "copies": job["copies"],
+        "sections": (
+            active_bp.get("sections")
+            if active_bp and active_bp.get("sections")
+            else [
+                {
+                    "topic": ", ".join(topics),
+                    "easy": int(quota.get("easy", 0)),
+                    "medium": int(quota.get("medium", 0)),
+                    "hard": int(quota.get("hard", 0)),
+                }
+            ]
+        ),
+    }
+    if active_bp:
+        pdf_job_payload["blueprint"] = active_bp
+        pdf_job_payload["pattern_blueprint"] = active_bp
+        pdf_job_payload["pattern_id"] = active_bp.get("pattern_id") or job.get("pattern_id")
+        pdf_job_payload["pattern_hash"] = _pattern_schema.canonical_pattern_hash(active_bp)
+        pdf_job_payload["layout_options"] = active_bp.get("layout_options") or {}
+        if "institute_name" in bp_meta:
+            pdf_job_payload["institute"] = bp_meta["institute_name"]
+            pdf_job_payload["institute_name"] = bp_meta["institute_name"]
+        if bp_meta.get("duration"):
+            pdf_job_payload["duration"] = bp_meta["duration"]
+        if bp_meta.get("department"):
+            pdf_job_payload["branch_name"] = bp_meta["department"]
+        if bp_meta.get("class_semester"):
+            pdf_job_payload["semester_name"] = bp_meta["class_semester"]
+        if active_bp.get("instructions") is not None:
+            pdf_job_payload["instructions"] = active_bp["instructions"]
+        if active_bp.get("header_photo_base64"):
+            pdf_job_payload["header_photo_base64"] = active_bp["header_photo_base64"]
+    return pdf_job_payload
+
+
+def _validate_and_unwrap_operator_job(
     job_id: str,
-    req: OperatorPrintConfirmRequest,
-    operator: Dict[str, Any] = Depends(require_operator),
-):
-    """
-    Zero-Visibility In-RAM Print Execution Route:
-    1. Verifies job ownership and pending status.
-    2. Re-verifies canonical HMAC-SHA256 job signature and quota/copies bounds.
-    3. Unwraps operator's encrypted ML-KEM-768 private key into a RAM bytearray.
-    4. Selects stratified questions, decrypts in RAM, renders PDF via fpdf2 in RAM,
-       and dispatches silently to default Windows printer.
-    5. Scrubs all key, plaintext, and PDF buffers with 0x00 bytes in finally:.
-    6. Marks job completed and logs tamper-evident audit event without returning PDF or questions.
-    """
+    password: str,
+    operator: Dict[str, Any],
+) -> Tuple[Dict[str, Any], bytearray]:
+    """Shared authorization, HMAC/quota verification, and ML-KEM SK unwrapping for operator routes."""
     from cryptography.exceptions import InvalidTag
     from encryption_engine import crypto_core as _cc
     from edge_node import job_verify as _jv
-    from edge_node import selection as _sel
-    from edge_node import paper_builder as _pb
-    from fingerprinting import fingerprint_registry as _fp_reg
-    from fingerprinting import pdf_embedder as _fp_emb
-    import audit_log as _al
 
     job = _db_get_print_job(job_id)
     if not job:
@@ -2926,14 +3647,219 @@ def execute_operator_print_job(
     if not op_row or not op_row.get("active", False):
         raise HTTPException(status_code=403, detail="Print Operator account is deactivated.")
 
-    if not req.password or not verify_operator_password(req.password, op_row.get("password_hash", "")):
+    if not password or not verify_operator_password(password, op_row.get("password_hash", "")):
         raise HTTPException(status_code=401, detail="Invalid operator password confirmation.")
 
-    sk_buf: Optional[bytearray] = None
     try:
-        sk_buf = _cc.unwrap_private_key(op_row, req.password)
+        sk_buf = _cc.unwrap_private_key(op_row, password)
     except (InvalidTag, ValueError):
         raise HTTPException(status_code=401, detail="Invalid password: unable to unwrap ML-KEM-768 private key.")
+
+    return job, sk_buf
+
+
+def _select_and_prepare_questions_in_ram(
+    job_id: str,
+    job: Dict[str, Any],
+    sk_buf: bytearray,
+    operator_username: str,
+    decrypted_text_buffers: List[bytearray],
+) -> Tuple[Optional[Dict[str, Any]], List[str], Dict[str, Any], List[Dict[str, Any]], Dict[str, Any]]:
+    """
+    Runs [check Noise] + strict short-note-aware selection + RAM decryption in volatile RAM.
+    Tracks newly created mutable buffers in decrypted_text_buffers for caller finally: scrubbing.
+    """
+    from cryptography.exceptions import InvalidTag
+    from encryption_engine import crypto_core as _cc
+    from edge_node import selection as _sel
+    import audit_log as _al
+
+    all_rows = _fetch_vault_ciphertext_rows_in_ram()
+    topics = job.get("topics") or ["General"]
+    quota = job.get("difficulty_quota") or {"easy": 0, "medium": 0, "hard": 0}
+    active_bp = resolve_job_blueprint(
+        job,
+        subject_hint=topics[0] if topics else None,
+        allow_subject_fallback=False,
+    )
+    if job.get("pattern_id") and not isinstance(active_bp, dict):
+        logger.warning(
+            "[BLUEPRINT WARN] Print job %s has pattern_id='%s' that failed to resolve; check blueprint sync.",
+            job_id, job.get("pattern_id"),
+        )
+        print(f"[BLUEPRINT WARN] Print job {job_id} pattern_id '{job.get('pattern_id')}' failed to resolve!")
+
+    if isinstance(active_bp, dict) and active_bp.get("sections"):
+        sel_sections = _pattern_schema.pattern_to_job_sections(
+            active_bp,
+            default_topic=topics[0] if topics else "General",
+        )
+    else:
+        sel_sections = [{"topic": t} for t in topics]
+
+    def _decrypt_row(row: Dict[str, Any]) -> str:
+        return _cc.decrypt_question(row, sk_buf)
+
+    try:
+        raw_selected, selected_qids, sel_telemetry = _sel.select_and_decrypt_for_blueprint(
+            all_vault_rows=all_rows,
+            decrypt_fn=_decrypt_row,
+            sections=sel_sections,
+            difficulty_quota=quota,
+            key_serial=f"OP-{operator_username}",
+            job_id=job_id,
+            assigned_operator=operator_username,
+            emit_shortfall_audit=False,
+            pattern_blueprint=active_bp,
+        )
+    except _sel.ShortNoteShortfallError as snse:
+        raise HTTPException(status_code=422, detail=str(snse))
+    except _sel.VaultShortfallError as vse:
+        raise HTTPException(status_code=400, detail=str(vse))
+    except _sel.NoiseHealthError as nhe:
+        try:
+            _al.append_audit_event(
+                "NOISE_HEALTH_FAILED",
+                {"route": f"/api/v1/operator/jobs/{job_id}", "job_id": job_id, "error": str(nhe)},
+            )
+        except Exception:
+            pass
+        raise HTTPException(status_code=500, detail=f"[check Noise] failure: {nhe}")
+    except InvalidTag:
+        raise HTTPException(
+            status_code=400,
+            detail="Cryptographic decryption failed (InvalidTag): active secret key does not match vault ciphertexts.",
+        )
+
+    decrypted_questions: List[Dict[str, Any]] = []
+    for idx, q_item in enumerate(raw_selected):
+        pt_text = str(q_item.get("text") or "")
+        pt_buf = bytearray(pt_text.encode("utf-8"))
+        decrypted_text_buffers.append(pt_buf)
+        diff_lower = str(q_item.get("difficulty", "medium")).strip().lower()
+        marks_fallback = 2 if diff_lower == "easy" else (10 if diff_lower == "hard" else 5)
+        bloom_fallback = "L2" if diff_lower == "easy" else ("L5" if diff_lower == "hard" else "L3")
+        qid_num = int(q_item.get("qid")) if str(q_item.get("qid", "")).isdigit() else (idx + 1)
+        co_fallback = f"CO{(qid_num % 4) + 1}"
+        decrypted_questions.append({
+            "qid": q_item.get("qid"),
+            "text": pt_buf.decode("utf-8"),
+            "question_type": q_item.get("question_type"),
+            "difficulty": q_item.get("difficulty", "medium"),
+            "topic": q_item.get("topic", "General"),
+            "marks": int(q_item.get("marks") or marks_fallback),
+            "bloom_level": _pattern_schema.normalize_bloom_short(q_item.get("bloom_level") or bloom_fallback),
+            "co_mapping": str(q_item.get("co_mapping") or co_fallback).strip().upper(),
+        })
+        q_item["text"] = ""
+        q_item["question"] = ""
+
+    pdf_job_payload = _build_pdf_job_payload(job, active_bp, topics, quota)
+    return active_bp, selected_qids, sel_telemetry, decrypted_questions, pdf_job_payload
+
+
+@app.get("/api/v1/operator/jobs")
+def get_operator_jobs(operator: Dict[str, Any] = Depends(require_operator)):
+    """Print Operator route: Return pending and completed jobs assigned to the signed-in operator."""
+    jobs = _db_list_operator_jobs(operator["username"])
+    for job in jobs:
+        job.update(_estimate_job_page_metrics(job))
+    return {
+        "status": "SUCCESS",
+        "username": operator["username"],
+        "jobs": jobs,
+    }
+
+
+@app.post("/api/v1/operator/jobs/{job_id}/preflight")
+def preflight_operator_print_job(
+    job_id: str,
+    req: OperatorPreflightRequest,
+    operator: Dict[str, Any] = Depends(require_operator),
+):
+    """
+    Dry-Run RAM Page Count & Sheet Estimator (Zero-Visibility):
+    Unwraps ML-KEM-768 SK in RAM, runs [check Noise] + selection + paper_builder
+    with commit_replay=False (zero status lock, zero batch fingerprint commit, zero disk writes),
+    reads exact A4 pages_per_copy from PyMuPDF, scrubs all sensitive buffers with 0x00,
+    and returns page/sheet counts ONLY (never returns PDF bytes or question text).
+    """
+    import fitz
+    from encryption_engine import crypto_core as _cc
+    from edge_node import paper_builder as _pb
+
+    job, sk_buf = _validate_and_unwrap_operator_job(job_id, req.password, operator)
+    decrypted_text_buffers: List[bytearray] = []
+    decrypted_questions: List[Dict[str, Any]] = []
+    pdf_buffer: Optional[bytearray] = None
+
+    try:
+        _active_bp, _qids, _telemetry, decrypted_questions, pdf_job_payload = _select_and_prepare_questions_in_ram(
+            job_id=job_id,
+            job=job,
+            sk_buf=sk_buf,
+            operator_username=operator["username"],
+            decrypted_text_buffers=decrypted_text_buffers,
+        )
+        pdf_buffer = _pb.build_exam_pdf_in_memory(
+            pdf_job_payload,
+            decrypted_questions,
+            reserve_fingerprint_zones=True,
+        )
+        doc = fitz.open(stream=bytes(pdf_buffer), filetype="pdf")
+        try:
+            pages_per_copy = max(1, int(len(doc)))
+        finally:
+            doc.close()
+
+        copies = max(1, int(job.get("copies") or 1))
+        total_pages_single_sided = int(pages_per_copy * copies)
+        total_sheets_duplex = int(copies * math.ceil(pages_per_copy / 2.0))
+        has_odd_page_warning = bool(pages_per_copy % 2 == 1)
+
+        return {
+            "job_id": job_id,
+            "pages_per_copy": pages_per_copy,
+            "copies": copies,
+            "total_pages_single_sided": total_pages_single_sided,
+            "total_sheets_duplex": total_sheets_duplex,
+            "has_odd_page_warning": has_odd_page_warning,
+            "paper_size": "A4",
+        }
+    finally:
+        _cc.scrub_bytearray(sk_buf)
+        _cc.scrub_bytearray(pdf_buffer)
+        for tb in decrypted_text_buffers:
+            _cc.scrub_bytearray(tb)
+        decrypted_text_buffers.clear()
+        decrypted_questions.clear()
+        del sk_buf, pdf_buffer
+        gc.collect()
+
+
+@app.post("/api/v1/operator/jobs/{job_id}/print")
+def execute_operator_print_job(
+    job_id: str,
+    req: OperatorPrintConfirmRequest,
+    operator: Dict[str, Any] = Depends(require_operator),
+):
+    """
+    Zero-Visibility In-RAM Print Execution Route:
+    1. Verifies job ownership and pending status.
+    2. Re-verifies canonical HMAC-SHA256 job signature and quota/copies bounds.
+    3. Unwraps operator's encrypted ML-KEM-768 private key into a RAM bytearray.
+    4. Selects stratified questions, decrypts in RAM, renders PDF via fpdf2 in RAM,
+       and dispatches silently to default Windows printer.
+    5. Scrubs all key, plaintext, and PDF buffers with 0x00 bytes in finally:.
+    6. Marks job completed and logs tamper-evident audit event without returning PDF or questions.
+    """
+    from encryption_engine import crypto_core as _cc
+    from edge_node import paper_builder as _pb
+    from fingerprinting import fingerprint_registry as _fp_reg
+    from fingerprinting import pdf_embedder as _fp_emb
+    import audit_log as _al
+
+    job, sk_buf = _validate_and_unwrap_operator_job(job_id, req.password, operator)
 
     decrypted_text_buffers: List[bytearray] = []
     decrypted_questions: List[Dict[str, Any]] = []
@@ -2945,52 +3871,13 @@ def execute_operator_print_job(
     embed_report: Dict[str, Any] = {}
 
     try:
-        all_rows = _fetch_vault_ciphertext_rows_in_ram()
-        topics = job.get("topics") or ["General"]
-        quota = job.get("difficulty_quota") or {"easy": 0, "medium": 0, "hard": 0}
-        sel_sections = [{"topic": t} for t in topics]
-
-        try:
-            selected_records, selected_qids, sel_telemetry = _sel.select_stratified_with_telemetry(
-                all_vault_rows=all_rows,
-                sections=sel_sections,
-                difficulty_quota=quota,
-                key_serial=f"OP-{operator['username']}",
-                job_id=job_id,
-                assigned_operator=operator["username"],
-                emit_shortfall_audit=False,
-            )
-        except _sel.VaultShortfallError as vse:
-            raise HTTPException(status_code=400, detail=str(vse))
-        except _sel.NoiseHealthError as nhe:
-            try:
-                _al.append_audit_event(
-                    "NOISE_HEALTH_FAILED",
-                    {"route": f"/api/v1/operator/jobs/{job_id}/print", "job_id": job_id, "error": str(nhe)},
-                )
-            except Exception:
-                pass
-            raise HTTPException(status_code=500, detail=f"[check Noise] failure: {nhe}")
-
-        for rec in selected_records:
-            try:
-                pt_str = _cc.decrypt_question(rec, sk_buf)
-            except InvalidTag:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Cryptographic decryption failed (InvalidTag): active secret key does not match vault ciphertexts.",
-                )
-            pt_buf = bytearray(pt_str.encode("utf-8"))
-            decrypted_text_buffers.append(pt_buf)
-            diff_lower = str(rec.get("difficulty", "medium")).strip().lower()
-            marks_val = 2 if diff_lower == "easy" else (10 if diff_lower == "hard" else 5)
-            decrypted_questions.append({
-                "qid": rec.get("qid"),
-                "text": pt_buf.decode("utf-8"),
-                "difficulty": rec.get("difficulty", "medium"),
-                "topic": rec.get("topic", "General"),
-                "marks": marks_val,
-            })
+        active_bp, selected_qids, sel_telemetry, decrypted_questions, pdf_job_payload = _select_and_prepare_questions_in_ram(
+            job_id=job_id,
+            job=job,
+            sk_buf=sk_buf,
+            operator_username=operator["username"],
+            decrypted_text_buffers=decrypted_text_buffers,
+        )
 
         # Step 1-3: Register (or reuse on retry) batch fingerprint & canonical HMAC
         batch_bundle = _fp_reg.get_or_create_batch_for_print(
@@ -3006,19 +3893,6 @@ def execute_operator_print_job(
         batch_rec = batch_bundle["batch"]
         attempt_rec = batch_bundle["attempt"]
 
-        pdf_job_payload = {
-            "job_id": job["job_id"],
-            "exam_title": job["exam_title"],
-            "copies": job["copies"],
-            "sections": [
-                {
-                    "topic": ", ".join(topics),
-                    "easy": int(quota.get("easy", 0)),
-                    "medium": int(quota.get("medium", 0)),
-                    "hard": int(quota.get("hard", 0)),
-                }
-            ],
-        }
         try:
             pdf_buffer, pdf_sha256, embed_report = _fp_emb.build_and_embed_exam_pdf_in_memory(
                 pdf_job_payload,
@@ -3758,9 +4632,48 @@ def provision_physical_drive(
     import provision_key
 
     print_job_payload: Optional[Dict[str, Any]] = dict(req.print_job) if req.print_job is not None else {}
+    raw_blueprint = (
+        req.pattern_blueprint
+        if req.pattern_blueprint is not None
+        else (
+            req.blueprint
+            if req.blueprint is not None
+            else (
+                print_job_payload.get("pattern_blueprint")
+                if print_job_payload.get("pattern_blueprint") is not None
+                else print_job_payload.get("blueprint")
+            )
+        )
+    )
+    req_pattern_id = str(req.pattern_id or print_job_payload.get("pattern_id") or "").strip() or None
+    subj_hint = (
+        (req.topics[0] if req.topics else None)
+        or print_job_payload.get("subject")
+        or ((raw_blueprint.get("exam_metadata") or {}).get("subject") if isinstance(raw_blueprint, dict) else None)
+    )
+    norm_blueprint: Optional[Dict[str, Any]] = None
+    if raw_blueprint is not None or req_pattern_id is not None:
+        try:
+            norm_blueprint = resolve_job_blueprint(
+                {
+                    "pattern_blueprint": raw_blueprint,
+                    "pattern_id": req_pattern_id,
+                    "subject": subj_hint,
+                },
+                subject_hint=subj_hint,
+                allow_subject_fallback=False,
+            )
+        except Exception as bp_err:
+            raise HTTPException(status_code=400, detail=f"Invalid paper pattern blueprint: {bp_err}")
+        if req_pattern_id and norm_blueprint is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Requested pattern_id '{req_pattern_id}' could not be resolved.",
+            )
+
     has_top_level_quota = any(
         v is not None
-        for v in (req.difficulty_quota, req.easy_pct, req.medium_pct, req.moderate_pct, req.hard_pct, req.total_questions)
+        for v in (req.difficulty_quota, req.easy_pct, req.medium_pct, req.moderate_pct, req.hard_pct, req.total_questions, norm_blueprint)
     )
 
     eff_copies_raw = req.copies if req.copies is not None else print_job_payload.get("copies", 1)
@@ -3784,7 +4697,10 @@ def provision_physical_drive(
             raise HTTPException(status_code=400, detail=f"Print Operator '{eff_operator}' is deactivated.")
 
     eff_exam_title = str(
-        req.exam_title or print_job_payload.get("exam_title") or "INTERNAL ASSESSMENT - I (IA-I) EXAMINATION SH-2026"
+        req.exam_title
+        or ((norm_blueprint or {}).get("exam_metadata") or {}).get("exam_title")
+        or print_job_payload.get("exam_title")
+        or "INTERNAL ASSESSMENT - I (IA-I) EXAMINATION SH-2026"
     ).strip()
     eff_note = str(
         req.operator_note if req.operator_note is not None else (print_job_payload.get("operator_note") or "")
@@ -3805,6 +4721,20 @@ def provision_physical_drive(
         )
         eff_hard_pct = req.hard_pct if req.hard_pct is not None else print_job_payload.get("hard_pct")
         sections = print_job_payload.get("sections") or []
+
+        if norm_blueprint is not None:
+            if eff_total is None and eff_quota is None:
+                eff_total = max(1, _pattern_schema.total_subquestions(norm_blueprint))
+            bp_dist = norm_blueprint.get("difficulty_distribution") or {}
+            if eff_easy_pct is None and eff_mod_pct is None and eff_hard_pct is None and eff_quota is None:
+                eff_easy_pct = bp_dist.get("easy_pct", 30)
+                eff_mod_pct = bp_dist.get("medium_pct", 50)
+                eff_hard_pct = bp_dist.get("hard_pct", 20)
+            if not sections:
+                sections = _pattern_schema.pattern_to_job_sections(
+                    norm_blueprint,
+                    default_topic=(req.topics[0] if req.topics else (print_job_payload.get("subject") or "General")),
+                )
 
         try:
             quota, resolved_total = resolve_difficulty_quota(
@@ -3890,17 +4820,24 @@ def provision_physical_drive(
         )
 
     queue_topics = selected_topics or [str(print_job_payload.get("subject") or "General")]
+    queue_params: Dict[str, Any] = {
+        "job_id": print_job_payload.get("job_id"),
+        "exam_title": eff_exam_title,
+        "topics": queue_topics,
+        "total_questions": resolved_total,
+        "difficulty_quota": quota,
+        "copies": eff_copies,
+        "operator_note": eff_note,
+        "assigned_operator": eff_operator,
+    }
+    if norm_blueprint is not None:
+        queue_params["blueprint"] = norm_blueprint
+        queue_params["pattern_blueprint"] = norm_blueprint
+        queue_params["pattern_id"] = norm_blueprint.get("pattern_id")
+        queue_params["pattern_hash"] = _pattern_schema.canonical_pattern_hash(norm_blueprint)
+
     queue_job = _job_spec_mod.create_signed_queue_job(
-        {
-            "job_id": print_job_payload.get("job_id"),
-            "exam_title": eff_exam_title,
-            "topics": queue_topics,
-            "total_questions": resolved_total,
-            "difficulty_quota": quota,
-            "copies": eff_copies,
-            "operator_note": eff_note,
-            "assigned_operator": eff_operator,
-        },
+        queue_params,
         signing_key=signing_key,
         user_id=req.user_id or "COE-CHIEF",
     )
@@ -3923,6 +4860,15 @@ def provision_physical_drive(
         print_job_payload["operator_note"] = eff_note
         print_job_payload["assigned_operator"] = eff_operator
         print_job_payload["topics"] = queue_topics
+        if norm_blueprint is not None:
+            print_job_payload["blueprint"] = norm_blueprint
+            print_job_payload["pattern_blueprint"] = norm_blueprint
+            print_job_payload["pattern_id"] = norm_blueprint.get("pattern_id")
+            print_job_payload["pattern_hash"] = _pattern_schema.canonical_pattern_hash(norm_blueprint)
+            print_job_payload["sections"] = _pattern_schema.pattern_to_job_sections(
+                norm_blueprint,
+                default_topic=queue_topics[0],
+            )
         for pct_k in ("easy_pct", "medium_pct", "moderate_pct", "hard_pct"):
             print_job_payload.pop(pct_k, None)
     else:

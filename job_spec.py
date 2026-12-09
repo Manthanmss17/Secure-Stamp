@@ -24,10 +24,10 @@ def compute_job_hmac(job_dict: Dict[str, Any], signing_key: str) -> str:
     if not signing_key or not isinstance(signing_key, str) or not signing_key.strip():
         raise ValueError("FATAL: Signing key cannot be empty.")
 
-    # Strip mutable status/signature/computed fields so DB status transitions & computed flags don't alter HMAC
+    # Strip mutable status/signature/computed & redundant alias fields so DB status transitions & computed flags don't alter HMAC
     job_payload = {
         k: v for k, v in job_dict.items()
-        if k not in ("hmac", "signature", "status", "completed_at", "signature_valid")
+        if k not in ("hmac", "signature", "status", "completed_at", "signature_valid", "pattern_blueprint", "pattern_id", "pattern_hash")
     }
 
     canonical_bytes = json.dumps(job_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -146,10 +146,48 @@ def create_signed_job(
     subject_val = str(job_params.get("subject", "Data Mining & Analytics")).strip()
 
     # Normalize sections list
+    try:
+        import pattern_schema as _ps
+    except Exception:
+        _ps = None
+
     raw_sections = job_params.get("sections") or []
     cleaned_sections = []
     for s in raw_sections:
-        if "difficulty" in s or "count" in s or "marks_per_question" in s or "name" in s:
+        if "sub_questions" in s or "question_no" in s or "allocated_marks" in s or "block_type" in s:
+            subs = s.get("sub_questions") or s.get("subparts") or []
+            block_type = str(s.get("block_type") or "SUB_QUESTIONS").strip().upper()
+            if block_type not in ("SUB_QUESTIONS", "SINGLE_QUESTION", "SHORT_NOTE_GROUP"):
+                block_type = "SUB_QUESTIONS"
+            short_note_count = max(1, int(s.get("short_note_count") or (len(subs) if subs else 2)))
+            if _ps is not None:
+                cnt = _ps.section_question_count(s)
+            elif block_type == "SINGLE_QUESTION":
+                cnt = 1
+            elif block_type == "SHORT_NOTE_GROUP":
+                cnt = max(len(subs), short_note_count)
+            else:
+                cnt = len(subs) if subs else max(1, int(s.get("count", 1)))
+            sec_dict = {
+                "id": str(s.get("id") or f"sec_{len(cleaned_sections) + 1}").strip(),
+                "question_no": str(s.get("question_no") or s.get("name") or f"Q.{len(cleaned_sections) + 1}").strip(),
+                "name": str(s.get("name") or s.get("question_no") or f"Q.{len(cleaned_sections) + 1}").strip(),
+                "title": str(s.get("title") or "Answer the following:").strip(),
+                "block_type": block_type,
+                "attempt_rule": str(s.get("attempt_rule") or "").strip(),
+                "short_note_count": short_note_count,
+                "allocated_marks": int(s.get("allocated_marks") or sum(int(sp.get("marks", 5)) for sp in subs) or (cnt * 5)),
+                "attempt_count": int(s.get("attempt_count") or cnt),
+                "attempt_label": str(s.get("attempt_label") or "").strip(),
+                "sub_questions": subs,
+                "topic": str(s.get("topic") or subject_val or "General").strip(),
+                "count": cnt,
+                "easy": max(0, int(s.get("easy", 0))),
+                "medium": max(0, int(s.get("medium", 0))),
+                "hard": max(0, int(s.get("hard", 0))),
+            }
+            cleaned_sections.append(sec_dict)
+        elif "difficulty" in s or "count" in s or "marks_per_question" in s or "name" in s:
             sec_dict = {}
             if "name" in s:
                 sec_dict["name"] = str(s["name"]).strip()
@@ -253,6 +291,21 @@ def create_signed_job(
         "provisioned_by": str(user_id or "COE-CHIEF").strip(),
     }
 
+    raw_bp = job_params.get("pattern_blueprint") if job_params.get("pattern_blueprint") is not None else job_params.get("blueprint")
+    if raw_bp is not None:
+        import pattern_schema as _ps
+        bp_norm = _ps.normalize_blueprint_payload(raw_bp, subject=subject_val or None)
+        job["blueprint"] = bp_norm
+        job["pattern_blueprint"] = bp_norm
+        job["pattern_id"] = bp_norm.get("pattern_id")
+        job["pattern_hash"] = _ps.canonical_pattern_hash(bp_norm)
+    elif job_params.get("pattern_id"):
+        job["pattern_id"] = str(job_params["pattern_id"]).strip()
+    if job_params.get("layout_options") is not None:
+        job["layout_options"] = job_params["layout_options"]
+    if job_params.get("header_photo_base64") is not None:
+        job["header_photo_base64"] = job_params["header_photo_base64"]
+
     job["hmac"] = compute_job_hmac(job, signing_key)
     return job
 
@@ -309,5 +362,18 @@ def create_signed_queue_job(
         "created_at": created_at,
         "completed_at": job_params.get("completed_at"),
     }
+    raw_bp = job_params.get("pattern_blueprint") if job_params.get("pattern_blueprint") is not None else job_params.get("blueprint")
+    if raw_bp is not None:
+        import pattern_schema as _ps
+        bp_norm = _ps.normalize_blueprint_payload(
+            raw_bp,
+            subject=topics[0] if topics else None,
+        )
+        record["blueprint"] = bp_norm
+        record["pattern_blueprint"] = bp_norm
+        record["pattern_id"] = bp_norm.get("pattern_id")
+        record["pattern_hash"] = _ps.canonical_pattern_hash(bp_norm)
+    elif job_params.get("pattern_id"):
+        record["pattern_id"] = str(job_params["pattern_id"]).strip()
     record["signature"] = compute_job_hmac(record, signing_key)
     return record

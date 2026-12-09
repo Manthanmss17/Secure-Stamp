@@ -147,7 +147,13 @@ def run_pipeline(drive_info: Dict[str, Any], interactive_otp: bool = False) -> b
         status.status_info("OTP authentication verified.")
 
     # Step 6: Select Questions from Live Vault
-    sections = job.get("sections", [])
+    active_bp = job.get("pattern_blueprint") or job.get("blueprint")
+    if job.get("pattern_id") and not isinstance(active_bp, dict):
+        logger.warning(
+            "[BLUEPRINT WARN] Job %s specifies pattern_id='%s' but no blueprint object is attached; falling back to sections.",
+            job_id, job.get("pattern_id"),
+        )
+    sections = (active_bp.get("sections") if isinstance(active_bp, dict) and active_bp.get("sections") else None) or job.get("sections", [])
     difficulty_quota = job.get("difficulty_quota")
     try:
         status.status_info(f"Connecting to vault and sampling {len(sections)} section(s)...")
@@ -187,10 +193,12 @@ def run_pipeline(drive_info: Dict[str, Any], interactive_otp: bool = False) -> b
 
     try:
         for rec in selected_records:
-            pt_text = crypto_core.decrypt_question(rec, sk_bytes)
+            raw_pt = crypto_core.decrypt_question(rec, sk_bytes)
+            pt_text, qt_tag = selection.unpack_decrypted_question_payload(raw_pt)
             decrypted_questions.append({
                 "qid": rec.get("qid"),
                 "text": pt_text,
+                "question_type": qt_tag,
                 "difficulty": rec.get("difficulty", "Medium"),
                 "topic": rec.get("topic", "General"),
                 "marks": 5
@@ -211,7 +219,9 @@ def run_pipeline(drive_info: Dict[str, Any], interactive_otp: bool = False) -> b
     # Step 8: Build PDF Examination Paper
     status.status_info("Generating official examination paper PDF...")
     try:
-        pdf_path, paper_sha256 = paper_builder.build_exam_pdf(job, decrypted_questions)
+        pdf_path, paper_sha256 = paper_builder.build_exam_pdf(
+            job, decrypted_questions, pattern_blueprint=active_bp
+        )
         status.status_info(f"PDF compiled: {pdf_path} (SHA-256: {paper_sha256[:16]}...)")
     except Exception as e:
         status.status_err(f"PDF compilation failed: {e}")

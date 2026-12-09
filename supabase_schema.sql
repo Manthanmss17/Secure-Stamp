@@ -172,5 +172,29 @@ BEGIN
     END IF;
 END $$;
 
+-- ============================================================================
+-- COE Paper Pattern Blueprints & Cloud Presets
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS public.paper_blueprints (
+    pattern_id TEXT PRIMARY KEY,
+    subject TEXT NOT NULL DEFAULT 'General',
+    name TEXT NOT NULL,
+    exam_type TEXT NOT NULL DEFAULT 'CUSTOM',
+    is_system_preset BOOLEAN DEFAULT FALSE,
+    blueprint_json JSONB NOT NULL,
+    pattern_hash TEXT NOT NULL,
+    created_by TEXT DEFAULT 'COE-CHIEF',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE public.print_jobs
+    ADD COLUMN IF NOT EXISTS blueprint_json JSONB;
+
+CREATE INDEX IF NOT EXISTS idx_paper_blueprints_subject
+    ON public.paper_blueprints (subject, updated_at DESC);
+
+ALTER TABLE public.paper_blueprints DISABLE ROW LEVEL SECURITY;
+
 -- Refresh PostgREST schema cache immediately
 NOTIFY pgrst, 'reload schema';

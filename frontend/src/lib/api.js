@@ -105,6 +105,36 @@ export const api = {
     req('POST', '/api/v1/save-blueprint', { subject, blueprint }),
   getBlueprint: (subject = 'Computer Science') =>
     req('GET', `/api/v1/get-blueprint?subject=${encodeURIComponent(subject)}`),
+  getBlueprintPresets: () =>
+    req('GET', '/api/v1/patterns'),
+  getPatterns: () =>
+    req('GET', '/api/v1/patterns'),
+  saveBlueprintPreset: async (subject, blueprint, adminPassword = '1234') => {
+    const res = await fetch(`${BASE}/api/v1/patterns`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Password': adminPassword,
+      },
+      body: JSON.stringify({ subject, blueprint }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to save custom preset');
+    }
+    return res.json();
+  },
+  deleteBlueprintPreset: async (patternId, adminPassword = '1234') => {
+    const res = await fetch(`${BASE}/api/v1/blueprints/presets/${encodeURIComponent(patternId)}`, {
+      method: 'DELETE',
+      headers: { 'X-Admin-Password': adminPassword },
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to delete custom preset');
+    }
+    return res.json();
+  },
   listProvisionDrives: async (adminPassword = '1234') => {
     const res = await fetch(`${BASE}/admin/provision/drives`, {
       headers: { 'X-Admin-Password': adminPassword }
@@ -266,6 +296,22 @@ export const api = {
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
       throw new Error(err.detail || 'Silent print execution failed');
+    }
+    return res.json();
+  },
+  preflightOperatorJob: async (jobId, password, token = null) => {
+    const auth = token || getOperatorToken();
+    const res = await fetch(`${BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/preflight`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(auth ? { Authorization: `Bearer ${auth}` } : {})
+      },
+      body: JSON.stringify({ password })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Page estimation preflight failed');
     }
     return res.json();
   },

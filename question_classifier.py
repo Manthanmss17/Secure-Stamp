@@ -340,6 +340,64 @@ def detect_question_type(text: str, marks: int = 5, has_options: bool = False, s
     return "Theoretical"
 
 
+def has_multipart_subclauses(text: str) -> bool:
+    """Detect whether a prompt contains multi-part sub-clauses (e.g. a) ... b), (i) ... (ii))."""
+    if not text:
+        return False
+    lettered = re.findall(r'(?:^|\n|\s)(?:\(?[a-e]\)|\(?[ivx]{1,4}\))\s+', text, re.IGNORECASE)
+    if len(lettered) >= 2:
+        return True
+    if re.search(r'\n\s*[a-e]\)\s+', text, re.IGNORECASE) and re.search(r'\n\s*[b-e]\)\s+', text, re.IGNORECASE):
+        return True
+    numbered = re.findall(r'(?:^|\n)\s*\d+[\.\)]\s+', text)
+    if len(numbered) >= 2:
+        return True
+    return False
+
+
+_SHORT_NOTE_CUE_RE = re.compile(
+    r'^\s*(?:write\s+(?:a\s+)?short\s+note(?:\s+on)?|short\s+note(?:\s+on)?|define\b|list\b|state\b|differentiate\s+briefly\b)',
+    re.IGNORECASE,
+)
+
+
+def classify_short_note_type(
+    text: str,
+    marks: int = 5,
+    subquestion_count: int = 0,
+    has_options: bool = False,
+) -> str:
+    """
+    Classify whether a normalized question is a concise 'short_note' prompt
+    or a 'standard' question:
+      - Rejects MCQs, sub-questioned blocks, or multi-part sub-clauses as 'standard'.
+      - Accepts explicit short-note/definition cues or concise prompts (<= 150 chars, <= 2 sentences)
+        as 'short_note' (excluding >= 8M long-answer items unless explicitly tagged as a short note).
+    """
+    clean = (text or "").strip()
+    if not clean or has_options or subquestion_count > 0 or has_multipart_subclauses(clean):
+        return "standard"
+
+    sentences = [s for s in re.split(r'[.!?]+(?:\s+|$)', clean) if s.strip()]
+    starts_with_explicit_note = bool(
+        re.match(r'^\s*(?:write\s+(?:a\s+)?short\s+note\b|short\s+note\b)', clean, re.IGNORECASE)
+    )
+    if starts_with_explicit_note and len(clean) <= 220 and len(sentences) <= 2:
+        return "short_note"
+
+    if marks is not None and marks >= 8:
+        return "standard"
+
+    starts_with_cue = bool(_SHORT_NOTE_CUE_RE.match(clean))
+    if starts_with_cue and len(clean) <= 200 and len(sentences) <= 2:
+        return "short_note"
+
+    if len(clean) <= 150 and len(sentences) <= 2:
+        return "short_note"
+
+    return "standard"
+
+
 def classify_question_difficulty(
     text: str,
     marks: int = 5,
@@ -386,6 +444,9 @@ def classify_question_difficulty(
 
     # Question Type
     q_type = detect_question_type(text, marks=marks, has_options=has_options, sub_count=subquestion_count)
+    short_note_type = classify_short_note_type(
+        text, marks=marks, subquestion_count=subquestion_count, has_options=has_options
+    )
 
     # Difficulty Confidence Calculation
     # Questions near boundary (34-37, 64-67) have slightly lower confidence than clear instances
@@ -406,6 +467,8 @@ def classify_question_difficulty(
         "difficulty_score": total_score,
         "bloom_level": bloom_level,
         "question_type": q_type,
+        "short_note_flag": short_note_type == "short_note",
+        "short_note_type": short_note_type,
         "confidence": confidence,
         "needs_review": needs_review,
         "scores": {

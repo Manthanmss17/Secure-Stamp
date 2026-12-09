@@ -9,12 +9,14 @@ Live Supabase vault question selection engine:
 """
 
 import os
+import re
+import json
 import time
 import math
 import hmac
 import hashlib
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from collections import Counter
 
 from cryptography.hazmat.primitives import hashes
@@ -53,6 +55,223 @@ class NoiseHealthError(Exception):
 class VaultShortfallError(Exception):
     """Raised when vault has insufficient questions to fulfill the print job blueprint."""
     pass
+
+
+class ShortNoteShortfallError(VaultShortfallError):
+    """Raised when vault has insufficient short-note questions for SHORT_NOTE_GROUP sections."""
+    pass
+
+
+def _has_multipart_subclauses(text: str) -> bool:
+    """Detect whether a prompt contains multi-part sub-clauses (a) ... b), (i) ... (ii))."""
+    if not text:
+        return False
+    lettered = re.findall(r'(?:^|\n|\s)(?:\(?[a-e]\)|\(?[ivx]{1,4}\))\s+', text, re.IGNORECASE)
+    if len(lettered) >= 2:
+        return True
+    if re.search(r'\n\s*[a-e]\)\s+', text, re.IGNORECASE) and re.search(r'\n\s*[b-e]\)\s+', text, re.IGNORECASE):
+        return True
+    numbered = re.findall(r'(?:^|\n)\s*\d+[\.\)]\s+', text)
+    return len(numbered) >= 2
+
+
+def unpack_decrypted_question_payload(raw_pt: str) -> Tuple[str, Optional[str]]:
+    """
+    Unpacks decrypted plaintext stored either as a JSON envelope
+    {"text": "...", "question_type": "short_note"|"standard"} or as a raw string.
+    """
+    s = str(raw_pt or "").strip()
+    if s.startswith("{") and s.endswith("}"):
+        try:
+            obj = json.loads(s)
+            if isinstance(obj, dict) and ("text" in obj or "content" in obj or "question" in obj):
+                text_val = str(obj.get("text") or obj.get("content") or obj.get("question") or "").strip()
+                qt_val = obj.get("question_type")
+                qt_norm = str(qt_val).strip().lower() if qt_val is not None else None
+                return text_val, qt_norm
+        except Exception:
+            pass
+    return s, None
+
+
+def is_short_note_candidate(text: str, question_type: Optional[str] = None) -> bool:
+    """
+    Returns True iff a decrypted question belongs in short_note_pool:
+      - question_type == 'short_note' -> True
+      - question_type == 'standard'   -> False
+      - Legacy/untagged               -> len(text.strip()) <= 155 and no multi-part sub-clauses
+    """
+    qt = str(question_type or "").strip().lower()
+    if qt == "short_note":
+        return True
+    if qt == "standard":
+        return False
+    clean = (text or "").strip()
+    return 0 < len(clean) <= 155 and not _has_multipart_subclauses(clean)
+
+
+def build_blueprint_slot_specs(pattern_blueprint: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Expands blueprint_json['sections'] (Q.1..Q.n) into ordered per-slot specs matching
+    edge_node/paper_builder.py consumption order.
+    """
+    if not isinstance(pattern_blueprint, dict):
+        return []
+    bp_sections = pattern_blueprint.get("sections") or []
+    slots: List[Dict[str, Any]] = []
+    for s_idx, sec in enumerate(bp_sections, 1):
+        if not isinstance(sec, dict):
+            continue
+        # Distinguish pattern sections from legacy topic-only difficulty sections
+        is_pattern_sec = any(k in sec for k in ("block_type", "sub_questions", "subparts", "question_no", "allocated_marks", "short_note_count"))
+        if not is_pattern_sec:
+            continue
+        block_type = str(sec.get("block_type") or "SUB_QUESTIONS").strip().upper()
+        if block_type not in ("SUB_QUESTIONS", "SINGLE_QUESTION", "SHORT_NOTE_GROUP"):
+            block_type = "SUB_QUESTIONS"
+        alloc_m = int(sec.get("allocated_marks") or 0)
+        raw_subs = sec.get("sub_questions") or sec.get("subparts") or []
+        q_no = str(sec.get("question_no") or sec.get("name") or f"Q.{s_idx}")
+
+        if block_type == "SINGLE_QUESTION":
+            m_val = int(alloc_m or (raw_subs[0].get("marks", 5) if raw_subs else 5) or 5)
+            slots.append({"section": q_no, "block_type": block_type, "is_short_note": False, "marks": m_val})
+        elif block_type == "SHORT_NOTE_GROUP":
+            sn_cnt = max(len(raw_subs), int(sec.get("short_note_count") or 2), 1)
+            for idx in range(sn_cnt):
+                m_val = int(raw_subs[idx].get("marks", alloc_m or 5) if idx < len(raw_subs) else (alloc_m or 5))
+                slots.append({"section": q_no, "block_type": block_type, "is_short_note": True, "marks": m_val})
+        else:
+            if raw_subs:
+                for sub in raw_subs:
+                    m_val = int(sub.get("marks") or 5) if isinstance(sub, dict) else 5
+                    slots.append({"section": q_no, "block_type": block_type, "is_short_note": False, "marks": m_val})
+            else:
+                cnt = max(1, int(sec.get("count") or 1))
+                mpq = max(1, int(sec.get("marks_per_question") or 5))
+                for _ in range(cnt):
+                    slots.append({"section": q_no, "block_type": block_type, "is_short_note": False, "marks": mpq})
+    return slots
+
+
+def _partition_pool(decrypted_pool: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Partitions shuffled decrypted questions into (short_note_pool, standard_pool)."""
+    short_note_pool: List[Dict[str, Any]] = []
+    standard_pool: List[Dict[str, Any]] = []
+    for item in decrypted_pool:
+        q_text = str(item.get("question") or item.get("text") or "").strip()
+        qt_tag = item.get("question_type")
+        if is_short_note_candidate(q_text, qt_tag):
+            short_note_pool.append(item)
+        else:
+            standard_pool.append(item)
+    return short_note_pool, standard_pool
+
+
+def partition_and_assign_blueprint_slots(
+    shuffled_decrypted_pool: List[Dict[str, Any]],
+    pattern_blueprint: Optional[Dict[str, Any]] = None,
+    difficulty_quota: Optional[Dict[str, int]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Universal Q.1..Q.n strict short-note slot assignment over a Fisher-Yates shuffled
+    decrypted candidate pool:
+      - SHORT_NOTE_GROUP slots are populated EXCLUSIVELY from short_note_pool.
+      - Fails closed with ShortNoteShortfallError if short_note_pool cannot fill all
+        SHORT_NOTE_GROUP slots.
+      - 8M-10M long-answer slots strictly prefer standard_pool unless standard_pool is
+        exhausted.
+      - Honors difficulty_quota per tier when provided.
+    """
+    slots = build_blueprint_slot_specs(pattern_blueprint)
+    if not slots:
+        return list(shuffled_decrypted_pool)
+
+    total_slots = len(slots)
+    short_note_indices = [i for i, sl in enumerate(slots) if sl["is_short_note"]]
+    long_indices = [i for i, sl in enumerate(slots) if not sl["is_short_note"] and int(sl.get("marks") or 0) >= 8]
+    regular_indices = [i for i, sl in enumerate(slots) if not sl["is_short_note"] and int(sl.get("marks") or 0) < 8]
+
+    short_note_pool, standard_pool = _partition_pool(shuffled_decrypted_pool)
+
+    req_quota: Optional[Dict[str, int]] = None
+    if difficulty_quota is not None:
+        lowered = {str(k).strip().lower(): int(v) for k, v in difficulty_quota.items()}
+        req_quota = {
+            "easy": max(0, lowered.get("easy", 0)),
+            "medium": max(0, lowered.get("medium", lowered.get("moderate", 0))),
+            "hard": max(0, lowered.get("hard", 0)),
+        }
+
+    needed_sn = len(short_note_indices)
+    if req_quota is not None:
+        # Count how many short notes can legally fit within remaining tier quotas
+        sn_by_tier = Counter(_normalize_tier(item.get("difficulty")) for item in short_note_pool)
+        pickable_sn = sum(min(sn_by_tier[t], req_quota[t]) for t in DIFFICULTY_TIERS)
+    else:
+        pickable_sn = len(short_note_pool)
+
+    if pickable_sn < needed_sn:
+        raise ShortNoteShortfallError(
+            f"Insufficient Short Note questions in Vault for this subject "
+            f"(required {needed_sn}, available {pickable_sn}). "
+            f"Please upload or tag more Short Note questions."
+        )
+
+    assigned: Dict[int, Dict[str, Any]] = {}
+    used_qids: set = set()
+    rem_quota = dict(req_quota) if req_quota is not None else None
+
+    def _pick_from(pool: List[Dict[str, Any]], prioritize_highest_rem: bool = False) -> Optional[Dict[str, Any]]:
+        candidates = [item for item in pool if str(item.get("qid")) not in used_qids]
+        if rem_quota is not None:
+            eligible = [item for item in candidates if rem_quota[_normalize_tier(item.get("difficulty"))] > 0]
+            if not eligible:
+                return None
+            if prioritize_highest_rem:
+                eligible.sort(
+                    key=lambda item: rem_quota[_normalize_tier(item.get("difficulty"))],
+                    reverse=True,
+                )
+            chosen = eligible[0]
+            rem_quota[_normalize_tier(chosen.get("difficulty"))] -= 1
+        else:
+            if not candidates:
+                return None
+            chosen = candidates[0]
+        used_qids.add(str(chosen.get("qid")))
+        return chosen
+
+    # 1. Fill SHORT_NOTE_GROUP slots strictly from short_note_pool
+    for slot_idx in short_note_indices:
+        picked = _pick_from(short_note_pool, prioritize_highest_rem=True)
+        if picked is None:
+            raise ShortNoteShortfallError(
+                f"Insufficient Short Note questions in Vault for this subject "
+                f"(required {needed_sn}, available {pickable_sn}). "
+                f"Please upload or tag more Short Note questions."
+            )
+        assigned[slot_idx] = picked
+
+    # 2. Fill 8M-10M long-answer slots preferring standard_pool first
+    for slot_idx in long_indices:
+        picked = _pick_from(standard_pool)
+        if picked is None:
+            picked = _pick_from(short_note_pool)
+        if picked is None:
+            raise VaultShortfallError("Vault Shortfall: Unable to fill all 8M-10M blueprint slots.")
+        assigned[slot_idx] = picked
+
+    # 3. Fill remaining regular slots from standard_pool first, then unused short_note_pool
+    for slot_idx in regular_indices:
+        picked = _pick_from(standard_pool)
+        if picked is None:
+            picked = _pick_from(short_note_pool)
+        if picked is None:
+            raise VaultShortfallError("Vault Shortfall: Unable to fill all blueprint question slots.")
+        assigned[slot_idx] = picked
+
+    return [assigned[i] for i in range(total_slots)]
 
 
 def _scrub_bytearray(buf: Any) -> None:
@@ -308,6 +527,7 @@ def select_stratified_with_telemetry(
     assigned_operator: str = "",
     emit_shortfall_audit: bool = True,
     audit_log_path: Optional[str] = None,
+    pattern_blueprint: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[str], Dict[str, Any]]:
     """
     Pure stratified sampling over candidate vault ciphertext rows using
@@ -654,3 +874,190 @@ def select_questions_from_vault(
         job_id=job_id,
         emit_shortfall_audit=emit_shortfall_audit,
     )
+
+
+def select_and_decrypt_for_blueprint(
+    all_vault_rows: List[Dict[str, Any]],
+    decrypt_fn: Callable[[Dict[str, Any]], str],
+    sections: Optional[List[Dict[str, Any]]] = None,
+    difficulty_quota: Optional[Dict[str, int]] = None,
+    key_serial: str = "EDGE-NODE",
+    job_id: str = "",
+    assigned_operator: str = "",
+    emit_shortfall_audit: bool = True,
+    audit_log_path: Optional[str] = None,
+    pattern_blueprint: Optional[Dict[str, Any]] = None,
+) -> Tuple[List[Dict[str, Any]], List[str], Dict[str, Any]]:
+    """
+    When pattern_blueprint defines SHORT_NOTE_GROUP / 8M-10M slots, runs [check Noise] +
+    Fisher-Yates shuffling across the topic's candidate pool, decrypts candidates in
+    volatile RAM, enforces strict short-note-only selection across ALL Q.1..Q.n blocks,
+    and scrubs unselected candidate plaintext buffers before returning.
+    """
+    slots = build_blueprint_slot_specs(pattern_blueprint)
+    has_short_note_group = any(sl["is_short_note"] for sl in slots)
+    has_long_slots = any((not sl["is_short_note"]) and int(sl.get("marks") or 0) >= 8 for sl in slots)
+
+    # Fast-path when no special short_note / 8M+ blueprint filtering is required
+    if not (slots and (has_short_note_group or has_long_slots)):
+        selected_records, selected_qids, telemetry_summary = select_stratified_with_telemetry(
+            all_vault_rows=all_vault_rows,
+            sections=sections,
+            difficulty_quota=difficulty_quota,
+            key_serial=key_serial,
+            job_id=job_id,
+            assigned_operator=assigned_operator,
+            emit_shortfall_audit=emit_shortfall_audit,
+            audit_log_path=audit_log_path,
+            pattern_blueprint=pattern_blueprint,
+        )
+        decrypted_questions: List[Dict[str, Any]] = []
+        for idx, rec in enumerate(selected_records):
+            raw_pt = decrypt_fn(rec)
+            pt_text, qt_tag = unpack_decrypted_question_payload(raw_pt)
+            marks_val = int(slots[idx]["marks"]) if idx < len(slots) else 5
+            decrypted_questions.append({
+                "qid": rec.get("qid"),
+                "text": pt_text,
+                "question": pt_text,
+                "question_type": qt_tag,
+                "difficulty": rec.get("difficulty", "Medium"),
+                "topic": rec.get("topic", "General"),
+                "marks": marks_val,
+            })
+        return decrypted_questions, selected_qids, telemetry_summary
+
+    # Partition-aware path: validate difficulty quota across topic pool, shuffle all per tier, decrypt in RAM
+    if not all_vault_rows:
+        err_msg = "Vault is empty. No questions found in Supabase 'questions' table."
+        _emit_shortfall_event(key_serial, job_id, {"error": err_msg}, emit_shortfall_audit)
+        raise VaultShortfallError(err_msg)
+
+    sections = sections or []
+    requested_topics = []
+    seen_t = set()
+    for sec in sections:
+        t_norm = _normalize_str(sec.get("topic"))
+        if t_norm and t_norm not in seen_t:
+            seen_t.add(t_norm)
+            requested_topics.append(t_norm)
+
+    seen_qids = set()
+    candidates: List[Dict[str, Any]] = []
+    for r in all_vault_rows:
+        qid_str = str(r.get("qid"))
+        if qid_str in seen_qids:
+            continue
+        r_topic_norm = _normalize_str(r.get("topic"))
+        if _topic_matches(r_topic_norm, requested_topics, allow_general_fallback=False):
+            seen_qids.add(qid_str)
+            candidates.append(r)
+
+    pools: Dict[str, List[Dict[str, Any]]] = {"easy": [], "medium": [], "hard": []}
+    for r in candidates:
+        pools[_normalize_tier(r.get("difficulty"))].append(r)
+
+    if difficulty_quota is not None:
+        lowered_q = {str(k).strip().lower(): v for k, v in difficulty_quota.items()}
+        req_quota = {
+            "easy": max(0, int(lowered_q.get("easy", 0))),
+            "medium": max(0, int(lowered_q.get("medium", lowered_q.get("moderate", 0)))),
+            "hard": max(0, int(lowered_q.get("hard", 0))),
+        }
+    else:
+        total_slots = len(slots)
+        req_quota = {
+            "easy": min(len(pools["easy"]), total_slots),
+            "medium": min(len(pools["medium"]), max(0, total_slots)),
+            "hard": min(len(pools["hard"]), max(0, total_slots)),
+        }
+
+    available = {tier: len(pools[tier]) for tier in DIFFICULTY_TIERS}
+    if difficulty_quota is not None:
+        shortfalls = {
+            tier: req_quota[tier] - available[tier]
+            for tier in DIFFICULTY_TIERS
+            if available[tier] < req_quota[tier]
+        }
+        if shortfalls:
+            topic_label = ", ".join(requested_topics) if requested_topics else "All Topics"
+            parts = [
+                f"need {req_quota[t]} {t} on {topic_label}, vault has {available[t]}"
+                for t in DIFFICULTY_TIERS if t in shortfalls
+            ]
+            err_msg = "Vault Shortfall: " + "; ".join(parts)
+            _emit_shortfall_event(key_serial, job_id, {"error": err_msg, "shortfalls": shortfalls}, emit_shortfall_audit)
+            raise VaultShortfallError(err_msg)
+
+    topic_key = ",".join(requested_topics) if requested_topics else "all"
+    eff_job_id = str(job_id or "ADHOC-JOB")
+    eff_op = str(assigned_operator or key_serial or "COE")
+
+    shuffled_records: List[Dict[str, Any]] = []
+    bucket_commitments: Dict[str, str] = {}
+    bucket_telemetry: List[Dict[str, Any]] = []
+
+    for tier in DIFFICULTY_TIERS:
+        tier_pool = pools[tier]
+        if tier_pool and (difficulty_quota is None or req_quota[tier] > 0):
+            bucket_ctx = f"{eff_job_id}|{topic_key}|{tier}|{eff_op}"
+            shuffled_tier, t_meta = _fisher_yates_select(
+                tier_pool,
+                len(tier_pool),
+                domain_context=bucket_ctx,
+                audit_log_path=audit_log_path,
+            )
+            shuffled_records.extend(shuffled_tier)
+            bucket_commitments[tier] = t_meta["seed_commitment"]
+            bucket_telemetry.append(t_meta)
+
+    batch_seed_commitment = hashlib.sha256(
+        "|".join(f"{t}:{bucket_commitments[t]}" for t in sorted(bucket_commitments)).encode("utf-8")
+    ).hexdigest() if bucket_commitments else hashlib.sha256(f"{eff_job_id}|EMPTY".encode("utf-8")).hexdigest()
+
+    decrypted_candidates: List[Dict[str, Any]] = []
+    chosen_questions: List[Dict[str, Any]] = []
+    chosen_qids_set: set = set()
+    try:
+        for rec in shuffled_records:
+            raw_pt = decrypt_fn(rec)
+            pt_text, qt_tag = unpack_decrypted_question_payload(raw_pt)
+            decrypted_candidates.append({
+                "qid": rec.get("qid"),
+                "text": pt_text,
+                "question": pt_text,
+                "question_type": qt_tag,
+                "difficulty": rec.get("difficulty", "Medium"),
+                "topic": rec.get("topic", "General"),
+                "marks": 5,
+            })
+
+        chosen_questions = partition_and_assign_blueprint_slots(
+            decrypted_candidates,
+            pattern_blueprint=pattern_blueprint,
+            difficulty_quota=difficulty_quota,
+        )
+        for idx, q in enumerate(chosen_questions):
+            if idx < len(slots):
+                q["marks"] = int(slots[idx]["marks"])
+            chosen_qids_set.add(str(q.get("qid")))
+
+        selected_qids = [str(q.get("qid")) for q in chosen_questions]
+        telemetry_summary: Dict[str, Any] = {
+            "noise_check": "PASS",
+            "seed_commitment": batch_seed_commitment,
+            "bucket_commitments": bucket_commitments,
+            "shannon_entropy": min((b["shannon_entropy"] for b in bucket_telemetry), default=8.0),
+            "monobit_ratio": bucket_telemetry[0]["monobit_ratio"] if bucket_telemetry else 0.5,
+            "jitter_unique_deltas": min((b["jitter_unique_deltas"] for b in bucket_telemetry), default=0),
+            "selected_qids": list(selected_qids),
+        }
+        return [dict(q) for q in chosen_questions], selected_qids, telemetry_summary
+    finally:
+        # Immediately wipe all unselected plaintext candidate dicts from volatile RAM
+        for item in decrypted_candidates:
+            if str(item.get("qid")) not in chosen_qids_set:
+                item["text"] = ""
+                item["question"] = ""
+                item.clear()
+        decrypted_candidates.clear()

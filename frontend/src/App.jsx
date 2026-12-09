@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Toaster, toast } from 'react-hot-toast';
 import { api, setOperatorToken } from './lib/api';
+import CoePatternBuilder, { BUILTIN_PATTERN_PRESETS, formatPatternSummaryChip, getPatternMaxMarks, getPatternTotalSubquestions, getSectionQuestionCount, normalizePatternShape } from './components/CoePatternBuilder';
 import './App.css';
 
 // ── ICON MAP ──────────────────────────────────────────────────────────────────
@@ -132,6 +133,8 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
   });
   const [opPreviewJobId, setOpPreviewJobId] = useState('');
   const [opPreviewPdfUrl, setOpPreviewPdfUrl] = useState('');
+  const [preflightResult, setPreflightResult] = useState(null);
+  const [preflightingJobId, setPreflightingJobId] = useState('');
   const opPreviewUrlRef = React.useRef('');
 
   const closeOperatorPreview = useCallback(() => {
@@ -269,6 +272,23 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
     }
   };
 
+  const handlePreflightJob = async () => {
+    if (!confirmJob || !confirmPassword) return;
+    setPreflightingJobId(confirmJob.job_id);
+    setErrorMsg('');
+    try {
+      const res = await api.preflightOperatorJob(confirmJob.job_id, confirmPassword);
+      setPreflightResult(res);
+      toast.success(`Preflight: ${res.pages_per_copy} page(s)/copy · ${res.total_sheets_duplex} duplex sheet(s)`);
+    } catch (err) {
+      const errText = err.message || 'Page estimation preflight failed';
+      setErrorMsg(errText);
+      toast.error(errText);
+    } finally {
+      setPreflightingJobId('');
+    }
+  };
+
   const handleConfirmPrint = async (e) => {
     e.preventDefault();
     const usePreview = Boolean(printerCaps.test_preview_enabled && (selectedIsPdfDownload || printers.length === 0));
@@ -287,9 +307,10 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
         <div
           className="modal-overlay"
           onClick={() => {
-            if (!printingJobId) {
+            if (!printingJobId && !preflightingJobId) {
               setConfirmJob(null);
               setConfirmPassword('');
+              setPreflightResult(null);
             }
           }}
         >
@@ -374,17 +395,78 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
                 />
               </div>
 
+              {preflightResult && preflightResult.job_id === confirmJob.job_id && (
+                <div style={{
+                  background: '#F0F9FF',
+                  border: '1.5px solid #7DD3FC',
+                  borderRadius: 10,
+                  padding: '10px 12px',
+                  fontSize: 12,
+                  color: '#0C4A6E',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6
+                }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontWeight: 800 }}>
+                    <span>📏 Exact A4 Preflight Estimate ({preflightResult.paper_size})</span>
+                    <span style={{ color: '#0369A1' }}>{preflightResult.pages_per_copy} {preflightResult.pages_per_copy === 1 ? 'Page' : 'Pages'}/Copy</span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, textAlign: 'center', fontSize: 11.5 }}>
+                    <div style={{ background: '#FFFFFF', borderRadius: 6, padding: '4px 6px', border: '1px solid #BAE6FD', fontWeight: 700 }}>
+                      Copies: {preflightResult.copies}
+                    </div>
+                    <div style={{ background: '#FFFFFF', borderRadius: 6, padding: '4px 6px', border: '1px solid #BAE6FD', fontWeight: 700 }}>
+                      Single-Sided: {preflightResult.total_pages_single_sided} pgs
+                    </div>
+                    <div style={{ background: '#FFFFFF', borderRadius: 6, padding: '4px 6px', border: '1px solid #BAE6FD', fontWeight: 700 }}>
+                      Duplex Sheets: {preflightResult.total_sheets_duplex}
+                    </div>
+                  </div>
+                  {preflightResult.has_odd_page_warning && (
+                    <div style={{
+                      background: '#FEF3C7',
+                      color: '#92400E',
+                      border: '1px solid #FCD34D',
+                      borderRadius: 6,
+                      padding: '5px 8px',
+                      fontSize: 11,
+                      fontWeight: 700
+                    }}>
+                      ⚠️ Odd page count per copy — final reverse side will remain blank when duplex printing.
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div style={{ display: 'flex', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 8 }}>
                 <button
                   type="button"
                   className="btn btn-ghost"
-                  disabled={Boolean(printingJobId)}
+                  disabled={Boolean(printingJobId) || Boolean(preflightingJobId)}
                   onClick={() => {
                     setConfirmJob(null);
                     setConfirmPassword('');
+                    setPreflightResult(null);
                   }}
                 >
                   Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={Boolean(printingJobId) || Boolean(preflightingJobId) || !confirmPassword}
+                  onClick={handlePreflightJob}
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 800,
+                    padding: '9px 12px',
+                    borderRadius: 10,
+                    border: '1px solid #7DD3FC',
+                    color: '#0369A1',
+                    background: '#F0F9FF',
+                  }}
+                >
+                  {preflightingJobId ? '📏 Estimating...' : '📏 Estimate Pages'}
                 </button>
                 <button
                   type="button"
@@ -588,6 +670,17 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
                       🖨️ {job.copies} {job.copies === 1 ? 'Copy' : 'Copies'}
                     </span>
                     <span style={{
+                      background: '#F0F9FF',
+                      color: '#0369A1',
+                      border: '1px solid #BAE6FD',
+                      padding: '2px 8px',
+                      borderRadius: 6,
+                      fontSize: 10.5,
+                      fontWeight: 800
+                    }}>
+                      📄 Est. ~{job.estimated_pages_per_copy ?? 1} {(job.estimated_pages_per_copy ?? 1) === 1 ? 'pg' : 'pgs'}/copy · {job.estimated_total_sheets ?? job.copies} sheets
+                    </span>
+                    <span style={{
                       background: isCompleted ? '#F0FDF4' : '#FEF3C7',
                       color: isCompleted ? '#15803D' : '#B45309',
                       padding: '2px 8px',
@@ -680,6 +773,7 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
                     disabled={isCompleted || Boolean(printingJobId) || job.signature_valid === false}
                     onClick={() => {
                       setConfirmPassword('');
+                      setPreflightResult(null);
                       setConfirmJob(job);
                       fetchPrinters();
                     }}
@@ -1274,6 +1368,8 @@ export default function App() {
   const [selectedCo, setSelectedCo] = useState('All');
   const [durationStr, setDurationStr] = useState("1 Hour");
   const [autoDurationEnabled, setAutoDurationEnabled] = useState(true);
+  const [coeActivePattern, setCoeActivePattern] = useState(null);
+  const [patternSyncTick, setPatternSyncTick] = useState(0);
 
   // Modern Interface Theme State: 'edtech' (Studyhub Mint) | 'bento' | 'light' | 'emerald' | 'indigo' | 'dark'
   const [theme, setTheme] = useState(() => {
@@ -1396,8 +1492,8 @@ export default function App() {
 
   // Admin tabs (COE Console: Department Submissions, Blueprint, Blind Vault, Entropy & Server, Edge Print Node, Queued Print Jobs, Backtracking Engine)
   const adminTabs = [
-    { id: 'submissions', label: 'Department Submissions', title: 'Department Submissions', icon: '📁' },
-    { id: 'blueprint',   label: 'Exam Blueprint',         title: 'Exam Blueprint',         icon: '📐' },
+    { id: 'submissions', label: 'Department Submissions',    title: 'Department Submissions',    icon: '📁' },
+    { id: 'blueprint',   label: 'Paper Pattern & Preview',   title: 'Paper Pattern & Preview',   icon: '📐' },
     { id: 'vault',       label: 'Blind Vault Registry',   title: 'Blind Vault Registry',   icon: '🔐' },
     { id: 'entropy',     label: 'Entropy & Server',       title: 'Entropy & Server',       icon: '🎲' },
     { id: 'edge',        label: 'Edge Print Node',        title: 'Edge Print Node',        icon: '🖨️' },
@@ -1816,7 +1912,7 @@ export default function App() {
           <div className="academic-topbar">
             <h1 className="academic-page-title">
               {activeTab === 'submissions' && 'Department Submissions & Faculty Matrix'}
-              {activeTab === 'blueprint' && 'Master Exam Blueprint & Scheme'}
+              {activeTab === 'blueprint' && 'Paper Pattern & Preview'}
               {activeTab === 'vault' && 'Cryptographic Blind Vault Registry'}
               {activeTab === 'entropy' && 'Physical Entropy & Noise Server'}
               {activeTab === 'edge' && 'Edge Print Node & Physical Key Provisioning'}
@@ -1897,7 +1993,7 @@ export default function App() {
                   onClick={() => setActiveTab('blueprint')}
                 >
                   <span>📐</span>
-                  <span>Master Blueprint</span>
+                  <span>Paper Pattern &amp; Preview</span>
                 </button>
                 <button
                   type="button"
@@ -2026,6 +2122,12 @@ export default function App() {
                   vaultStats={vaultStats}
                   controllerSubject={controllerSubject}
                   selectedMarks={selectedMarks}
+                  sharedPattern={coeActivePattern}
+                  onSharedPatternChange={setCoeActivePattern}
+                  onPatternSaved={(savedBp) => {
+                    if (savedBp) setCoeActivePattern(savedBp);
+                    setPatternSyncTick(t => t + 1);
+                  }}
                 />
               )}
               {activeTab === 'vault' && (
@@ -2097,6 +2199,10 @@ export default function App() {
                   autoDurationEnabled={autoDurationEnabled}
                   setAutoDurationEnabled={setAutoDurationEnabled}
                   currentUser={currentUser}
+                  onOpenPatternTab={() => setActiveTab('blueprint')}
+                  sharedPattern={coeActivePattern}
+                  onSharedPatternChange={setCoeActivePattern}
+                  patternSyncTick={patternSyncTick}
                 />
               )}
               {activeTab === 'queue' && (
@@ -4853,8 +4959,32 @@ function IngestionTab({
                           {q.q_label ? `Q.${q.q_label}` : (q.question_number ? `Q.${q.question_number}` : `Question #${idx + 1}`)} [{q.question_id || `Q-${idx+1}`}]
                         </span>
                         <span className="tag" style={{ background: 'rgba(168, 85, 247, 0.15)', color: '#c084fc', border: '1px solid rgba(168, 85, 247, 0.3)', fontSize: 10.5, fontWeight: 700 }}>
-                          🏷️ {q.question_type || 'Theoretical'}
+                          🏷️ {q.pedagogical_type || (q.question_type === 'short_note' ? 'Short Note' : q.question_type === 'standard' ? 'Standard' : (q.question_type || 'Theoretical'))}
                         </span>
+                        <label
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            padding: '2px 8px',
+                            borderRadius: 999,
+                            fontSize: 10.5,
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                            background: q.question_type === 'short_note' ? 'rgba(16, 185, 129, 0.16)' : 'rgba(148, 163, 184, 0.12)',
+                            color: q.question_type === 'short_note' ? '#10b981' : 'var(--text-muted)',
+                            border: `1px solid ${q.question_type === 'short_note' ? 'rgba(16, 185, 129, 0.4)' : 'rgba(148, 163, 184, 0.28)'}`,
+                          }}
+                          title="Tag or untag question as Short Note for SHORT_NOTE_GROUP exam sections"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={q.question_type === 'short_note'}
+                            onChange={e => updateQuestion(idx, 'question_type', e.target.checked ? 'short_note' : 'standard')}
+                            style={{ accentColor: '#10b981', margin: 0, cursor: 'pointer' }}
+                          />
+                          📝 Short Note
+                        </label>
                         <span className="tag" style={{ background: 'rgba(245, 158, 11, 0.15)', color: '#fbbf24', border: '1px solid rgba(245, 158, 11, 0.3)', fontSize: 10.5, fontWeight: 700 }} title="Calibrated Multi-Factor Score (0-100)">
                           🎯 Score: {q.difficulty_score !== undefined ? `${q.difficulty_score}/100` : (q.difficulty === 'Hard' ? '75/100' : q.difficulty === 'Medium' ? '50/100' : '25/100')}
                         </span>
@@ -4996,7 +5126,7 @@ function IngestionTab({
                     />
 
                     {/* Interactive MCQ Options & Official Answer Key Selector */}
-                    {((q.options && q.options.length > 0) || q.question_type === 'MCQ' || paperFormatMode === 'mcq') && (
+                    {((q.options && q.options.length > 0) || q.pedagogical_type === 'MCQ' || q.question_type === 'MCQ' || paperFormatMode === 'mcq') && (
                       <div style={{
                         marginTop: 10,
                         background: 'rgba(124, 58, 237, 0.04)',
@@ -5208,9 +5338,20 @@ function IngestionTab({
                       <tr key={idx}>
                         <td style={{ textAlign: 'center', fontWeight: 800, color: 'var(--cyan)' }}>
                           <div>{q.q_label ? `Q.${q.q_label}` : `${idx + 1}`}</div>
-                          {q.question_type && (
-                            <div style={{ fontSize: 9.5, color: '#c084fc', fontWeight: 700, marginTop: 2 }}>{q.question_type}</div>
+                          {(q.pedagogical_type || q.question_type) && (
+                            <div style={{ fontSize: 9.5, color: '#c084fc', fontWeight: 700, marginTop: 2 }}>
+                              {q.pedagogical_type || q.question_type}
+                            </div>
                           )}
+                          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 9.5, fontWeight: 800, color: q.question_type === 'short_note' ? '#10b981' : 'var(--text-muted)', marginTop: 3, cursor: 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              checked={q.question_type === 'short_note'}
+                              onChange={e => updateQuestion(idx, 'question_type', e.target.checked ? 'short_note' : 'standard')}
+                              style={{ accentColor: '#10b981', margin: 0 }}
+                            />
+                            Short Note
+                          </label>
                           {q.needs_review && (
                             <div style={{ fontSize: 9, color: '#f87171', fontWeight: 800, marginTop: 2 }}>⚠️ Review</div>
                           )}
@@ -6157,1332 +6298,83 @@ function AutonomousPaperView({
   );
 }
 
-// ── BLUEPRINT TAB (SECTIONS & DIFFICULTY BALANCE) ──────────────────────────────
-function BlueprintTab({ addLog, serverOnline, vaultStats, controllerSubject, selectedMarks }) {
-  const [subject, setSubject] = useState(controllerSubject || vaultStats?.subjects?.[0] || 'Information Retrieval');
-  const [saving, setSaving] = useState(false);
-  const [difficultyMix, setDifficultyMix] = useState({ Easy: 2, Medium: 3, Hard: 1 });
-  const [bloomMix, setBloomMix] = useState({
-    'L1-Remember': 1,
-    'L2-Understand': 3,
-    'L3-Apply': 2,
-    'L4-Analyze': 0,
-    'L5-Evaluate': 0,
-    'L6-Create': 0,
-  });
-  const [coMix, setCoMix] = useState({
-    'CO1': 40,
-    'CO2': 35,
-    'CO3': 25,
-    'CO4': 0,
-    'CO5': 0,
-    'CO6': 0,
-  });
-  const [showAdvancedSectionSettings, setShowAdvancedSectionSettings] = useState(false);
-  const [showObeDetails, setShowObeDetails] = useState(false);
-  const [sections, setSections] = useState([
-    {
-      section_id: 'sec_1',
-      name: 'Q.1',
-      title: 'COMPULSORY SHORT QUESTIONS',
-      instructions: 'Question No. 1 is compulsory. Answer all sub-parts (a, b, c) [2M + 2M + 1M = 5 Marks].',
-      compulsory: true,
-      has_subparts: true,
-      subparts: [
-        { label: 'a', marks: 2 },
-        { label: 'b', marks: 2 },
-        { label: 'c', marks: 1 }
-      ],
-      total_questions: 3,
-      marks_per_question: 2
-    },
-    {
-      section_id: 'sec_2',
-      name: 'Q.2 – Q.5',
-      title: 'DESCRIPTIVE / MODULE QUESTIONS (CHOICE)',
-      instructions: 'Answer ANY THREE questions out of Q.2 to Q.5 (Each carries 5 Marks).',
-      compulsory: false,
-      has_subparts: false,
-      total_questions: 4,
-      attempt_questions: 3,
-      marks_per_question: 5
-    }
-  ]);
+// ── BLUEPRINT TAB (COE PAPER PATTERN BUILDER & PRESET MANAGER) ──────────────────
+function BlueprintTab({
+  addLog,
+  serverOnline,
+  vaultStats,
+  controllerSubject,
+  sharedPattern = null,
+  onSharedPatternChange = null,
+  onPatternSaved = null,
+}) {
+  const [subject, setSubject] = useState(controllerSubject || vaultStats?.subjects?.[0] || 'Data Mining & Analytics');
+  const [localPattern, setLocalPattern] = useState(() =>
+    normalizePatternShape(sharedPattern || BUILTIN_PATTERN_PRESETS[0], subject)
+  );
+  const pattern = sharedPattern || localPattern;
+  const handlePatternUpdate = (nextPat) => {
+    setLocalPattern(nextPat);
+    onSharedPatternChange?.(nextPat);
+  };
 
   useEffect(() => {
-    if (controllerSubject) {
-      setSubject(controllerSubject);
-    }
+    if (controllerSubject) setSubject(controllerSubject);
   }, [controllerSubject]);
 
   useEffect(() => {
-    if (serverOnline && subject) {
-      api.getBlueprint(subject)
-        .then(res => {
-          if (res.blueprint) {
-            const rawSections = res.blueprint.sections || [];
-            // Validate that the stored blueprint conforms to an active scheme (20M IA, 60M ESE, or 80M ESE)
-            const calcTotal = rawSections.reduce((sum, s) => {
-              if (s.has_subparts && Array.isArray(s.subparts) && s.subparts.length > 0) {
-                return sum + s.subparts.reduce((subSum, sp) => subSum + (Number(sp.marks) || 0), 0);
-              }
-              const qCount = s.attempt_questions ? Number(s.attempt_questions) : (Number(s.total_questions) || 0);
-              return sum + (Number(s.marks_per_question) || 0) * qCount;
-            }, 0);
+    if (!serverOnline || !subject || sharedPattern) return;
+    api.getBlueprint(subject)
+      .then(res => {
+        if (res?.blueprint) {
+          const norm = normalizePatternShape(res.blueprint, subject);
+          setLocalPattern(norm);
+          onSharedPatternChange?.(norm);
+        }
+      })
+      .catch(() => {});
+  }, [serverOnline, subject, sharedPattern, onSharedPatternChange]);
 
-            if (rawSections.length > 0 && (calcTotal === 20 || calcTotal === 60 || calcTotal === 80)) {
-              setSections(rawSections);
-            } else {
-              // Automatically default to the official 20M Autonomous IA scheme
-              load20MarkIaPreset();
-            }
-            if (res.blueprint.difficulty_mix) setDifficultyMix(res.blueprint.difficulty_mix);
-            if (res.blueprint.bloom_mix) setBloomMix(res.blueprint.bloom_mix);
-            if (res.blueprint.co_mix) setCoMix(res.blueprint.co_mix);
-          }
-        })
-        .catch(() => {});
-    }
-  }, [serverOnline, subject]);
-
-  const updateSection = (idx, field, val) => {
-    setSections(prev => prev.map((s, i) => i === idx ? { ...s, [field]: val } : s));
-  };
-
-  const removeSection = (idx) => {
-    setSections(prev => prev.filter((_, i) => i !== idx));
-  };
-
-  const addSection = () => {
-    const nextNum = sections.length + 1;
-    setSections(prev => [
-      ...prev,
-      {
-        section_id: `sec_${nextNum}`,
-        name: `Q.${nextNum}`,
-        title: `SECTION ${nextNum}`,
-        instructions: 'Attempt questions from this section.',
-        has_subparts: false,
-        marks_per_question: 5,
-        total_questions: 1,
-        attempt_questions: 1,
-        compulsory: false
-      }
-    ]);
-  };
-
-  const toggleSubpartsMode = (idx) => {
-    setSections(prev => prev.map((s, i) => {
-      if (i !== idx) return s;
-      const willHaveSubparts = !s.has_subparts;
-      if (willHaveSubparts) {
-        const defaultSubparts = s.subparts && s.subparts.length > 0
-          ? s.subparts
-          : [
-              { label: 'a', marks: 2 },
-              { label: 'b', marks: 2 },
-              { label: 'c', marks: 1 }
-            ];
-        return {
-          ...s,
-          has_subparts: true,
-          subparts: defaultSubparts,
-          total_questions: defaultSubparts.length
-        };
-      } else {
-        return {
-          ...s,
-          has_subparts: false
-        };
-      }
-    }));
-  };
-
-  const updateSubpartMarks = (secIdx, spIdx, marks) => {
-    const numericMarks = Math.max(1, parseInt(marks) || 1);
-    setSections(prev => prev.map((s, i) => {
-      if (i !== secIdx) return s;
-      const updated = (s.subparts || []).map((sp, j) => j === spIdx ? { ...sp, marks: numericMarks } : sp);
-      return { ...s, subparts: updated, total_questions: updated.length };
-    }));
-  };
-
-  const addSubpart = (secIdx) => {
-    setSections(prev => prev.map((s, i) => {
-      if (i !== secIdx) return s;
-      const curr = s.subparts || [];
-      const nextLetter = String.fromCharCode(97 + curr.length);
-      const updated = [...curr, { label: nextLetter, marks: 2 }];
-      return { ...s, subparts: updated, total_questions: updated.length };
-    }));
-  };
-
-  const removeSubpart = (secIdx, spIdx) => {
-    setSections(prev => prev.map((s, i) => {
-      if (i !== secIdx) return s;
-      const filtered = (s.subparts || []).filter((_, j) => j !== spIdx);
-      const updated = filtered.map((sp, idx) => ({ ...sp, label: String.fromCharCode(97 + idx) }));
-      return { ...s, subparts: updated, total_questions: updated.length };
-    }));
-  };
-
-  const applySubpartsPreset = (secIdx, presetType) => {
-    setSections(prev => prev.map((s, i) => {
-      if (i !== secIdx) return s;
-      let newSubparts = [];
-      let newInst = s.instructions;
-      if (presetType === '2_2_1') {
-        newSubparts = [
-          { label: 'a', marks: 2 },
-          { label: 'b', marks: 2 },
-          { label: 'c', marks: 1 }
-        ];
-        newInst = 'Question No. 1 is compulsory. Answer all sub-parts (a, b, c) [2M + 2M + 1M = 5 Marks].';
-      } else if (presetType === '2_2') {
-        newSubparts = [
-          { label: 'a', marks: 2 },
-          { label: 'b', marks: 2 }
-        ];
-        newInst = 'Answer both sub-questions (a, b) [2M + 2M = 4 Marks].';
-      } else if (presetType === '1_1_1') {
-        newSubparts = [
-          { label: 'a', marks: 1 },
-          { label: 'b', marks: 1 },
-          { label: 'c', marks: 1 }
-        ];
-        newInst = 'Answer all sub-parts (a, b, c) [1M + 1M + 1M = 3 Marks].';
-      }
-      return {
-        ...s,
-        has_subparts: true,
-        subparts: newSubparts,
-        total_questions: newSubparts.length,
-        instructions: newInst
-      };
-    }));
-  };
-
-  const applyChoicePreset = (secIdx, attemptCount = 3, totalCount = 4, marksPerQ = 5) => {
-    setSections(prev => prev.map((s, i) => {
-      if (i !== secIdx) return s;
-      const endQ = totalCount === 5 ? 'Q.6' : 'Q.5';
-      return {
-        ...s,
-        name: `Q.2 – ${endQ}`,
-        title: `DESCRIPTIVE QUESTIONS (CHOICE: ATTEMPT ${attemptCount} OF ${totalCount})`,
-        compulsory: false,
-        has_subparts: false,
-        total_questions: totalCount,
-        attempt_questions: attemptCount,
-        marks_per_question: marksPerQ,
-        instructions: `Answer ANY ${attemptCount} questions out of Q.2 to ${endQ} (Each carries ${marksPerQ} Marks).`
-      };
-    }));
-    toast.success(`⚡ Set Section ${secIdx + 1}: Attempt any ${attemptCount} of ${totalCount} questions (${attemptCount * marksPerQ} Marks)!`);
-  };
-
-  const applySection1ChoicePreset = (attemptCount = 4, totalCount = 6, marksPerQ = 5) => {
-    setSections(prev => prev.map((s, i) => {
-      if (i !== 0) return s;
-      return {
-        ...s,
-        name: 'Q.1',
-        title: 'COMPULSORY SHORT QUESTIONS',
-        compulsory: true,
-        has_subparts: false,
-        total_questions: totalCount,
-        attempt_questions: attemptCount,
-        marks_per_question: marksPerQ,
-        instructions: `Question No. 1 is compulsory. Answer any ${attemptCount} questions out of ${totalCount} (Each carries ${marksPerQ} Marks).`
-      };
-    }));
-    toast.success(`⚡ Set Q.1: Answer any ${attemptCount} of ${totalCount} questions (${attemptCount * marksPerQ} Marks)!`);
-  };
-
-  const loadIaPreset = (attemptCount = 2) => {
-    const isAttempt2 = attemptCount === 2;
-    const choiceWeight = attemptCount * 5;
-    const totalExam = 5 + choiceWeight;
-
-    setSections([
-      {
-        section_id: 'sec_1',
-        name: 'Q.1',
-        title: 'COMPULSORY SHORT QUESTIONS',
-        instructions: 'Question No. 1 is compulsory. Answer all sub-parts (a, b, c) [2M + 2M + 1M = 5 Marks].',
-        compulsory: true,
-        has_subparts: true,
-        subparts: [
-          { label: 'a', marks: 2 },
-          { label: 'b', marks: 2 },
-          { label: 'c', marks: 1 }
-        ],
-        total_questions: 3,
-        marks_per_question: 2
-      },
-      {
-        section_id: 'sec_2',
-        name: 'Q.2 – Q.5',
-        title: `DESCRIPTIVE / MODULE QUESTIONS (CHOICE: ATTEMPT ${isAttempt2 ? '2' : '3'} OF 4)`,
-        instructions: `Answer ANY ${isAttempt2 ? 'TWO' : 'THREE'} questions out of Q.2, Q.3, Q.4, Q.5 (Each carries 5 Marks).`,
-        compulsory: false,
-        has_subparts: false,
-        total_questions: 4,
-        attempt_questions: attemptCount,
-        marks_per_question: 5
-      }
-    ]);
-    setDifficultyMix(isAttempt2 ? { Easy: 2, Medium: 2, Hard: 1 } : { Easy: 2, Medium: 3, Hard: 1 });
-    setBloomMix({
-      'L1-Remember': 1,
-      'L2-Understand': isAttempt2 ? 2 : 3,
-      'L3-Apply': 2,
-      'L4-Analyze': 0,
-      'L5-Evaluate': 0,
-      'L6-Create': 0,
-    });
-    setCoMix({
-      'CO1': 40,
-      'CO2': 35,
-      'CO3': 25,
-      'CO4': 0,
-      'CO5': 0,
-      'CO6': 0,
-    });
-    toast.success(`⚡ Loaded Autonomous IA Pattern: Q.1 (5M) + Attempt ${attemptCount} of Q.2-Q.5 @ 5M = ${totalExam} Marks Total!`);
-  };
-
-  const load20MarkIaPreset = () => loadIaPreset(3);
-
-  const load60MarkEsePreset = () => {
-    setSections([
-      {
-        section_id: 'sec_1',
-        name: 'Q.1',
-        title: 'COMPULSORY SHORT QUESTIONS',
-        instructions: 'Question No. 1 is compulsory. Answer any 3 questions out of 4 (Each carries 5 Marks).',
-        compulsory: true,
-        has_subparts: false,
-        total_questions: 4,
-        attempt_questions: 3,
-        marks_per_question: 5
-      },
-      {
-        section_id: 'sec_2',
-        name: 'Q.2 – Q.5',
-        title: 'DESCRIPTIVE MODULE QUESTIONS (CHOICE)',
-        instructions: 'Attempt ANY THREE questions out of Q.2, Q.3, Q.4, Q.5 (Each carries 15 Marks).',
-        compulsory: false,
-        has_subparts: false,
-        total_questions: 4,
-        attempt_questions: 3,
-        marks_per_question: 15
-      }
-    ]);
-    setDifficultyMix({ Easy: 3, Medium: 6, Hard: 3 });
-    setBloomMix({
-      'L1-Remember': 2,
-      'L2-Understand': 3,
-      'L3-Apply': 4,
-      'L4-Analyze': 2,
-      'L5-Evaluate': 1,
-      'L6-Create': 0,
-    });
-    setCoMix({
-      'CO1': 15,
-      'CO2': 15,
-      'CO3': 15,
-      'CO4': 15,
-      'CO5': 0,
-      'CO6': 0,
-    });
-    toast.success('⚡ Loaded 60M Autonomous ESE Pattern: Q.1 (15M) + Attempt 3 of Q.2-Q.5 @ 15M (45M) = 60 Marks Total!');
-  };
-
-  const load80MarkEsePreset = () => {
-    setSections([
-      {
-        section_id: 'sec_1',
-        name: 'Q.1',
-        title: 'COMPULSORY SHORT QUESTIONS',
-        instructions: 'Question No. 1 is compulsory. Answer any four questions out of six (Each carries 5 Marks).',
-        compulsory: true,
-        has_subparts: false,
-        total_questions: 6,
-        attempt_questions: 4,
-        marks_per_question: 5
-      },
-      {
-        section_id: 'sec_2',
-        name: 'Q.2 – Q.6',
-        title: 'DESCRIPTIVE MODULE QUESTIONS (CHOICE)',
-        instructions: 'Attempt ANY THREE questions out of remaining five questions Q.2 to Q.6 (Each question carries 20 Marks).',
-        compulsory: false,
-        has_subparts: false,
-        total_questions: 5,
-        attempt_questions: 3,
-        marks_per_question: 20
-      }
-    ]);
-    setDifficultyMix({ Easy: 4, Medium: 8, Hard: 4 });
-    setBloomMix({
-      'L1-Remember': 3,
-      'L2-Understand': 4,
-      'L3-Apply': 5,
-      'L4-Analyze': 2,
-      'L5-Evaluate': 1,
-      'L6-Create': 1,
-    });
-    setCoMix({
-      'CO1': 20,
-      'CO2': 20,
-      'CO3': 20,
-      'CO4': 10,
-      'CO5': 10,
-      'CO6': 0,
-    });
-    toast.success('⚡ Loaded 80M Semester End Pattern (Official Scheme): Q.1 (20M) + Attempt 3 of Q.2-Q.6 @ 20M (60M) = 80 Marks Total!');
-  };
-
-  const saveBlueprint = async () => {
-    if (!serverOnline) { toast.error('Server offline'); return; }
-    setSaving(true);
-    try {
-      const bp = {
-        subject,
-        difficulty_mix: difficultyMix,
-        bloom_mix: bloomMix,
-        co_mix: coMix,
-        sections
-      };
-      await api.saveBlueprint(subject, bp);
-      toast.success(`Blueprint saved for ${subject}!`);
-      addLog('SYSTEM', `Examination blueprint saved for '${subject}' (${sections.length} sections, Bloom L1-L6 & COs configured).`);
-    } catch (e) {
-      toast.error(`Failed to save blueprint: ${e.message}`);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const getSectionMarks = (s) => {
-    if (s.has_subparts && Array.isArray(s.subparts) && s.subparts.length > 0) {
-      return s.subparts.reduce((sum, sp) => sum + (Number(sp.marks) || 0), 0);
-    }
-    const qCount = s.attempt_questions ? Number(s.attempt_questions) : (Number(s.total_questions) || 0);
-    return (Number(s.marks_per_question) || 0) * qCount;
-  };
-
-  const getSectionMaxMarks = (s) => {
-    if (s.has_subparts && Array.isArray(s.subparts) && s.subparts.length > 0) {
-      return s.subparts.reduce((sum, sp) => sum + (Number(sp.marks) || 0), 0);
-    }
-    return (Number(s.marks_per_question) || 0) * (Number(s.total_questions) || 0);
-  };
-
-  const totalCalculatedMarks = sections.reduce((sum, s) => sum + getSectionMarks(s), 0);
-  const totalMaxWithChoice = sections.reduce((sum, s) => sum + getSectionMaxMarks(s), 0);
-
-  const bloomDetails = [
-    { key: 'L1-Remember', icon: '📖', label: 'L1 - Remember', desc: 'Recall & Definitions (define, state, list)', color: 'var(--emerald)' },
-    { key: 'L2-Understand', icon: '💡', label: 'L2 - Understand', desc: 'Explanations & Contrasts (explain, describe)', color: 'var(--cyan)' },
-    { key: 'L3-Apply', icon: '⚙️', label: 'L3 - Apply', desc: 'Calculations & Algorithms (solve, compute, apply)', color: 'var(--amber)' },
-    { key: 'L4-Analyze', icon: '🔍', label: 'L4 - Analyze', desc: 'Deconstruct & Differentiate (analyze, compare)', color: 'var(--violet)' },
-    { key: 'L5-Evaluate', icon: '⚖️', label: 'L5 - Evaluate', desc: 'Critique & Justify (evaluate, assess, defend)', color: 'var(--pink)' },
-    { key: 'L6-Create', icon: '🚀', label: 'L6 - Create', desc: 'Architect & Formulate (design, build, compose)', color: 'var(--rose)' },
-  ];
+  const subjectChoices = Array.from(
+    new Set(['General', 'Data Mining & Analytics', ...(vaultStats?.subjects || []), subject].filter(Boolean))
+  );
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-      {/* ── 1. HEADER & 1-CLICK SCHEME PRESETS ── */}
-      <div className="glass-card" style={{ padding: '20px 22px' }}>
-        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', flexWrap: 'wrap', gap: 14 }}>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span style={{ fontSize: 22 }}>📐</span>
-              <h2 style={{ fontSize: 18, fontWeight: 800, margin: 0, color: 'var(--text-primary)' }}>
-                Examination Paper Blueprint &amp; Pattern
-              </h2>
-            </div>
-            <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: '4px 0 0 0' }}>
-              Select your college examination scheme. The system automatically structures questions, compulsory rules, and choice weights.
-            </p>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <button
-              className="btn btn-primary"
-              onClick={saveBlueprint}
-              disabled={saving}
-              style={{ fontSize: 12.5, padding: '8px 16px', fontWeight: 800 }}
-            >
-              {saving ? '↻ Saving...' : '💾 Save Blueprint Pattern'}
-            </button>
-          </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <div className="glass-card" style={{ padding: '16px 20px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+        <div>
+          <h2 style={{ fontSize: 18, fontWeight: 800, margin: 0, color: 'var(--text-primary)' }}>
+            📐 Paper Pattern &amp; Preview
+          </h2>
+          <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: '4px 0 0' }}>
+            Configure exam presets, header photo, grid &amp; CO/Bloom&apos;s columns, question blocks, and inspect the live print-ready preview.
+          </p>
         </div>
-
-        {/* 1-Click Institutional Scheme Cards */}
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
-          gap: 12,
-          marginTop: 16
-        }}>
-          {/* Card 1: 20M IA */}
-          <div
-            onClick={load20MarkIaPreset}
-            style={{
-              padding: '14px 16px',
-              borderRadius: 14,
-              cursor: 'pointer',
-              border: totalCalculatedMarks === 20 ? '2px solid var(--primary, #1E40AF)' : '1px solid var(--border)',
-              background: totalCalculatedMarks === 20 ? 'rgba(30, 64, 175, 0.05)' : 'var(--bg-glass)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 6,
-              transition: 'all 0.2s ease'
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span style={{ fontWeight: 800, fontSize: 13.5, color: 'var(--text-primary)' }}>
-                ⚡ VPPCOE 20M Autonomous IA
-              </span>
-              <span style={{
-                fontSize: 10,
-                fontWeight: 800,
-                background: totalCalculatedMarks === 20 ? 'rgba(30, 64, 175, 0.15)' : 'var(--bg-glass)',
-                color: totalCalculatedMarks === 20 ? 'var(--primary, #1E40AF)' : 'var(--text-muted)',
-                padding: '2px 8px',
-                borderRadius: 6
-              }}>
-                20 MARKS &bull; 1 HR
-              </span>
-            </div>
-            <div style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.35 }}>
-              Q.1 Compulsory (2,2,1 Marks = 5M) + Attempt Any 3 of Q.2–Q.5 (5M each = 15M)
-            </div>
-            <div style={{ fontSize: 11, fontWeight: 700, color: totalCalculatedMarks === 20 ? 'var(--primary, #1E40AF)' : 'var(--text-muted)' }}>
-              {totalCalculatedMarks === 20 ? '✓ Active Scheme (Attempt: 20M · Options: 25M)' : 'Click to Apply 20M IA Scheme'}
-            </div>
-          </div>
-
-          {/* Card 2: 60M Autonomous ESE */}
-          <div
-            onClick={load60MarkEsePreset}
-            style={{
-              padding: '14px 16px',
-              borderRadius: 14,
-              cursor: 'pointer',
-              border: totalCalculatedMarks === 60 ? '2px solid var(--primary, #1E40AF)' : '1px solid var(--border)',
-              background: totalCalculatedMarks === 60 ? 'rgba(30, 64, 175, 0.05)' : 'var(--bg-glass)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 6,
-              transition: 'all 0.2s ease'
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span style={{ fontWeight: 800, fontSize: 13.5, color: 'var(--text-primary)' }}>
-                ⚡ 60M Autonomous ESE
-              </span>
-              <span style={{
-                fontSize: 10,
-                fontWeight: 800,
-                background: totalCalculatedMarks === 60 ? 'rgba(30, 64, 175, 0.15)' : 'var(--bg-glass)',
-                color: totalCalculatedMarks === 60 ? 'var(--primary, #1E40AF)' : 'var(--text-muted)',
-                padding: '2px 8px',
-                borderRadius: 6
-              }}>
-                60 MARKS &bull; 2 HRS
-              </span>
-            </div>
-            <div style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.35 }}>
-              Q.1 Compulsory (Answer 3 of 4 @ 5M = 15M) + Attempt Any 3 of Q.2–Q.5 @ 15M = 45M
-            </div>
-            <div style={{ fontSize: 11, fontWeight: 700, color: totalCalculatedMarks === 60 ? 'var(--primary, #1E40AF)' : 'var(--text-muted)' }}>
-              {totalCalculatedMarks === 60 ? '✓ Active Scheme (Attempt: 60M · Options: 80M)' : 'Click to Apply 60M ESE Scheme'}
-            </div>
-          </div>
-
-          {/* Card 3: 80M University ESE */}
-          <div
-            onClick={load80MarkEsePreset}
-            style={{
-              padding: '14px 16px',
-              borderRadius: 14,
-              cursor: 'pointer',
-              border: totalCalculatedMarks === 80 ? '2px solid var(--primary, #1E40AF)' : '1px solid var(--border)',
-              background: totalCalculatedMarks === 80 ? 'rgba(30, 64, 175, 0.05)' : 'var(--bg-glass)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 6,
-              transition: 'all 0.2s ease'
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span style={{ fontWeight: 800, fontSize: 13.5, color: 'var(--text-primary)' }}>
-                ⚡ 80M University ESE (Official)
-              </span>
-              <span style={{
-                fontSize: 10,
-                fontWeight: 800,
-                background: totalCalculatedMarks === 80 ? 'rgba(30, 64, 175, 0.15)' : 'var(--bg-glass)',
-                color: totalCalculatedMarks === 80 ? 'var(--primary, #1E40AF)' : 'var(--text-muted)',
-                padding: '2px 8px',
-                borderRadius: 6
-              }}>
-                80 MARKS &bull; 3 HRS
-              </span>
-            </div>
-            <div style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.35 }}>
-              Q.1 Compulsory (Answer 4 of 6 @ 5M = 20M) + Attempt Any 3 of Q.2–Q.6 @ 20M = 60M
-            </div>
-            <div style={{ fontSize: 11, fontWeight: 700, color: totalCalculatedMarks === 80 ? 'var(--primary, #1E40AF)' : 'var(--text-muted)' }}>
-              {totalCalculatedMarks === 80 ? '✓ Active Scheme (Attempt: 80M · Options: 130M)' : 'Click to Apply 80M ESE Scheme'}
-            </div>
-          </div>
-        </div>
-
-        {/* Subject row */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border)', flexWrap: 'wrap' }}>
-          <span style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 700 }}>Course / Subject:</span>
-          <input
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{ fontSize: 12, fontWeight: 700, color: '#334155' }}>Target Subject:</span>
+          <select
             className="inp"
-            style={{ width: 280, height: 36, fontSize: 12.5, fontWeight: 700 }}
             value={subject}
             onChange={e => setSubject(e.target.value)}
-            placeholder="e.g. Information Retrieval"
-          />
-          <span style={{ fontSize: 11.5, color: 'var(--text-muted)', marginLeft: 'auto' }}>
-            Calculated Attempt Weight: <strong style={{ color: (totalCalculatedMarks === 20 || totalCalculatedMarks === 60 || totalCalculatedMarks === 80) ? '#166534' : 'var(--amber)' }}>{totalCalculatedMarks} Marks</strong> (Total with options: {totalMaxWithChoice}M)
-          </span>
+            style={{ fontSize: 12.5, fontWeight: 700, padding: '6px 10px', borderRadius: 8 }}
+          >
+            {subjectChoices.map(s => (
+              <option key={s} value={s}>{s}</option>
+            ))}
+          </select>
         </div>
       </div>
 
-      {/* ── 2. LIVE QUESTION PAPER PATTERN PREVIEW (REALISTIC & EASY TO UNDERSTAND) ── */}
-      <div className="glass-card" style={{ padding: '20px 22px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ fontSize: 20 }}>📋</span>
-            <div>
-              <h3 style={{ fontSize: 15, fontWeight: 800, margin: 0, color: 'var(--text-primary)' }}>
-                Official Question Paper Layout Preview
-              </h3>
-              <p style={{ fontSize: 11.5, color: 'var(--text-muted)', margin: '2px 0 0 0' }}>
-                How questions and choice brackets appear to students on the printed examination paper.
-              </p>
-            </div>
-          </div>
-          <span style={{
-            fontSize: 11,
-            fontWeight: 800,
-            padding: '3px 10px',
-            borderRadius: 6,
-            background: 'rgba(22, 101, 52, 0.08)',
-            color: '#166534',
-            border: '1px solid rgba(22, 101, 52, 0.2)'
-          }}>
-            ✓ VALIDATED PAPER PATTERN ({totalCalculatedMarks}M)
-          </span>
-        </div>
-
-        <div style={{
-          background: 'var(--bg-glass)',
-          border: '1px dashed var(--border)',
-          borderRadius: 12,
-          padding: '16px 18px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 12
-        }}>
-          {/* Header Strip */}
-          <div style={{ textAlign: 'center', paddingBottom: 8, borderBottom: '1px solid var(--border)' }}>
-            <div style={{ fontSize: 12.5, fontWeight: 800, color: 'var(--text-primary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-              Vasantdada Patil Pratishthan's College of Engineering and Visual Arts
-            </div>
-            <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 2 }}>
-              {totalCalculatedMarks === 80 ? (
-                <>Mumbai University / Autonomous Semester End Examination (ESE) &bull; {subject} &bull; Max Marks: <strong>80</strong> &bull; Time: <strong>3 Hours</strong></>
-              ) : totalCalculatedMarks === 60 ? (
-                <>Autonomous Semester End Examination (ESE) &bull; {subject} &bull; Max Marks: <strong>60</strong> &bull; Time: <strong>2 Hours</strong></>
-              ) : (
-                <>Autonomous Internal Assessment &bull; {subject} &bull; Max Marks: <strong>{totalCalculatedMarks}</strong> &bull; Time: <strong>1 Hour</strong></>
-              )}
-            </div>
-            {totalCalculatedMarks === 80 && (
-              <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 4, fontStyle: 'italic', display: 'flex', justifyContent: 'center', gap: 12, flexWrap: 'wrap' }}>
-                <span>Note: 1. Question No. 1 is compulsory.</span>
-                <span>2. Attempt any 3 of remaining 5 questions (Q.2–Q.6).</span>
-                <span>3. Assume suitable data wherever necessary.</span>
-                <span>4. Figures to right indicate full marks.</span>
-              </div>
-            )}
-            {totalCalculatedMarks === 60 && (
-              <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 4, fontStyle: 'italic', display: 'flex', justifyContent: 'center', gap: 12, flexWrap: 'wrap' }}>
-                <span>Note: 1. Question No. 1 is compulsory (Answer 3 of 4).</span>
-                <span>2. Attempt any 3 of remaining 4 questions (Q.2–Q.5).</span>
-                <span>3. Figures to right indicate full marks.</span>
-              </div>
-            )}
-            {totalCalculatedMarks === 20 && (
-              <div style={{ fontSize: 10.5, color: 'var(--text-muted)', marginTop: 4, fontStyle: 'italic', display: 'flex', justifyContent: 'center', gap: 12, flexWrap: 'wrap' }}>
-                <span>Note: 1. Question No. 1 is compulsory.</span>
-                <span>2. Attempt any 3 questions out of Q.2 to Q.5.</span>
-                <span>3. Figures to right indicate full marks.</span>
-              </div>
-            )}
-          </div>
-
-          {/* Section 1: Q.1 */}
-          <div style={{
-            background: 'var(--bg-card, #ffffff)',
-            border: '1px solid var(--border)',
-            borderRadius: 10,
-            padding: '12px 14px'
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, flexWrap: 'wrap', gap: 6 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ fontWeight: 800, color: 'var(--primary, #1E40AF)', fontSize: 13 }}>Q.1</span>
-                <span style={{ fontWeight: 700, fontSize: 12.5, color: 'var(--text-primary)' }}>
-                  {totalCalculatedMarks === 80
-                    ? 'Question No. 1 is compulsory. Answer the following (Any four out of six a–f)'
-                    : totalCalculatedMarks === 60
-                    ? 'Question No. 1 is compulsory. Answer the following (Any three out of four a–d)'
-                    : 'Question No. 1 is compulsory. Answer all sub-parts (a, b, c)'}
-                </span>
-                <span style={{ fontSize: 9.5, fontWeight: 800, background: 'rgba(22, 101, 52, 0.1)', color: '#166534', padding: '1px 6px', borderRadius: 4 }}>
-                  COMPULSORY
-                </span>
-              </div>
-              <span style={{ fontWeight: 800, color: 'var(--text-primary)', fontSize: 12.5 }}>
-                [{getSectionMarks(sections[0] || {})} Marks]
-              </span>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', paddingLeft: 8 }}>
-              {sections[0]?.has_subparts && sections[0]?.subparts ? (
-                sections[0].subparts.map((sp, idx) => (
-                  <div key={idx} style={{
-                    display: 'flex', alignItems: 'center', gap: 6,
-                    background: 'var(--bg-glass)', border: '1px solid var(--border)',
-                    padding: '4px 10px', borderRadius: 6, fontSize: 11.5
-                  }}>
-                    <span style={{ fontWeight: 800, color: 'var(--primary, #1E40AF)' }}>({sp.label})</span>
-                    <span style={{ color: 'var(--text-muted)' }}>Short Question</span>
-                    <span style={{ fontWeight: 800, color: 'var(--text-primary)' }}>{sp.marks} Marks</span>
-                  </div>
-                ))
-              ) : totalCalculatedMarks === 80 ? (
-                ['a', 'b', 'c', 'd', 'e', 'f'].map((lbl, idx) => (
-                  <div key={idx} style={{
-                    display: 'flex', alignItems: 'center', gap: 6,
-                    background: 'var(--bg-glass)', border: '1px solid var(--border)',
-                    padding: '4px 10px', borderRadius: 6, fontSize: 11.5
-                  }}>
-                    <span style={{ fontWeight: 800, color: 'var(--primary, #1E40AF)' }}>({lbl})</span>
-                    <span style={{ color: 'var(--text-muted)' }}>Short Question</span>
-                    <span style={{ fontWeight: 800, color: 'var(--text-primary)' }}>5 Marks</span>
-                  </div>
-                ))
-              ) : totalCalculatedMarks === 60 ? (
-                ['a', 'b', 'c', 'd'].map((lbl, idx) => (
-                  <div key={idx} style={{
-                    display: 'flex', alignItems: 'center', gap: 6,
-                    background: 'var(--bg-glass)', border: '1px solid var(--border)',
-                    padding: '4px 10px', borderRadius: 6, fontSize: 11.5
-                  }}>
-                    <span style={{ fontWeight: 800, color: 'var(--primary, #1E40AF)' }}>({lbl})</span>
-                    <span style={{ color: 'var(--text-muted)' }}>Short Question</span>
-                    <span style={{ fontWeight: 800, color: 'var(--text-primary)' }}>5 Marks</span>
-                  </div>
-                ))
-              ) : (
-                <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Standard (2M, 2M, 1M = 5 Marks)</span>
-              )}
-              {totalCalculatedMarks === 80 && (
-                <span style={{ fontSize: 11, color: '#166534', fontWeight: 700, marginLeft: 6 }}>
-                  ❵ Students attempt any 4 of 6 &bull; Total = 20 Marks
-                </span>
-              )}
-              {totalCalculatedMarks === 60 && (
-                <span style={{ fontSize: 11, color: '#166534', fontWeight: 700, marginLeft: 6 }}>
-                  ❵ Students attempt any 3 of 4 &bull; Total = 15 Marks
-                </span>
-              )}
-            </div>
-          </div>
-
-          {/* Section 2: Q.2 onwards */}
-          <div style={{
-            background: 'var(--bg-card, #ffffff)',
-            border: '1px solid var(--border)',
-            borderRadius: 10,
-            padding: '12px 14px'
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, flexWrap: 'wrap', gap: 6 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ fontWeight: 800, color: 'var(--amber)', fontSize: 13 }}>
-                  {totalCalculatedMarks === 80 ? 'Q.2 – Q.6' : 'Q.2 – Q.5'}
-                </span>
-                <span style={{ fontWeight: 700, fontSize: 12.5, color: 'var(--text-primary)' }}>
-                  {totalCalculatedMarks === 80
-                    ? 'Answer ANY 3 questions out of remaining 5 questions Q.2 to Q.6 (Each carries 20 Marks: a: 10M, b: 10M)'
-                    : totalCalculatedMarks === 60
-                    ? 'Answer ANY 3 questions out of Q.2, Q.3, Q.4, Q.5 (Each carries 15 Marks)'
-                    : `Answer ANY ${sections[1]?.attempt_questions || 3} questions out of Q.2, Q.3, Q.4, Q.5 (Each carries 5 Marks)`}
-                </span>
-                <span style={{ fontSize: 9.5, fontWeight: 800, background: 'rgba(245, 158, 11, 0.1)', color: 'var(--amber)', padding: '1px 6px', borderRadius: 4 }}>
-                  CHOICE (SOLVE {sections[1]?.attempt_questions || 3} OF {sections[1]?.total_questions || 4})
-                </span>
-              </div>
-              <span style={{ fontWeight: 800, color: 'var(--text-primary)', fontSize: 12.5 }}>
-                [{getSectionMarks(sections[1] || {})} Marks]
-              </span>
-            </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', paddingLeft: 8 }}>
-              {totalCalculatedMarks === 80 ? (
-                ['Q.2 (20M [a: 10M, b: 10M])', 'Q.3 (20M [a: 10M, b: 10M])', 'Q.4 (20M [a: 10M, b: 10M])', 'Q.5 (20M [a: 10M, b: 10M])', 'Q.6 (20M [a: 10M, b: 10M])'].map((label, idx) => (
-                  <div key={idx} style={{
-                    background: 'var(--bg-glass)', border: '1px solid var(--border)',
-                    padding: '4px 10px', borderRadius: 6, fontSize: 11.5, fontWeight: 700, color: 'var(--text-secondary)'
-                  }}>
-                    {label}
-                  </div>
-                ))
-              ) : totalCalculatedMarks === 60 ? (
-                ['Q.2 (15M)', 'Q.3 (15M)', 'Q.4 (15M)', 'Q.5 (15M)'].map((label, idx) => (
-                  <div key={idx} style={{
-                    background: 'var(--bg-glass)', border: '1px solid var(--border)',
-                    padding: '4px 10px', borderRadius: 6, fontSize: 11.5, fontWeight: 700, color: 'var(--text-secondary)'
-                  }}>
-                    {label}
-                  </div>
-                ))
-              ) : (
-                ['Q.2 (5M)', 'Q.3 (5M)', 'Q.4 (5M)', 'Q.5 (5M)'].map((label, idx) => (
-                  <div key={idx} style={{
-                    background: 'var(--bg-glass)', border: '1px solid var(--border)',
-                    padding: '4px 10px', borderRadius: 6, fontSize: 11.5, fontWeight: 700, color: 'var(--text-secondary)'
-                  }}>
-                    {label}
-                  </div>
-                ))
-              )}
-              <span style={{ fontSize: 11, color: '#166534', fontWeight: 700, marginLeft: 6 }}>
-                ❵ Students solve {sections[1]?.attempt_questions || 3} of {sections[1]?.total_questions || 4} questions &bull; Total = {getSectionMarks(sections[1] || {})} Marks
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* ── 3. SIMPLIFIED SECTION CONFIGURATION (CLEAN CARDS) ── */}
-      <div className="glass-card" style={{ padding: '20px 22px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
-          <div>
-            <h3 style={{ fontSize: 15, fontWeight: 800, margin: 0, color: 'var(--text-primary)' }}>
-              📑 Section Structure Settings
-            </h3>
-            <p style={{ fontSize: 11.5, color: 'var(--text-muted)', margin: '2px 0 0 0' }}>
-              Quickly adjust marks per question or choice count without touching raw formula fields.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            className="btn btn-ghost"
-            style={{ fontSize: 11.5, padding: '4px 10px' }}
-            onClick={() => setShowAdvancedSectionSettings(!showAdvancedSectionSettings)}
-          >
-            {showAdvancedSectionSettings ? '▲ Hide Advanced Controls' : '▼ Show Advanced Controls'}
-          </button>
-        </div>
-
-        {/* 1-Click Scheme Switcher Bar inside Section Structure Settings */}
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 8,
-          background: 'var(--bg-glass)',
-          border: '1px solid var(--border)',
-          borderRadius: 12,
-          padding: '8px 12px',
-          marginBottom: 14,
-          flexWrap: 'wrap'
-        }}>
-          <span style={{ fontSize: 11.5, fontWeight: 800, color: 'var(--text-muted)' }}>
-            ⚡ SELECT TOTAL EXAM MARKS:
-          </span>
-          <button
-            type="button"
-            style={{
-              background: totalCalculatedMarks === 20 ? 'var(--primary, #1E40AF)' : 'var(--bg-card)',
-              color: totalCalculatedMarks === 20 ? '#ffffff' : 'var(--text-secondary)',
-              border: totalCalculatedMarks === 20 ? '1.5px solid var(--primary, #1E40AF)' : '1px solid var(--border)',
-              fontSize: 11.5,
-              padding: '6px 14px',
-              borderRadius: 8,
-              fontWeight: 800,
-              cursor: 'pointer',
-              transition: 'all 0.2s ease'
-            }}
-            onClick={load20MarkIaPreset}
-          >
-            ⚡ 20 Marks (IA: Q.1: 5M + Q.2–Q.5: 15M)
-          </button>
-          <button
-            type="button"
-            style={{
-              background: totalCalculatedMarks === 60 ? 'var(--primary, #1E40AF)' : 'var(--bg-card)',
-              color: totalCalculatedMarks === 60 ? '#ffffff' : 'var(--text-secondary)',
-              border: totalCalculatedMarks === 60 ? '1.5px solid var(--primary, #1E40AF)' : '1px solid var(--border)',
-              fontSize: 11.5,
-              padding: '6px 14px',
-              borderRadius: 8,
-              fontWeight: 800,
-              cursor: 'pointer',
-              transition: 'all 0.2s ease'
-            }}
-            onClick={load60MarkEsePreset}
-          >
-            ⚡ 60 Marks (ESE: Q.1: 15M + Q.2–Q.5: 45M)
-          </button>
-          <button
-            type="button"
-            style={{
-              background: totalCalculatedMarks === 80 ? 'var(--primary, #1E40AF)' : 'var(--bg-card)',
-              color: totalCalculatedMarks === 80 ? '#ffffff' : 'var(--text-secondary)',
-              border: totalCalculatedMarks === 80 ? '1.5px solid var(--primary, #1E40AF)' : '1px solid var(--border)',
-              fontSize: 11.5,
-              padding: '6px 14px',
-              borderRadius: 8,
-              fontWeight: 800,
-              cursor: 'pointer',
-              transition: 'all 0.2s ease'
-            }}
-            onClick={load80MarkEsePreset}
-          >
-            ⚡ 80 Marks (ESE: Q.1: 20M + Q.2–Q.6: 60M)
-          </button>
-        </div>
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {/* Section 1 Card (Q.1) */}
-          <div style={{
-            background: 'var(--bg-card, #ffffff)',
-            border: '1.5px solid rgba(30, 64, 175, 0.3)',
-            borderRadius: 14,
-            padding: '16px 18px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 12
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ fontSize: 18 }}>📌</span>
-                <span style={{ fontWeight: 800, fontSize: 14, color: 'var(--text-primary)' }}>
-                  Section 1: Question No. 1 (Compulsory Questions)
-                </span>
-                <span style={{ fontSize: 10, fontWeight: 800, background: 'rgba(22, 101, 52, 0.1)', color: '#166534', padding: '2px 8px', borderRadius: 4 }}>
-                  COMPULSORY ({getSectionMarks(sections[0] || {})} MARKS)
-                </span>
-              </div>
-
-              {/* Subpart presets for Section 1 */}
-              {totalCalculatedMarks === 20 && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Quick Presets:</span>
-                  <button
-                    type="button"
-                    style={{
-                      background: 'rgba(30, 64, 175, 0.12)',
-                      border: '1px solid var(--primary, #1E40AF)',
-                      color: 'var(--primary, #1E40AF)',
-                      fontSize: 10.5,
-                      padding: '3px 8px',
-                      borderRadius: 6,
-                      fontWeight: 700,
-                      cursor: 'pointer'
-                    }}
-                    onClick={() => applySubpartsPreset(0, '2_2_1')}
-                  >
-                    ⚡ 2 + 2 + 1 M (5M Standard)
-                  </button>
-                  <button
-                    type="button"
-                    style={{
-                      background: 'var(--bg-glass)',
-                      border: '1px solid var(--border)',
-                      color: 'var(--text-secondary)',
-                      fontSize: 10.5,
-                      padding: '3px 8px',
-                      borderRadius: 6,
-                      fontWeight: 600,
-                      cursor: 'pointer'
-                    }}
-                    onClick={() => applySubpartsPreset(0, '2_2')}
-                  >
-                    2 + 2 M (4M)
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Sub-questions breakdown chips or Choice breakdown */}
-            {sections[0]?.has_subparts ? (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                {(sections[0]?.subparts || []).map((sp, spIdx) => (
-                  <div
-                    key={spIdx}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      background: 'var(--bg-glass)',
-                      border: '1px solid var(--border)',
-                      borderRadius: 8,
-                      padding: '6px 12px'
-                    }}
-                  >
-                    <span style={{ fontWeight: 800, color: 'var(--primary, #1E40AF)', fontSize: 13 }}>
-                      ({sp.label})
-                    </span>
-                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Marks:</span>
-                    <input
-                      type="number"
-                      className="inp"
-                      style={{ width: 44, textAlign: 'center', padding: '2px 4px', fontWeight: 800, fontSize: 12.5 }}
-                      value={sp.marks}
-                      onChange={e => updateSubpartMarks(0, spIdx, e.target.value)}
-                      min={1}
-                    />
-                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>M</span>
-                  </div>
-                ))}
-                <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Section Total:</span>
-                  <span style={{ fontWeight: 800, color: '#166534', fontSize: 13 }}>
-                    {getSectionMarks(sections[0])} Marks
-                  </span>
-                </div>
-              </div>
-            ) : totalCalculatedMarks === 80 ? (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                {['a', 'b', 'c', 'd', 'e', 'f'].map((lbl, idx) => (
-                  <div key={idx} style={{
-                    display: 'flex', alignItems: 'center', gap: 6,
-                    background: 'var(--bg-glass)', border: '1px solid var(--border)',
-                    padding: '5px 12px', borderRadius: 8, fontSize: 12
-                  }}>
-                    <span style={{ fontWeight: 800, color: 'var(--primary, #1E40AF)' }}>({lbl})</span>
-                    <span style={{ color: 'var(--text-muted)' }}>5 Marks</span>
-                  </div>
-                ))}
-                <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Attempt 4 of 6 &bull; Section Total:</span>
-                  <span style={{ fontWeight: 800, color: '#166534', fontSize: 13 }}>
-                    20 Marks
-                  </span>
-                </div>
-              </div>
-            ) : totalCalculatedMarks === 60 ? (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                {['a', 'b', 'c', 'd'].map((lbl, idx) => (
-                  <div key={idx} style={{
-                    display: 'flex', alignItems: 'center', gap: 6,
-                    background: 'var(--bg-glass)', border: '1px solid var(--border)',
-                    padding: '5px 12px', borderRadius: 8, fontSize: 12
-                  }}>
-                    <span style={{ fontWeight: 800, color: 'var(--primary, #1E40AF)' }}>({lbl})</span>
-                    <span style={{ color: 'var(--text-muted)' }}>5 Marks</span>
-                  </div>
-                ))}
-                <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Attempt 3 of 4 &bull; Section Total:</span>
-                  <span style={{ fontWeight: 800, color: '#166534', fontSize: 13 }}>
-                    15 Marks
-                  </span>
-                </div>
-              </div>
-            ) : (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', padding: '4px 0' }}>
-                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                  Total Questions in Pool: <strong>{sections[0]?.total_questions || 3}</strong>
-                </span>
-                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                  Students Attempt: <strong>{sections[0]?.attempt_questions || 3}</strong>
-                </span>
-                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                  Marks Each: <strong>{sections[0]?.marks_per_question || 5}M</strong>
-                </span>
-                <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Section Total:</span>
-                  <span style={{ fontWeight: 800, color: '#166534', fontSize: 13 }}>
-                    {getSectionMarks(sections[0])} Marks
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {/* Advanced toggle content */}
-            {showAdvancedSectionSettings && (
-              <div style={{ paddingTop: 10, borderTop: '1px solid var(--border)' }}>
-                <label style={{ fontSize: 11, color: 'var(--text-muted)', display: 'block', marginBottom: 4 }}>
-                  Student Instruction Line:
-                </label>
-                <input
-                  type="text"
-                  className="inp"
-                  style={{ width: '100%', fontSize: 11.5 }}
-                  value={sections[0]?.instructions || ''}
-                  onChange={e => updateSection(0, 'instructions', e.target.value)}
-                />
-              </div>
-            )}
-          </div>
-
-          {/* Section 2 Card (Choice Pool) */}
-          <div style={{
-            background: 'var(--bg-card, #ffffff)',
-            border: '1.5px solid rgba(245, 158, 11, 0.3)',
-            borderRadius: 14,
-            padding: '16px 18px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 12
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ fontSize: 18 }}>📝</span>
-                <span style={{ fontWeight: 800, fontSize: 14, color: 'var(--text-primary)' }}>
-                  Section 2: {totalCalculatedMarks === 80 ? 'Q.2 – Q.6' : 'Q.2 – Q.5'} (Descriptive / Choice Questions)
-                </span>
-                <span style={{ fontSize: 10, fontWeight: 800, background: 'rgba(245, 158, 11, 0.1)', color: 'var(--amber)', padding: '2px 8px', borderRadius: 4 }}>
-                  CHOICE POOL
-                </span>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Section Weight:</span>
-                <span style={{ fontWeight: 800, color: '#166534', fontSize: 13 }}>
-                  {getSectionMarks(sections[1] || {})} Marks
-                </span>
-              </div>
-            </div>
-
-            {/* Choice rule display according to active marks */}
-            <div>
-              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 700, marginBottom: 8 }}>
-                Students Solve How Many Questions?
-              </div>
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                {totalCalculatedMarks === 20 && (
-                  <>
-                    <button
-                      type="button"
-                      style={{
-                        background: 'rgba(30, 64, 175, 0.12)',
-                        border: '1.5px solid var(--primary, #1E40AF)',
-                        color: 'var(--primary, #1E40AF)',
-                        fontSize: 11.5,
-                        padding: '8px 14px',
-                        borderRadius: 8,
-                        fontWeight: 700,
-                        cursor: 'pointer'
-                      }}
-                      onClick={() => applyChoicePreset(1, 3, 4, 5)}
-                    >
-                      ⚡ Solve Any 3 of 4 @ 5M = 15 Marks (Official 20M IA)
-                    </button>
-                    <button
-                      type="button"
-                      style={{
-                        background: 'var(--bg-glass)',
-                        border: '1px solid var(--border)',
-                        color: 'var(--text-secondary)',
-                        fontSize: 11.5,
-                        padding: '8px 14px',
-                        borderRadius: 8,
-                        fontWeight: 700,
-                        cursor: 'pointer'
-                      }}
-                      onClick={() => applyChoicePreset(1, 2, 4, 5)}
-                    >
-                      Solve Any 2 of 4 @ 5M = 10 Marks
-                    </button>
-                  </>
-                )}
-
-                {totalCalculatedMarks === 60 && (
-                  <button
-                    type="button"
-                    style={{
-                      background: 'rgba(30, 64, 175, 0.12)',
-                      border: '1.5px solid var(--primary, #1E40AF)',
-                      color: 'var(--primary, #1E40AF)',
-                      fontSize: 11.5,
-                      padding: '8px 14px',
-                      borderRadius: 8,
-                      fontWeight: 700,
-                      cursor: 'pointer'
-                    }}
-                    onClick={() => applyChoicePreset(1, 3, 4, 15)}
-                  >
-                    ⚡ Solve Any 3 of 4 @ 15M = 45 Marks (Official 60M ESE Scheme)
-                  </button>
-                )}
-
-                {totalCalculatedMarks === 80 && (
-                  <button
-                    type="button"
-                    style={{
-                      background: 'rgba(30, 64, 175, 0.12)',
-                      border: '1.5px solid var(--primary, #1E40AF)',
-                      color: 'var(--primary, #1E40AF)',
-                      fontSize: 11.5,
-                      padding: '8px 14px',
-                      borderRadius: 8,
-                      fontWeight: 700,
-                      cursor: 'pointer'
-                    }}
-                    onClick={() => applyChoicePreset(1, 3, 5, 20)}
-                  >
-                    ⚡ Solve Any 3 of 5 @ 20M = 60 Marks (Official 80M ESE: a: 10M + b: 10M)
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Advanced toggle content */}
-            {showAdvancedSectionSettings && (
-              <div style={{ paddingTop: 10, borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-                  <div>
-                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Total Questions in Pool: </span>
-                    <input
-                      type="number"
-                      className="inp"
-                      style={{ width: 48, textAlign: 'center', padding: '2px 4px' }}
-                      value={sections[1]?.total_questions || 4}
-                      onChange={e => updateSection(1, 'total_questions', Math.max(1, parseInt(e.target.value) || 1))}
-                      min={1}
-                    />
-                  </div>
-                  <div>
-                    <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Marks Each: </span>
-                    <input
-                      type="number"
-                      className="inp"
-                      style={{ width: 48, textAlign: 'center', padding: '2px 4px' }}
-                      value={sections[1]?.marks_per_question || 5}
-                      onChange={e => updateSection(1, 'marks_per_question', Math.max(1, parseInt(e.target.value) || 1))}
-                      min={1}
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label style={{ fontSize: 11, color: 'var(--text-muted)', display: 'block', marginBottom: 4 }}>
-                    Student Instruction Line:
-                  </label>
-                  <input
-                    type="text"
-                    className="inp"
-                    style={{ width: '100%', fontSize: 11.5 }}
-                    value={sections[1]?.instructions || ''}
-                    onChange={e => updateSection(1, 'instructions', e.target.value)}
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* ── 4. OUTCOME-BASED EDUCATION (OBE) & BLOOM TAXONOMY (COMPACT & EASY) ── */}
-      <div className="glass-card" style={{ padding: '16px 20px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ fontSize: 18 }}>🧠</span>
-            <div>
-              <span style={{ fontWeight: 800, fontSize: 13.5, color: 'var(--text-primary)' }}>
-                Bloom's Taxonomy &amp; Course Outcomes (OBE Compliance)
-              </span>
-              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                Target cognitive levels (L1–L6) and Course Outcome attainments for NBA accreditation.
-              </div>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ fontSize: 11, fontWeight: 700, color: '#166534', background: 'rgba(22,101,52,0.08)', padding: '3px 8px', borderRadius: 6 }}>
-              ✓ Auto-Balanced OBE
-            </span>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              style={{ fontSize: 11, padding: '3px 10px' }}
-              onClick={() => setShowObeDetails(!showObeDetails)}
-            >
-              {showObeDetails ? '▲ Hide Matrix' : '▼ View / Edit Matrix'}
-            </button>
-          </div>
-        </div>
-
-        {showObeDetails && (
-          <div style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: 14 }}>
-            {/* Bloom taxonomy levels */}
-            <div>
-              <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 8 }}>
-                Cognitive Difficulty &amp; Bloom Levels Allocation:
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 8 }}>
-                {bloomDetails.map(b => (
-                  <div key={b.key} style={{
-                    background: 'var(--bg-glass)', border: '1px solid var(--border)', borderRadius: 8, padding: '8px 10px',
-                    display: 'flex', alignItems: 'center', justifyContent: 'space-between'
-                  }}>
-                    <span style={{ fontSize: 11, fontWeight: 700, color: b.color }}>{b.label}</span>
-                    <input
-                      type="number"
-                      className="inp"
-                      style={{ width: 40, textAlign: 'center', padding: '2px', fontSize: 11.5, fontWeight: 800 }}
-                      value={bloomMix[b.key] || 0}
-                      onChange={e => setBloomMix({ ...bloomMix, [b.key]: Math.max(0, parseInt(e.target.value) || 0) })}
-                      min={0}
-                    />
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* CO Targets */}
-            <div>
-              <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)', marginBottom: 8 }}>
-                Target Marks per Course Outcome (CO1–CO6):
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: 8 }}>
-                {['CO1', 'CO2', 'CO3', 'CO4', 'CO5', 'CO6'].map(co => (
-                  <div key={co} style={{
-                    background: 'rgba(16,185,129,0.06)', border: '1px solid rgba(16,185,129,0.2)', borderRadius: 8, padding: '6px 10px',
-                    display: 'flex', alignItems: 'center', justifyContent: 'space-between'
-                  }}>
-                    <span style={{ fontSize: 11, fontWeight: 800, color: '#166534' }}>{co}</span>
-                    <input
-                      type="number"
-                      className="inp"
-                      style={{ width: 44, textAlign: 'center', padding: '2px', fontSize: 11.5, fontWeight: 800 }}
-                      value={coMix[co] || 0}
-                      onChange={e => setCoMix({ ...coMix, [co]: Math.max(0, parseInt(e.target.value) || 0) })}
-                      min={0}
-                    />
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
+      <CoePatternBuilder
+        pattern={pattern}
+        onChange={handlePatternUpdate}
+        subject={subject}
+        serverOnline={serverOnline}
+        adminPassword="1234"
+        addLog={addLog}
+        onPatternSaved={onPatternSaved}
+        vaultStats={vaultStats}
+      />
     </div>
   );
 }
@@ -9497,7 +8389,11 @@ function PhysicalKeyProvisioningCard({
   defaultSemester = "Class / Sem: Final Year / VIII",
   defaultSubject = "Data Mining & Analytics",
   defaultInstructions = "1. Question No. 1 is compulsory.\n2. Answer any three out of remaining four questions.\n3. Each question carries 05 marks.\n4. Assume suitable data wherever required but justify the same.",
-  defaultLayout = "autonomous"
+  defaultLayout = "autonomous",
+  onOpenPatternTab = null,
+  sharedPattern = null,
+  onSharedPatternChange = null,
+  patternSyncTick = 0,
 }) {
   const [drives, setDrives] = useState([]);
   const [selectedDrive, setSelectedDrive] = useState('');
@@ -9586,8 +8482,17 @@ function PhysicalKeyProvisioningCard({
     { id: 'balanced', label: 'Balanced', easy: 30, medium: 50, hard: 20 },
     { id: 'rigorous', label: 'Rigorous', easy: 15, medium: 45, hard: 40 },
   ];
-  const [targetTotalQuestions, setTargetTotalQuestions] = useState(6);
-  const [diffPcts, setDiffPcts] = useState({ easy: 30, medium: 50, hard: 20 });
+  const [targetTotalQuestions, setTargetTotalQuestions] = useState(() =>
+    getPatternTotalSubquestions(sharedPattern || BUILTIN_PATTERN_PRESETS[0])
+  );
+  const [diffPcts, setDiffPcts] = useState(() => {
+    const d = (sharedPattern || BUILTIN_PATTERN_PRESETS[0]).difficulty_distribution || {};
+    return {
+      easy: Number.isFinite(Number(d.easy_pct)) ? Number(d.easy_pct) : 30,
+      medium: Number.isFinite(Number(d.medium_pct)) ? Number(d.medium_pct) : 50,
+      hard: Number.isFinite(Number(d.hard_pct)) ? Number(d.hard_pct) : 20,
+    };
+  });
 
   const computeDifficultyQuota = (totalQ, easyPct, medPct, hardPct) => {
     const total = Math.max(0, Math.floor(Number(totalQ) || 0));
@@ -9640,7 +8545,110 @@ function PhysicalKeyProvisioningCard({
       marks_per_question: 10
     }
   ]);
+  const [patternBlueprint, setPatternBlueprint] = useState(() =>
+    normalizePatternShape(sharedPattern || BUILTIN_PATTERN_PRESETS[0], defaultSubject || 'Data Mining & Analytics')
+  );
+  const [availablePatterns, setAvailablePatterns] = useState(() =>
+    BUILTIN_PATTERN_PRESETS.map(p => ({ ...p, blueprint: p, pattern_json: p }))
+  );
   const [showJobConfig, setShowJobConfig] = useState(true);
+
+  const handlePatternChangeFromBuilder = useCallback((nextPat) => {
+    const norm = normalizePatternShape(nextPat, jobSubject);
+    setPatternBlueprint(norm);
+    onSharedPatternChange?.(norm);
+    const meta = norm.exam_metadata || {};
+    if (meta.institute_name !== undefined && meta.institute_name !== null) setJobInstitute(String(meta.institute_name));
+    if (meta.exam_title !== undefined && meta.exam_title !== null) setJobExamTitle(String(meta.exam_title));
+    if (meta.duration) setJobDuration(meta.duration);
+    if (meta.department) setJobBranch(meta.department);
+    if (meta.class_semester) setJobSemester(meta.class_semester);
+    if (meta.paper_layout_standard) {
+      const nextLayout = meta.paper_layout_standard.toLowerCase().includes('thermal') ? 'thermal' : 'autonomous';
+      setJobLayout(nextLayout);
+    }
+    if (Array.isArray(norm.instructions)) {
+      setJobInstructions(norm.instructions.join('\n'));
+    }
+    if (norm.difficulty_distribution) {
+      const d = norm.difficulty_distribution;
+      setDiffPcts({ easy: Number(d.easy_pct) || 0, medium: Number(d.medium_pct) || 0, hard: Number(d.hard_pct) || 0 });
+    }
+    const nextTotal = Math.max(1, getPatternTotalSubquestions(norm));
+    setTargetTotalQuestions(nextTotal);
+  }, [jobSubject, onSharedPatternChange]);
+
+  useEffect(() => {
+    if (!serverOnline) return;
+    let active = true;
+    api.getPatterns()
+      .then(res => {
+        if (active && Array.isArray(res?.presets) && res.presets.length > 0) {
+          setAvailablePatterns(res.presets);
+        }
+      })
+      .catch(() => {});
+
+    if (sharedPattern) {
+      handlePatternChangeFromBuilder(sharedPattern);
+    } else {
+      const subjLookup = defaultSubject || jobSubject || 'General';
+      api.getBlueprint(subjLookup)
+        .then(res => {
+          if (active && res?.blueprint && Array.isArray(res.blueprint.sections) && res.blueprint.sections.length > 0) {
+            handlePatternChangeFromBuilder(res.blueprint);
+          }
+        })
+        .catch(() => {});
+    }
+    return () => { active = false; };
+  }, [serverOnline, patternSyncTick, defaultSubject]);
+
+  const handleSelectPresetForJob = (patternId) => {
+    const found = availablePatterns.find(item => (item.blueprint?.pattern_id || item.pattern_json?.pattern_id || item.pattern_id) === patternId);
+    if (!found) return;
+    handlePatternChangeFromBuilder(found.pattern_json || found.blueprint || found);
+    toast.success(`Selected pattern: ${found.name || found.blueprint?.name}`);
+  };
+
+  const effectivePattern = useMemo(() => {
+    const base = normalizePatternShape(sharedPattern || patternBlueprint, jobSubject);
+    return {
+      ...base,
+      exam_metadata: {
+        ...base.exam_metadata,
+        paper_layout_standard:
+          jobLayout === 'thermal'
+            ? 'Thermal Continuous Receipt Spool'
+            : 'Official Autonomous Paper (A4 Standard)',
+        subject: jobSubject || base.exam_metadata.subject,
+      },
+      difficulty_distribution: {
+        easy_pct: Number(diffPcts.easy) || 0,
+        medium_pct: Number(diffPcts.medium) || 0,
+        hard_pct: Number(diffPcts.hard) || 0,
+      },
+    };
+  }, [
+    sharedPattern,
+    patternBlueprint,
+    jobLayout,
+    jobSubject,
+    diffPcts,
+  ]);
+
+  useEffect(() => {
+    if (!serverOnline || !jobSubject) return;
+    api.getBlueprint(jobSubject)
+      .then(res => {
+        if (res?.blueprint && Array.isArray(res.blueprint.sections) && res.blueprint.sections.length > 0) {
+          const loaded = normalizePatternShape(res.blueprint, jobSubject);
+          setPatternBlueprint(loaded);
+          setTargetTotalQuestions(Math.max(1, getPatternTotalSubquestions(loaded)));
+        }
+      })
+      .catch(() => {});
+  }, [serverOnline, jobSubject]);
 
   const allTopics = Array.from(new Set(['General', 'Data Mining & Analytics', ...vaultTopics, jobSubject])).filter(Boolean);
 
@@ -9882,16 +8890,22 @@ function PhysicalKeyProvisioningCard({
     }
   };
 
-  // Live calculation of questions & quota
-  const totalEasy = jobSections.reduce((acc, s) => acc + (s.difficulty === 'easy' ? (Number(s.count) || 0) : (Number(s.easy) || 0)), 0);
-  const totalMedium = jobSections.reduce((acc, s) => acc + ((s.difficulty === 'medium' || s.difficulty === 'moderate') ? (Number(s.count) || 0) : (Number(s.medium) || 0)), 0);
-  const totalHard = jobSections.reduce((acc, s) => acc + (s.difficulty === 'hard' ? (Number(s.count) || 0) : (Number(s.hard) || 0)), 0);
-  const totalQuestionsPerPaper = totalEasy + totalMedium + totalHard;
+  // Live calculation of questions & quota synced to Paper Pattern sub-questions
+  const patternSubCount = Math.max(1, getPatternTotalSubquestions(effectivePattern));
+  const totalQuestionsPerPaper = patternSubCount;
+  const activeQuota = computeDifficultyQuota(totalQuestionsPerPaper, diffPcts.easy, diffPcts.medium, diffPcts.hard);
+  const totalEasy = activeQuota.easy;
+  const totalMedium = activeQuota.medium;
+  const totalHard = activeQuota.hard;
   const totalPrintedQuestions = totalQuestionsPerPaper * Math.max(1, Number(jobCopies) || 1);
 
-  const activeQuota = { easy: totalEasy, medium: totalMedium, hard: totalHard };
   const selectedTopicsList = Array.from(
-    new Set(jobSections.map(s => String(s.topic || jobSubject || 'General').trim()).filter(Boolean))
+    new Set(
+      [
+        ...(effectivePattern.sections || []).map(s => String(s.topic || '').trim()),
+        String(jobSubject || 'General').trim(),
+      ].filter(Boolean)
+    )
   );
 
   // Compute real-time vault stock for selected topics using canonical lowercase keys
@@ -10073,13 +9087,16 @@ function PhysicalKeyProvisioningCard({
       const res = await api.createPrintJob(
         {
           user_id: currentUser?.id || 'COE-CHIEF',
-          exam_title: jobExamTitle,
+          exam_title: (effectivePattern.exam_metadata?.exam_title || jobExamTitle || effectivePattern.name || 'EXAMINATION PAPER').trim(),
           topics: selectedTopicsList,
           total_questions: totalQuestionsPerPaper,
           difficulty_quota: activeQuota,
           copies: Math.max(1, parseInt(jobCopies) || 1),
           operator_note: operatorNote,
           assigned_operator: assignedOperator.trim(),
+          pattern_id: effectivePattern.pattern_id,
+          pattern_blueprint: effectivePattern,
+          blueprint: effectivePattern,
         },
         adminPassword
       );
@@ -10147,13 +9164,25 @@ function PhysicalKeyProvisioningCard({
       copies: Math.max(1, parseInt(jobCopies) || 5),
       total_questions: totalQuestionsPerPaper,
       difficulty_quota: activeQuota,
-      sections: jobSections.map(s => ({
-        name: s.name || 'Section',
-        instructions: s.instructions || 'Answer all questions',
+      pattern_id: effectivePattern.pattern_id,
+      pattern_blueprint: effectivePattern,
+      blueprint: effectivePattern,
+      layout_options: effectivePattern.layout_options,
+      ...(effectivePattern.header_photo_base64 ? { header_photo_base64: effectivePattern.header_photo_base64 } : {}),
+      sections: (effectivePattern.sections || []).map(s => ({
+        id: s.id,
+        question_no: s.question_no,
+        name: s.question_no,
+        block_type: s.block_type || 'SUB_QUESTIONS',
+        title: s.title,
+        attempt_rule: s.attempt_rule || '',
+        short_note_count: s.short_note_count || 1,
+        allocated_marks: s.allocated_marks,
+        attempt_count: s.attempt_count,
+        attempt_label: s.attempt_label,
+        sub_questions: s.sub_questions,
         topic: String(s.topic || jobSubject || 'Data Mining & Analytics').trim(),
-        difficulty: String(s.difficulty || 'medium').trim().toLowerCase(),
-        count: Math.max(1, parseInt(s.count) || 1),
-        marks_per_question: Math.max(1, parseInt(s.marks_per_question) || 5)
+        count: getSectionQuestionCount(s) || 1,
       }))
     };
 
@@ -10166,13 +9195,16 @@ function PhysicalKeyProvisioningCard({
         userId,
         printJobPayload,
         {
-          exam_title: jobExamTitle,
+          exam_title: (effectivePattern.exam_metadata?.exam_title || jobExamTitle || effectivePattern.name || 'EXAMINATION PAPER').trim(),
           copies: Math.max(1, parseInt(jobCopies) || 5),
           operator_note: operatorNote,
           assigned_operator: assignedOperator || 'USB-KIOSK',
           difficulty_quota: activeQuota,
           total_questions: totalQuestionsPerPaper,
           topics: selectedTopicsList,
+          pattern_id: effectivePattern.pattern_id,
+          pattern_blueprint: effectivePattern,
+          blueprint: effectivePattern,
         }
       );
       setResult(res);
@@ -10232,7 +9264,7 @@ function PhysicalKeyProvisioningCard({
                   <div><strong>Layout:</strong> {jobLayout === 'autonomous' ? 'Autonomous A4' : 'Thermal Spool'}</div>
                   <div><strong>Copies:</strong> {jobCopies}</div>
                   <div><strong>Course:</strong> {jobSubject}</div>
-                  <div><strong>Sections:</strong> {jobSections.length} ({totalQuestionsPerPaper} Qs / Paper)</div>
+                  <div><strong>Sections:</strong> {(effectivePattern.sections || []).length} ({totalQuestionsPerPaper} Qs / Paper)</div>
                   <div style={{ gridColumn: '1 / -1', color: '#059669', fontWeight: 700 }}>
                     ⚡ Total Print Volume: {totalPrintedQuestions} questions ({totalEasy} Easy / {totalMedium} Medium / {totalHard} Hard)
                   </div>
@@ -10932,16 +9964,14 @@ function PhysicalKeyProvisioningCard({
 
                 {/* Quick-Select Presets & Question Count */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginRight: 6 }}>
-                    <span style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>Total Qs:</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginRight: 6 }} title="Auto-synced to total sub-questions in the Paper Pattern below">
+                    <span style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>Total Sub-Qs:</span>
                     <input
                       type="number"
-                      min={1}
-                      max={200}
+                      readOnly
                       className="inp"
-                      style={{ width: 68, padding: '4px 8px', textAlign: 'center', fontSize: 12.5, fontWeight: 800, background: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: 6 }}
-                      value={targetTotalQuestions}
-                      onChange={e => handleTotalQuestionsChange(e.target.value)}
+                      style={{ width: 68, padding: '4px 8px', textAlign: 'center', fontSize: 12.5, fontWeight: 800, background: '#EFF6FF', color: '#1D4ED8', border: '1px solid #BFDBFE', borderRadius: 6 }}
+                      value={totalQuestionsPerPaper}
                     />
                   </div>
                   {DIFFICULTY_PRESETS.map(preset => {
@@ -11079,150 +10109,76 @@ function PhysicalKeyProvisioningCard({
               </div>
             </div>
 
-            {/* Section Breakdown Builder */}
-            <div style={{ borderTop: '1px solid #F1F5F9', paddingTop: 14 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10, flexWrap: 'wrap', gap: 8 }}>
-                <span style={{ fontSize: 13, fontWeight: 800, color: '#0F172A' }}>
-                  Section Blueprint Breakdown (By Difficulty, Question Count & Marks):
-                </span>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  style={{ fontSize: 11.5, padding: '4px 10px', color: '#2563EB', borderColor: '#BFDBFE', background: '#EFF6FF', fontWeight: 700 }}
-                  onClick={addSectionRow}
-                >
-                  + Add Section Row
-                </button>
+            {/* Paper Pattern Preset Selector (Read-Only Summary — Edit in Paper Pattern & Preview Tab) */}
+            <div style={{
+              borderTop: '1px solid #F1F5F9',
+              paddingTop: 14,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 800, color: '#0F172A' }}>
+                    📐 Select Exam Paper Pattern Preset
+                  </div>
+                  <div style={{ fontSize: 11.5, color: '#64748B' }}>
+                    Choose a built-in or custom preset created in the Paper Pattern &amp; Preview tab.
+                  </div>
+                </div>
+                {onOpenPatternTab && (
+                  <button
+                    type="button"
+                    onClick={onOpenPatternTab}
+                    style={{
+                      padding: '6px 12px',
+                      fontSize: 11.5,
+                      fontWeight: 800,
+                      borderRadius: 8,
+                      border: '1px solid #CBD5E1',
+                      background: '#F8FAFC',
+                      color: '#1D4ED8',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    📐 Open Paper Pattern &amp; Preview &rarr;
+                  </button>
+                )}
               </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                {jobSections.map((sec, idx) => {
-                  const secTotal = Math.max(1, parseInt(sec.count) || 1);
-                  const secMarks = secTotal * Math.max(1, parseInt(sec.marks_per_question) || 5);
-                  return (
-                    <div
-                      key={idx}
-                      style={{
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 10,
-                        background: '#F8FAFC',
-                        padding: '14px 16px',
-                        borderRadius: 12,
-                        border: '1px solid #E2E8F0'
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flex: 1 }}>
-                          <span style={{ width: 26, height: 26, borderRadius: 6, background: '#2563EB', color: '#FFFFFF', fontWeight: 800, fontSize: 12, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                            {idx + 1}
-                          </span>
-                          <input
-                            className="inp"
-                            style={{ flex: 1, fontSize: 12.5, fontWeight: 700, background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 8, padding: '6px 10px' }}
-                            value={sec.name}
-                            onChange={e => updateSectionRow(idx, 'name', e.target.value)}
-                            placeholder="Section Name"
-                          />
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span style={{
-                            padding: '3px 8px',
-                            borderRadius: 6,
-                            fontSize: 11,
-                            fontWeight: 800,
-                            textTransform: 'uppercase',
-                            background: sec.difficulty === 'easy' ? '#DCFCE7' : sec.difficulty === 'hard' ? '#FFE4E6' : '#FEF3C7',
-                            color: sec.difficulty === 'easy' ? '#15803D' : sec.difficulty === 'hard' ? '#BE123C' : '#B45309'
-                          }}>
-                            {sec.difficulty}
-                          </span>
-                          <span style={{ padding: '3px 8px', borderRadius: 6, fontSize: 11, fontWeight: 700, background: '#EFF6FF', color: '#1D4ED8' }}>
-                            {secTotal} Qs · {secMarks} Marks
-                          </span>
-                          {jobSections.length > 1 && (
-                            <button
-                              type="button"
-                              className="btn btn-ghost"
-                              style={{ padding: '2px 8px', fontSize: 11, color: '#DC2626' }}
-                              onClick={() => removeSectionRow(idx)}
-                              title="Remove section"
-                            >
-                              ✕
-                            </button>
-                          )}
-                        </div>
-                      </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 12, padding: '12px 14px' }}>
+                <select
+                  className="inp"
+                  value={effectivePattern.pattern_id}
+                  onChange={e => handleSelectPresetForJob(e.target.value)}
+                  style={{ flex: 1, minWidth: 240, fontSize: 12.5, fontWeight: 700, padding: '7px 10px', background: '#FFFFFF', border: '1.5px solid #2563EB', borderRadius: 8 }}
+                >
+                  {availablePatterns.map(item => {
+                    const bp = item.blueprint || item;
+                    return (
+                      <option key={bp.pattern_id} value={bp.pattern_id}>
+                        {bp.name} ({getPatternMaxMarks(bp)}M · {getPatternTotalSubquestions(bp)} Qs)
+                      </option>
+                    );
+                  })}
+                  {!availablePatterns.some(item => (item.blueprint?.pattern_id || item.pattern_id) === effectivePattern.pattern_id) && (
+                    <option value={effectivePattern.pattern_id}>
+                      {effectivePattern.name} ({getPatternMaxMarks(effectivePattern)}M · {getPatternTotalSubquestions(effectivePattern)} Qs)
+                    </option>
+                  )}
+                </select>
 
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 8, alignItems: 'center' }}>
-                        <div>
-                          <label className="input-label" style={{ fontSize: 10.5, marginBottom: 2 }}>Instructions</label>
-                          <input
-                            className="inp"
-                            style={{ width: '100%', fontSize: 11.5, background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 6, padding: '5px 8px' }}
-                            value={sec.instructions}
-                            onChange={e => updateSectionRow(idx, 'instructions', e.target.value)}
-                          />
-                        </div>
-
-                        <div>
-                          <label className="input-label" style={{ fontSize: 10.5, marginBottom: 2 }}>Topic / Question Bank</label>
-                          <select
-                            className="inp"
-                            style={{ width: '100%', fontSize: 11.5, background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 6, padding: '5px 8px', fontWeight: 600, color: '#1D4ED8' }}
-                            value={sec.topic || jobSubject || 'General'}
-                            onChange={e => updateSectionRow(idx, 'topic', e.target.value)}
-                          >
-                            {allTopics.map(t => (
-                              <option key={t} value={t}>
-                                {t === 'General' ? '🌟 General (Universal)' : t}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div>
-                          <label className="input-label" style={{ fontSize: 10.5, marginBottom: 2 }}>Difficulty</label>
-                          <select
-                            className="inp"
-                            style={{ width: '100%', fontSize: 11.5, background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 6, padding: '5px 8px' }}
-                            value={sec.difficulty}
-                            onChange={e => updateSectionRow(idx, 'difficulty', e.target.value)}
-                          >
-                            <option value="easy">🟢 Easy (Level 1-2)</option>
-                            <option value="medium">🟡 Medium (Level 3-4)</option>
-                            <option value="hard">🔴 Hard (Level 5-6)</option>
-                          </select>
-                        </div>
-
-                        <div style={{ display: 'flex', gap: 6 }}>
-                          <div style={{ flex: 1 }}>
-                            <label className="input-label" style={{ fontSize: 10.5, marginBottom: 2 }}>Questions</label>
-                            <input
-                              type="number"
-                              className="inp"
-                              style={{ width: '100%', textAlign: 'center', fontSize: 12, fontWeight: 700, background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 6, padding: '5px 6px' }}
-                              min={1}
-                              value={sec.count}
-                              onChange={e => updateSectionRow(idx, 'count', e.target.value)}
-                            />
-                          </div>
-                          <div style={{ flex: 1 }}>
-                            <label className="input-label" style={{ fontSize: 10.5, marginBottom: 2 }}>Marks/Q</label>
-                            <input
-                              type="number"
-                              className="inp"
-                              style={{ width: '100%', textAlign: 'center', fontSize: 12, fontWeight: 700, background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 6, padding: '5px 6px' }}
-                              min={1}
-                              value={sec.marks_per_question}
-                              onChange={e => updateSectionRow(idx, 'marks_per_question', e.target.value)}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
+                <span style={{
+                  padding: '6px 12px',
+                  borderRadius: 999,
+                  fontSize: 11.5,
+                  fontWeight: 800,
+                  background: '#EFF6FF',
+                  color: '#1D4ED8',
+                  border: '1px solid #BFDBFE',
+                }}>
+                  {formatPatternSummaryChip(effectivePattern)}
+                </span>
               </div>
             </div>
 
@@ -11230,12 +10186,12 @@ function PhysicalKeyProvisioningCard({
             <div style={{ background: '#F1F5F9', borderRadius: 10, padding: '10px 16px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, fontSize: 12 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <span style={{ fontWeight: 800, color: '#0F172A' }}>📊 Blueprint Summary:</span>
-                <span style={{ background: '#E2E8F0', padding: '2px 8px', borderRadius: 6, fontWeight: 700 }}>{jobSections.length} Sections</span>
+                <span style={{ background: '#E2E8F0', padding: '2px 8px', borderRadius: 6, fontWeight: 700 }}>{(effectivePattern.sections || []).length} Question Blocks</span>
                 <span style={{ background: '#E0F2FE', color: '#0284C7', padding: '2px 8px', borderRadius: 6, fontWeight: 700 }}>{totalQuestionsPerPaper} Qs / Paper</span>
                 <span style={{ background: '#DCFCE7', color: '#166534', padding: '2px 8px', borderRadius: 6, fontWeight: 800 }}>{jobCopies} Copies ({totalPrintedQuestions} Total Prints)</span>
               </div>
               <div style={{ fontSize: 11.5, color: '#475569' }}>
-                Cognitive Mix: <strong style={{ color: '#16A34A' }}>{activeQuota.easy} Easy</strong> / <strong style={{ color: '#D97706' }}>{activeQuota.medium} Medium</strong> / <strong style={{ color: '#DC2626' }}>{activeQuota.hard} Hard</strong>
+                Difficulty Quota: <strong style={{ color: '#16A34A' }}>{activeQuota.easy} Easy</strong> / <strong style={{ color: '#D97706' }}>{activeQuota.medium} Medium</strong> / <strong style={{ color: '#DC2626' }}>{activeQuota.hard} Hard</strong>
               </div>
             </div>
           </div>
@@ -12782,7 +11738,11 @@ function EdgeNodeTab({
   setDurationStr,
   autoDurationEnabled = true,
   setAutoDurationEnabled,
-  currentUser
+  currentUser,
+  onOpenPatternTab = null,
+  sharedPattern = null,
+  onSharedPatternChange = null,
+  patternSyncTick = 0,
 }) {
   const activeSubject = controllerSubject || vaultStats?.subjects?.[0] || 'Computer Science';
   const [activeEdgeSubTab, setActiveEdgeSubTab] = useState('paper_view'); // 'paper_view' | 'provisioning'
@@ -12850,6 +11810,9 @@ function EdgeNodeTab({
         difficulty: selectedDifficulty === 'All' ? null : selectedDifficulty,
         co: selectedCo === 'All' ? null : selectedCo,
         pin: pinInput,
+        pattern_id: sharedPattern?.pattern_id || undefined,
+        pattern_blueprint: sharedPattern || undefined,
+        blueprint: sharedPattern || undefined,
         header_info: {
           institute: instituteName,
           autonomous: autonomousStatus,
@@ -12942,6 +11905,10 @@ function EdgeNodeTab({
         defaultSubject={controllerSubject || activeSubject}
         defaultInstructions={customInstructions}
         defaultLayout="autonomous"
+        onOpenPatternTab={onOpenPatternTab}
+        sharedPattern={sharedPattern}
+        onSharedPatternChange={onSharedPatternChange}
+        patternSyncTick={patternSyncTick}
       />
     </div>
   );

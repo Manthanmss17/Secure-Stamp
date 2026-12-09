@@ -77,10 +77,29 @@ def validate_difficulty_quota(job_dict: Dict[str, Any]) -> None:
         expected_total = total_q
     else:
         sections = job_dict.get("sections") or []
-        expected_total = sum(
-            max(0, int(s.get("count", int(s.get("easy", 0)) + int(s.get("medium", s.get("moderate", 0))) + int(s.get("hard", 0)))))
-            for s in sections
-        )
+        try:
+            import pattern_schema as _ps_cnt
+        except Exception:
+            _ps_cnt = None
+        expected_total = 0
+        for s in sections:
+            if _ps_cnt is not None and (
+                "block_type" in s or "sub_questions" in s or "question_no" in s or "allocated_marks" in s
+            ):
+                expected_total += max(0, int(_ps_cnt.section_question_count(s)))
+            else:
+                btype = str(s.get("block_type") or "SUB_QUESTIONS").upper()
+                subs = s.get("sub_questions") or []
+                if btype == "SINGLE_QUESTION":
+                    expected_total += 1
+                elif btype == "SHORT_NOTE_GROUP":
+                    expected_total += max(len(subs), int(s.get("short_note_count") or 2))
+                elif subs:
+                    expected_total += max(0, int(len(subs)))
+                else:
+                    expected_total += max(0, int(
+                        s.get("count", int(s.get("easy", 0)) + int(s.get("medium", s.get("moderate", 0))) + int(s.get("hard", 0)))
+                    ))
 
     if quota_sum != expected_total:
         raise JobVerificationError(
@@ -154,6 +173,29 @@ def load_and_verify_job(drive_mount: str) -> Dict[str, Any]:
 
     if "exam_title" in job_dict and not str(job_dict.get("exam_title") or "").strip():
         raise JobVerificationError("Invalid exam_title: must not be empty.")
+
+    bp_obj = job_dict.get("pattern_blueprint") if job_dict.get("pattern_blueprint") is not None else job_dict.get("blueprint")
+    if bp_obj is not None:
+        try:
+            import pattern_schema as _ps
+            _ps.PaperPatternBlueprint.model_validate(bp_obj)
+            job_dict["blueprint"] = bp_obj
+            job_dict["pattern_blueprint"] = bp_obj
+            if not job_dict.get("pattern_id") and isinstance(bp_obj, dict) and bp_obj.get("pattern_id"):
+                job_dict["pattern_id"] = bp_obj["pattern_id"]
+            if not job_dict.get("pattern_hash") and isinstance(bp_obj, dict):
+                job_dict["pattern_hash"] = _ps.canonical_pattern_hash(bp_obj)
+        except Exception as bp_exc:
+            raise JobVerificationError(f"Invalid blueprint schema in print_job.json: {bp_exc}") from bp_exc
+
+    if job_dict.get("header_photo_base64"):
+        try:
+            import pattern_schema as _ps
+            _buf = _ps.extract_base64_image_bytes(job_dict["header_photo_base64"])
+            if _buf is not None:
+                _buf[:] = b"\x00" * len(_buf)
+        except Exception as img_exc:
+            raise JobVerificationError(f"Invalid header_photo_base64 in print_job.json: {img_exc}") from img_exc
 
     logger.info("Successfully verified print job %s (HMAC valid)", job_dict.get("job_id"))
     return job_dict
