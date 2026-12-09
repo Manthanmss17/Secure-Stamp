@@ -36,7 +36,10 @@ const req = async (method, path, body = null, extraHeaders = {}) => {
   const res = await fetch(`${BASE}${path}`, opts);
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(err.detail || 'Request failed');
+    const msg = typeof err.detail === 'string'
+      ? err.detail
+      : (err.detail?.message || (err.detail ? JSON.stringify(err.detail) : 'Request failed'));
+    throw new Error(msg || 'Request failed');
   }
   return res.json();
 };
@@ -90,6 +93,10 @@ export const api = {
   },
   confirmVault: (questions, subject = 'Computer Science', pin = '1234', verified = true, author_id = 'TR-101', author_name = 'Faculty', department = '', class_year = 'BE', semester = 'Semester VII') =>
     req('POST', '/api/v1/confirm-vault', { questions, subject, pin, verified, author_id, author_name, department, class_year, semester }),
+  scanDuplicates: (questions, threshold = 85.0) =>
+    req('POST', '/api/v1/dedup/scan', { questions, threshold }),
+  removeDuplicates: (questions, indicesToRemove = null, threshold = 85.0) =>
+    req('POST', '/api/v1/dedup/remove', { questions, indices_to_remove: indicesToRemove, threshold }),
   getMySubmissions: (teacher_id) =>
     req('GET', `/api/v1/teacher/my-submissions?teacher_id=${encodeURIComponent(teacher_id)}`),
   getAllSubmissions: () =>

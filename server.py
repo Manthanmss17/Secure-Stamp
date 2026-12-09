@@ -33,8 +33,8 @@ from typing import List, Optional, Dict, Any, Tuple
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Request, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, Response, HTMLResponse
-from pydantic import BaseModel
+from fastapi.responses import FileResponse, Response, HTMLResponse, JSONResponse
+from pydantic import BaseModel, Field
 import logging
 logger = logging.getLogger("securestamp.server")
 import ingestion as ing
@@ -2202,7 +2202,10 @@ async def preview_upload_endpoint(
         q["question_id"] = f"Q-PAPER-{idx+100}"
         q["question_number"] = str(idx)
 
-    parsed_questions = all_parsed_questions
+    from dedup_engine import scan_duplicates
+    dedup_res = scan_duplicates(all_parsed_questions, threshold=85.0)
+    parsed_questions = dedup_res["questions"]
+    dedup_summary = dedup_res["summary"]
     detected_subj = detected_subj or subj_override or "Computer Science"
 
     all_corrections = []
@@ -2244,8 +2247,46 @@ async def preview_upload_endpoint(
         "avg_confidence": avg_conf,
         "ocr_metadata": getattr(ing, "_LAST_OCR_METADATA", {}),
         "filename": ", ".join(all_filenames),
-        "supabase_synced": supabase_synced
+        "supabase_synced": supabase_synced,
+        "dedup_summary": dedup_summary
     }
+
+
+class DedupScanRequest(BaseModel):
+    questions: List[Dict[str, Any]]
+    threshold: float = Field(85.0, ge=70.0, le=100.0)
+
+
+class DedupRemoveRequest(BaseModel):
+    questions: List[Dict[str, Any]]
+    indices_to_remove: Optional[List[int]] = None
+    threshold: float = Field(85.0, ge=70.0, le=100.0)
+
+
+@app.post("/api/v1/dedup/scan")
+def dedup_scan_endpoint(
+    req: DedupScanRequest,
+    _rbac: Any = Depends(require_coe_or_teacher),
+):
+    """Re-scores extracted question batch for duplicates at the specified threshold (70-100)."""
+    from dedup_engine import scan_duplicates
+    res = scan_duplicates(req.questions, threshold=req.threshold)
+    return {"status": "SUCCESS", **res}
+
+
+@app.post("/api/v1/dedup/remove")
+def dedup_remove_endpoint(
+    req: DedupRemoveRequest,
+    _rbac: Any = Depends(require_coe_or_teacher),
+):
+    """Removes specified or unresolved duplicate questions and re-scans remaining batch."""
+    from dedup_engine import remove_duplicates
+    res = remove_duplicates(
+        req.questions,
+        indices_to_remove=req.indices_to_remove,
+        threshold=req.threshold,
+    )
+    return {"status": "SUCCESS", **res}
 
 
 class ConfirmVaultRequest(BaseModel):
@@ -2298,6 +2339,21 @@ def confirm_vault_endpoint(
 
     if not req.questions or len(req.questions) == 0:
         raise HTTPException(status_code=400, detail="Cannot vault an empty question list.")
+
+    from dedup_engine import scan_duplicates, has_unresolved_duplicates
+    checked_questions = list(req.questions)
+    if any(not isinstance(q, dict) or "is_duplicate" not in q for q in checked_questions):
+        checked_questions = scan_duplicates(checked_questions, threshold=85.0)["questions"]
+
+    unresolved_indices = has_unresolved_duplicates(checked_questions)
+    if unresolved_indices:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "detail": f"Duplicate Gate Blocked: {len(unresolved_indices)} unresolved duplicate question(s) detected. Remove them or mark 'Keep Both' before vaulting.",
+                "unresolved_indices": unresolved_indices,
+            },
+        )
 
     steps = []
     try:

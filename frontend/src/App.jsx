@@ -2500,6 +2500,10 @@ function IngestionTab({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewData, setPreviewData] = useState(null);
   const [reviewedQuestions, setReviewedQuestions] = useState([]);
+  const [dedupThreshold, setDedupThreshold] = useState(85);
+  const [dedupSummary, setDedupSummary] = useState(null);
+  const [dedupLoading, setDedupLoading] = useState(false);
+  const dedupTimerRef = useRef(null);
   const [spellingCorrections, setSpellingCorrections] = useState([]);
   const [verifiedChecked, setVerifiedChecked] = useState(false);
   const [stages, setStages] = useState([
@@ -2667,6 +2671,14 @@ function IngestionTab({
           }
 
           const totalMarks = combinedQuestions.reduce((s, q) => s + (Number(q.marks) || 0), 0);
+          let combinedDedup = null;
+          try {
+            const scanRes = await api.scanDuplicates(combinedQuestions, 85);
+            combinedQuestions = scanRes.questions || combinedQuestions;
+            combinedDedup = scanRes.summary || null;
+          } catch {
+            // fallback if offline
+          }
           data = {
             status: 'SUCCESS',
             subject: typedSubject,
@@ -2674,6 +2686,7 @@ function IngestionTab({
             total_marks: totalMarks,
             questions: combinedQuestions,
             spelling_corrections: combinedCorrections,
+            dedup_summary: combinedDedup,
             filename: `Quick Paste Pools (${examType === 'ia1' ? 'IA-1' : examType === 'ia2' ? 'IA-2' : 'Exam'})`
           };
         } else {
@@ -2697,7 +2710,11 @@ function IngestionTab({
         setTypedSubject(data.subject);
         if (setControllerSubject) setControllerSubject(data.subject);
       }
-      setReviewedQuestions(data.questions || []);
+      const nextQuestions = data.questions || [];
+      setReviewedQuestions(nextQuestions);
+      const nextThreshold = data.dedup_summary?.threshold ?? 85;
+      setDedupThreshold(nextThreshold);
+      setDedupSummary(data.dedup_summary || computeDedupSummary(nextQuestions, nextThreshold));
       setVerifiedChecked(false);
 
       const rawCorrections = data.spelling_corrections || [];
@@ -2794,13 +2811,113 @@ function IngestionTab({
     toast.success('All AI corrections accepted.');
   };
 
+  // ── DEDUP HELPERS & HANDLERS ────────────────────────────────────────────────
+  const computeDedupSummary = (questionsList, thresholdVal = dedupThreshold) => {
+    const list = Array.isArray(questionsList) ? questionsList : [];
+    const total = list.length;
+    const duplicate_count = list.filter(q => q?.is_duplicate === true).length;
+    const unresolved_count = list.filter(q => q?.is_duplicate === true && q?.keep_duplicate !== true).length;
+    return {
+      total,
+      unique_count: total - duplicate_count,
+      duplicate_count,
+      unresolved_count,
+      threshold: thresholdVal,
+    };
+  };
+
+  const runDedupScan = async (questionsList, thresholdVal) => {
+    if (!questionsList || questionsList.length === 0) {
+      setDedupSummary(computeDedupSummary([], thresholdVal));
+      return;
+    }
+    setDedupLoading(true);
+    try {
+      const res = await api.scanDuplicates(questionsList, thresholdVal);
+      if (res?.questions) {
+        setReviewedQuestions(res.questions);
+        setDedupSummary(res.summary || computeDedupSummary(res.questions, thresholdVal));
+      }
+    } catch (e) {
+      toast.error(`Duplicate scan failed: ${e.message}`);
+    } finally {
+      setDedupLoading(false);
+    }
+  };
+
+  const handleDedupThresholdChange = (rawVal) => {
+    const val = Math.max(70, Math.min(100, Number(rawVal) || 85));
+    setDedupThreshold(val);
+    if (dedupTimerRef.current) clearTimeout(dedupTimerRef.current);
+    dedupTimerRef.current = setTimeout(() => {
+      runDedupScan(reviewedQuestions, val);
+    }, 220);
+  };
+
+  const handleRemoveSingleDuplicate = async (dupIdx) => {
+    setDedupLoading(true);
+    try {
+      const res = await api.removeDuplicates(reviewedQuestions, [dupIdx], dedupThreshold);
+      if (res?.questions) {
+        setReviewedQuestions(res.questions);
+        setDedupSummary(res.summary || computeDedupSummary(res.questions, dedupThreshold));
+        toast.success('Duplicate question removed');
+      }
+    } catch (e) {
+      toast.error(`Remove failed: ${e.message}`);
+    } finally {
+      setDedupLoading(false);
+    }
+  };
+
+  const handleKeepBothDuplicate = (dupIdx) => {
+    setReviewedQuestions(prev => {
+      const updated = prev.map((q, i) =>
+        i === dupIdx ? { ...q, keep_duplicate: !q.keep_duplicate } : q
+      );
+      setDedupSummary(computeDedupSummary(updated, dedupThreshold));
+      return updated;
+    });
+  };
+
+  const handleRemoveAllDuplicates = async () => {
+    setDedupLoading(true);
+    try {
+      const res = await api.removeDuplicates(reviewedQuestions, null, dedupThreshold);
+      if (res?.questions) {
+        setReviewedQuestions(res.questions);
+        setDedupSummary(res.summary || computeDedupSummary(res.questions, dedupThreshold));
+        const removed = res.removed_count ?? 0;
+        toast.success(`Removed ${removed} duplicate question${removed === 1 ? '' : 's'}`);
+      }
+    } catch (e) {
+      toast.error(`Bulk remove failed: ${e.message}`);
+    } finally {
+      setDedupLoading(false);
+    }
+  };
+
   // Update question field inside Last Glimpse modal
   const updateQuestion = (idx, field, val) => {
-    setReviewedQuestions(prev => prev.map((q, i) => i === idx ? { ...q, [field]: val } : q));
+    setReviewedQuestions(prev => {
+      const updated = prev.map((q, i) => i === idx ? { ...q, [field]: val } : q);
+      if (field === 'content') {
+        if (dedupTimerRef.current) clearTimeout(dedupTimerRef.current);
+        dedupTimerRef.current = setTimeout(() => {
+          runDedupScan(updated, dedupThreshold);
+        }, 350);
+      }
+      return updated;
+    });
   };
 
   const deleteQuestion = (idx) => {
-    setReviewedQuestions(prev => prev.filter((_, i) => i !== idx));
+    const remaining = reviewedQuestions.filter((_, i) => i !== idx);
+    setReviewedQuestions(remaining);
+    setDedupSummary(computeDedupSummary(remaining, dedupThreshold));
+    if (remaining.length > 0) {
+      runDedupScan(remaining, dedupThreshold);
+    }
     toast('Question removed', { icon: '🗑️' });
   };
 
@@ -3020,6 +3137,14 @@ function IngestionTab({
       setRunning(false);
     }
   };
+
+  const unresolvedDupCount = reviewedQuestions.filter(
+    q => q?.is_duplicate === true && q?.keep_duplicate !== true
+  ).length;
+  const activeDedupSummary = dedupSummary || computeDedupSummary(reviewedQuestions, dedupThreshold);
+  const flaggedDuplicates = reviewedQuestions
+    .map((q, idx) => ({ q, idx }))
+    .filter(({ q }) => q?.is_duplicate === true);
 
   const totalPreviewMarks = reviewedQuestions.reduce((s, q) => s + (Number(q.marks) || 0), 0);
   const easyCount = reviewedQuestions.filter(q => q.difficulty?.toLowerCase() === 'easy').length;
@@ -4732,6 +4857,21 @@ function IngestionTab({
                             ⚠️ Needs Review
                           </span>
                         )}
+                        {q.is_duplicate && (
+                          <span
+                            className="tag"
+                            style={{
+                              background: q.keep_duplicate ? 'rgba(16, 185, 129, 0.14)' : 'rgba(244, 63, 94, 0.16)',
+                              color: q.keep_duplicate ? 'var(--emerald)' : '#f43f5e',
+                              border: `1px solid ${q.keep_duplicate ? 'rgba(16, 185, 129, 0.35)' : 'rgba(244, 63, 94, 0.4)'}`,
+                              fontSize: 10.5,
+                              fontWeight: 700
+                            }}
+                            title={`Matches Q.${(q.duplicate_of_index ?? 0) + 1} (${Math.round(q.similarity_score || 0)}% similarity)`}
+                          >
+                            {q.keep_duplicate ? `✓ Kept Duplicate (${Math.round(q.similarity_score || 0)}%)` : `🔁 Duplicate of #${(q.duplicate_of_index ?? 0) + 1} (${Math.round(q.similarity_score || 0)}%)`}
+                          </span>
+                        )}
                         {q.ocr_confidence !== undefined && (
                           <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }} title="Visual OCR engine confidence">
                             OCR: {Math.round(q.ocr_confidence * 100)}%
@@ -5219,6 +5359,206 @@ function IngestionTab({
             + Add Another Question to Pool
           </button>
 
+          {/* ── DUPLICATE CHECK & REVIEW PANEL ── */}
+          <div
+            style={{
+              background: 'var(--bg-panel)',
+              border: `1px solid ${unresolvedDupCount > 0 ? 'rgba(244, 63, 94, 0.45)' : 'rgba(16, 185, 129, 0.35)'}`,
+              borderRadius: 14,
+              padding: '16px 20px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 15, fontWeight: 800, color: 'var(--text-primary)' }}>
+                  🔍 Duplicate Check &amp; Review
+                </span>
+                <span
+                  className="tag"
+                  style={{
+                    background: unresolvedDupCount > 0 ? 'rgba(244, 63, 94, 0.14)' : 'rgba(16, 185, 129, 0.14)',
+                    color: unresolvedDupCount > 0 ? '#f43f5e' : 'var(--emerald)',
+                    border: `1px solid ${unresolvedDupCount > 0 ? 'rgba(244, 63, 94, 0.4)' : 'rgba(16, 185, 129, 0.35)'}`,
+                    fontSize: 11,
+                    fontWeight: 800
+                  }}
+                >
+                  {unresolvedDupCount > 0 ? `⚠️ ${unresolvedDupCount} Unresolved` : '✓ All Clear'}
+                </span>
+                {dedupLoading && (
+                  <span style={{ fontSize: 11, color: 'var(--cyan)', fontWeight: 700 }}>
+                    ↻ Scanning...
+                  </span>
+                )}
+              </div>
+
+              {unresolvedDupCount > 0 && (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={dedupLoading}
+                  onClick={handleRemoveAllDuplicates}
+                  style={{
+                    background: 'rgba(244, 63, 94, 0.14)',
+                    color: '#f43f5e',
+                    border: '1px solid rgba(244, 63, 94, 0.4)',
+                    padding: '6px 14px',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    borderRadius: 8
+                  }}
+                >
+                  🗑️ Remove All Duplicates ({unresolvedDupCount})
+                </button>
+              )}
+            </div>
+
+            {/* Summary Counters + Similarity Threshold Slider */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 14, padding: '10px 14px', borderRadius: 10, background: 'rgba(15, 23, 42, 0.04)', border: '1px solid var(--border)' }}>
+              <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 12 }}>
+                <span>Total: <strong>{activeDedupSummary.total}</strong></span>
+                <span>Unique: <strong style={{ color: 'var(--emerald)' }}>{activeDedupSummary.unique_count}</strong></span>
+                <span>Duplicates Found: <strong style={{ color: 'var(--amber)' }}>{activeDedupSummary.duplicate_count}</strong></span>
+                <span>Unresolved: <strong style={{ color: unresolvedDupCount > 0 ? '#f43f5e' : 'var(--emerald)' }}>{activeDedupSummary.unresolved_count}</strong></span>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 260 }}>
+                <label htmlFor="dedup-threshold-slider" style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                  Similarity Threshold:
+                </label>
+                <input
+                  id="dedup-threshold-slider"
+                  type="range"
+                  min={70}
+                  max={100}
+                  step={1}
+                  value={dedupThreshold}
+                  onChange={e => handleDedupThresholdChange(e.target.value)}
+                  style={{ flex: 1, cursor: 'pointer', accentColor: '#2563EB' }}
+                />
+                <span style={{ fontFamily: 'Fira Code, monospace', fontSize: 12, fontWeight: 800, color: '#2563EB', minWidth: 42, textAlign: 'right' }}>
+                  {dedupThreshold}%
+                </span>
+              </div>
+            </div>
+
+            {/* Side-by-side Original vs Duplicate Comparison Cards */}
+            {flaggedDuplicates.length === 0 ? (
+              <div style={{ fontSize: 12.5, color: 'var(--emerald)', fontWeight: 600, padding: '6px 2px' }}>
+                ✓ No duplicate questions detected at {dedupThreshold}% similarity threshold.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {flaggedDuplicates.map(({ q, idx }) => {
+                  const score = Number(q.similarity_score || 0);
+                  const badgeStyle = score >= 95
+                    ? { bg: 'rgba(239, 68, 68, 0.14)', color: '#ef4444', border: 'rgba(239, 68, 68, 0.4)' }
+                    : score >= 85
+                      ? { bg: 'rgba(245, 158, 11, 0.14)', color: '#d97706', border: 'rgba(245, 158, 11, 0.4)' }
+                      : { bg: 'rgba(59, 130, 246, 0.14)', color: '#2563eb', border: 'rgba(59, 130, 246, 0.4)' };
+                  const primaryIdx = q.duplicate_of_index ?? 0;
+
+                  return (
+                    <div
+                      key={`${q.question_id || 'dup'}-${idx}`}
+                      style={{
+                        borderRadius: 12,
+                        border: `1px solid ${q.keep_duplicate ? 'rgba(16, 185, 129, 0.35)' : badgeStyle.border}`,
+                        background: q.keep_duplicate ? 'rgba(16, 185, 129, 0.04)' : 'rgba(255, 255, 255, 0.65)',
+                        padding: 12,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 10
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span
+                            className="tag"
+                            style={{
+                              background: badgeStyle.bg,
+                              color: badgeStyle.color,
+                              border: `1px solid ${badgeStyle.border}`,
+                              fontSize: 11,
+                              fontWeight: 800
+                            }}
+                          >
+                            {score.toFixed(1)}% Similarity
+                          </span>
+                          <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)' }}>
+                            Question #{idx + 1} matches Primary #{primaryIdx + 1}
+                          </span>
+                          {q.keep_duplicate && (
+                            <span className="tag" style={{ background: 'rgba(16, 185, 129, 0.14)', color: 'var(--emerald)', border: '1px solid rgba(16, 185, 129, 0.35)', fontSize: 10.5, fontWeight: 700 }}>
+                              ✓ Marked Keep Both
+                            </span>
+                          )}
+                        </div>
+
+                        <div style={{ display: 'flex', gap: 8 }}>
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            disabled={dedupLoading}
+                            onClick={() => handleKeepBothDuplicate(idx)}
+                            style={{
+                              padding: '4px 10px',
+                              fontSize: 11.5,
+                              fontWeight: 700,
+                              color: q.keep_duplicate ? 'var(--emerald)' : '#2563eb',
+                              border: `1px solid ${q.keep_duplicate ? 'rgba(16, 185, 129, 0.4)' : 'rgba(37, 99, 235, 0.3)'}`,
+                              borderRadius: 7
+                            }}
+                          >
+                            {q.keep_duplicate ? '↺ Undo Keep Both' : '✓ Keep Both'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            disabled={dedupLoading}
+                            onClick={() => handleRemoveSingleDuplicate(idx)}
+                            style={{
+                              padding: '4px 10px',
+                              fontSize: 11.5,
+                              fontWeight: 700,
+                              color: '#ef4444',
+                              border: '1px solid rgba(239, 68, 68, 0.35)',
+                              borderRadius: 7
+                            }}
+                          >
+                            🗑️ Remove
+                          </button>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10 }}>
+                        <div style={{ padding: '8px 10px', borderRadius: 8, background: 'rgba(16, 185, 129, 0.06)', border: '1px solid rgba(16, 185, 129, 0.25)' }}>
+                          <div style={{ fontSize: 10.5, fontWeight: 800, color: 'var(--emerald)', marginBottom: 4 }}>
+                            ORIGINAL (Question #{primaryIdx + 1})
+                          </div>
+                          <div style={{ fontSize: 12, color: 'var(--text-primary)', lineHeight: 1.45, whiteSpace: 'pre-wrap' }}>
+                            {q.matched_question_text || '(Original text)'}
+                          </div>
+                        </div>
+                        <div style={{ padding: '8px 10px', borderRadius: 8, background: 'rgba(244, 63, 94, 0.05)', border: '1px solid rgba(244, 63, 94, 0.25)' }}>
+                          <div style={{ fontSize: 10.5, fontWeight: 800, color: '#e11d48', marginBottom: 4 }}>
+                            DUPLICATE (Question #{idx + 1})
+                          </div>
+                          <div style={{ fontSize: 12, color: 'var(--text-primary)', lineHeight: 1.45, whiteSpace: 'pre-wrap' }}>
+                            {q.content || q.question_text || ''}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           {/* Verification Bar and Confirm Action */}
           <div style={{ background: 'var(--bg-panel)', border: '1px solid var(--border)', borderRadius: 14, padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: 14 }}>
             <label className="verify-box">
@@ -5232,6 +5572,12 @@ function IngestionTab({
               </span>
             </label>
 
+            {unresolvedDupCount > 0 && (
+              <div style={{ fontSize: 12, fontWeight: 700, color: '#e11d48', background: 'rgba(244, 63, 94, 0.08)', border: '1px solid rgba(244, 63, 94, 0.3)', borderRadius: 8, padding: '8px 12px' }}>
+                ⚠️ {unresolvedDupCount} unresolved duplicate question{unresolvedDupCount === 1 ? '' : 's'} must be removed or marked &quot;Keep Both&quot; before you can confirm &amp; encrypt to the vault.
+              </div>
+            )}
+
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
               <button
                 type="button"
@@ -5242,8 +5588,8 @@ function IngestionTab({
               </button>
               <button
                 type="button"
-                className={`btn btn-primary ${!verifiedChecked || running ? 'btn-disabled' : ''}`}
-                disabled={!verifiedChecked || running}
+                className={`btn btn-primary ${!verifiedChecked || running || unresolvedDupCount > 0 ? 'btn-disabled' : ''}`}
+                disabled={!verifiedChecked || running || unresolvedDupCount > 0}
                 onClick={handleConfirmAndVault}
                 style={{ padding: '12px 24px', fontSize: 14, fontWeight: 800 }}
               >
