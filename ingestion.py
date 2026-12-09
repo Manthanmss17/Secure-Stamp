@@ -1288,6 +1288,9 @@ def parse_and_classify_questions(
             }
             questions.append(q_meta)
 
+    from dedup_engine import scan_duplicates
+    questions = scan_duplicates(questions, threshold=85.0)["questions"]
+
     print(f"  [📷 LIGHT OCR + 🧠 NLP Engine] Classified {len(questions)} clean questions for Subject: '{subject}'")
     return subject, questions
 
@@ -1487,6 +1490,11 @@ def preview_questions_pipeline(
 
     subject, questions = parse_and_classify_questions(text, custom_cos=custom_cos, subject_override=subject_override, paper_mode=paper_mode)
 
+    from dedup_engine import scan_duplicates
+    dedup_res = scan_duplicates(questions, threshold=85.0)
+    questions = dedup_res["questions"]
+    dedup_summary = dedup_res["summary"]
+
     # Collect all unique spelling corrections across all questions
     all_corrections = []
     seen = set()
@@ -1535,7 +1543,8 @@ def preview_questions_pipeline(
         "by_type": by_type,
         "needs_review_count": needs_review_count,
         "avg_confidence": avg_confidence,
-        "ocr_metadata": ocr_meta
+        "ocr_metadata": ocr_meta,
+        "dedup_summary": dedup_summary
     }
 
 
