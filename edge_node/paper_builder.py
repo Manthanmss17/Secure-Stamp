@@ -86,19 +86,29 @@ def _sanitize_text(text: str) -> str:
 class ExamPaperPDF(FPDF):
     """Custom FPDF class for Indian university examination papers."""
 
-    def __init__(self, job_id: str = "", paper_sha256: str = "", body_font: str = "Times", footer_font: str = "Helvetica", *args, **kwargs):
+    def __init__(
+        self,
+        job_id: str = "",
+        paper_sha256: str = "",
+        body_font: str = "Times",
+        footer_font: str = "Helvetica",
+        reserve_fingerprint_zones: bool = True,
+        *args,
+        **kwargs,
+    ):
         super().__init__(*args, **kwargs)
         self.job_id = job_id
         self.paper_sha256 = paper_sha256
         self.body_font = body_font
         self.footer_font = footer_font
+        self.reserve_fingerprint_zones = reserve_fingerprint_zones
         self.set_left_margin(15)
         self.set_right_margin(15)
-        self.set_top_margin(15)
-        self.set_auto_page_break(auto=True, margin=18)
+        self.set_top_margin(25 if reserve_fingerprint_zones else 15)
+        self.set_auto_page_break(auto=True, margin=21 if reserve_fingerprint_zones else 18)
 
     def footer(self):
-        self.set_y(-15)
+        self.set_y(-13 if self.reserve_fingerprint_zones else -15)
         self.set_font(self.footer_font, "", 8)
         self.set_text_color(100, 100, 100)
         self.cell(0, 4, f"Page {self.page_no()}", align="C", new_x="LMARGIN", new_y="NEXT")
@@ -193,6 +203,9 @@ def _render_exam_pdf_obj(
     job: Dict[str, Any],
     decrypted_questions: List[Dict[str, Any]],
     single_copy: bool = False,
+    reserve_fingerprint_zones: bool = True,
+    question_gap_deltas: Optional[List[float]] = None,
+    question_indent_deltas: Optional[List[float]] = None,
 ) -> Tuple[ExamPaperPDF, str, int]:
     """
     Shared internal renderer producing an ExamPaperPDF object in RAM.
@@ -233,7 +246,14 @@ def _render_exam_pdf_obj(
     canonical_bytes = json.dumps(canonical_payload, sort_keys=True).encode("utf-8")
     paper_sha256 = hashlib.sha256(canonical_bytes).hexdigest()
 
-    pdf = ExamPaperPDF(job_id=job_id, paper_sha256=paper_sha256, orientation="P", unit="mm", format="A4")
+    pdf = ExamPaperPDF(
+        job_id=job_id,
+        paper_sha256=paper_sha256,
+        reserve_fingerprint_zones=reserve_fingerprint_zones,
+        orientation="P",
+        unit="mm",
+        format="A4",
+    )
     body_font, footer_font = _init_fonts(pdf)
 
     # BUG 3 SPACING METRICS
@@ -327,12 +347,13 @@ def _render_exam_pdf_obj(
                 sec_title += f": {s_topic.upper()}"
 
             # BUG 2 FIX: Glue section header to its first question
+            MARKS_COL_W = 22.0
             sec_header_h = 6.0 + 0.4 + 1.5 + 6.0 + 1.0 + 0.4 + 3.0  # spacing above, rules, title, spacing below
             first_q_h = 0.0
             if sec_questions:
                 first_q_text = _sanitize_text(str(sec_questions[0].get("text", "")))
                 pdf.set_font(body_font, "", 10.5)
-                first_q_h = LABEL_LH + block_h(pdf, first_q_text, epw - 12, LH) + GAP
+                first_q_h = max(LH, block_h(pdf, first_q_text, epw - 12 - MARKS_COL_W, LH)) + GAP
 
             if pdf.get_y() + sec_header_h + first_q_h > pdf.page_break_trigger:
                 pdf.add_page()
@@ -358,34 +379,51 @@ def _render_exam_pdf_obj(
                 q_text_sanitized = _sanitize_text(q_text)
 
                 # BUG 2 FIX: Pre-measure block height to prevent orphan question labels
+                gap_delta = (
+                    float(question_gap_deltas[(q_idx_global - 1) % len(question_gap_deltas)])
+                    if question_gap_deltas
+                    else 0.0
+                )
+                indent_delta = (
+                    float(question_indent_deltas[(q_idx_global - 1) % len(question_indent_deltas)])
+                    if question_indent_deltas
+                    else 0.0
+                )
+                eff_indent = max(9.0, 12.0 + indent_delta)
+                eff_gap = max(2.5, GAP + gap_delta)
+                body_col_w = epw - eff_indent - MARKS_COL_W
                 pdf.set_font(body_font, "", 10.5)
-                text_h = block_h(pdf, q_text_sanitized, epw - 12, LH)
-                need = LABEL_LH + text_h + GAP
+                text_h = block_h(pdf, q_text_sanitized, body_col_w, LH)
+                need = max(LH, text_h) + eff_gap
 
                 if pdf.get_y() + need > pdf.page_break_trigger:
                     pdf.add_page()
 
                 # Record page numbers for orphan auditing
                 page_start_label = pdf.page_no()
+                y_row = pdf.get_y()
 
-                # Structure per question (Bug 3 rhythm)
+                # Inline exam formatting: Q{n}. (left), question body (center column), [xx Marks] (right) on the same top baseline
                 q_label = f"Q{q_idx_global}."
                 marks_label = f"[{q_marks:02d} Marks]"
 
                 pdf.set_font(body_font, "B", 10.5)
                 pdf.set_text_color(10, 10, 10)
-                pdf.set_x(pdf.l_margin)
-                pdf.cell(12, LABEL_LH, q_label, align="L")
-                pdf.cell(epw - 12, LABEL_LH, marks_label, align="R", new_x="LMARGIN", new_y="NEXT")
+                pdf.set_xy(pdf.l_margin, y_row)
+                pdf.cell(12, LH, q_label, align="L")
+                pdf.set_xy(pdf.l_margin + epw - MARKS_COL_W, y_row)
+                pdf.cell(MARKS_COL_W, LH, marks_label, align="R")
 
-                # Question body with multi_cell
+                # Question body aligned with Q{n}. on line 1 and wrapped inside the indented question column
                 pdf.set_font(body_font, "", 10.5)
-                pdf.set_x(pdf.l_margin + 12)
-                pdf.multi_cell(epw - 12, LH, q_text_sanitized)
-                pdf.ln(GAP)
-                pdf.set_x(pdf.l_margin)
-
+                pdf.set_xy(pdf.l_margin + eff_indent, y_row)
+                pdf.multi_cell(body_col_w, LH, q_text_sanitized)
                 page_end_text = pdf.page_no()
+
+                y_after_body = max(pdf.get_y(), y_row + LH)
+                pdf.set_xy(pdf.l_margin, y_after_body)
+                pdf.ln(eff_gap)
+                pdf.set_x(pdf.l_margin)
 
                 # Zero orphans assertion
                 assert page_start_label == page_end_text, (
@@ -422,13 +460,23 @@ def _render_exam_pdf_obj(
 def build_exam_pdf_in_memory(
     job: Dict[str, Any],
     decrypted_questions: List[Dict[str, Any]],
+    reserve_fingerprint_zones: bool = True,
+    question_gap_deltas: Optional[List[float]] = None,
+    question_indent_deltas: Optional[List[float]] = None,
 ) -> bytearray:
     """
     Renders the formatted exam paper via fpdf2 directly into a mutable bytearray
     in volatile RAM without writing any .pdf file to disk.
     Renders 1 copy per document; repeat count is handled by print_pdf_ram_silently().
     """
-    pdf, paper_sha256, rendered_count = _render_exam_pdf_obj(job, decrypted_questions, single_copy=True)
+    pdf, paper_sha256, rendered_count = _render_exam_pdf_obj(
+        job,
+        decrypted_questions,
+        single_copy=True,
+        reserve_fingerprint_zones=reserve_fingerprint_zones,
+        question_gap_deltas=question_gap_deltas,
+        question_indent_deltas=question_indent_deltas,
+    )
     raw_out = pdf.output()
     buf = bytearray(raw_out)
     logger.info(

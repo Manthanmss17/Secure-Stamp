@@ -52,6 +52,7 @@ keys/
 local_audit_log.jsonl
 test_drive_sim/
 out/
+forensic_storage/
 edge_node/edge_state/
 simulated_printer_spool.txt
 simulated_usb/*.key

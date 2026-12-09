@@ -241,7 +241,7 @@ export const api = {
     }
     return res.json();
   },
-  executeOperatorPrint: async (jobId, password, printerName = null, token = null) => {
+  executeOperatorPrint: async (jobId, password, printerName = null, token = null, enableTextWatermark = false, previewOnly = false) => {
     const tok = token || getOperatorToken();
     const res = await fetch(`${BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/print`, {
       method: 'POST',
@@ -251,7 +251,9 @@ export const api = {
       },
       body: JSON.stringify({
         password,
-        printer_name: printerName || null
+        printer_name: printerName || null,
+        enable_text_watermark: Boolean(enableTextWatermark),
+        preview_only: Boolean(previewOnly),
       })
     });
     if (!res.ok) {
@@ -306,5 +308,144 @@ export const api = {
       throw new Error(err.detail || 'Cloud sync failed');
     }
     return res.json();
+  },
+  getTestPaperPreviewStatus: async (adminPassword = '1234') => {
+    const res = await fetch(`${BASE}/api/v1/papers/preview-status`, {
+      headers: { 'X-Admin-Password': adminPassword }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to check testing paper preview status');
+    }
+    return res.json();
+  },
+  fetchOperatorTestPaperPdfBlob: async (jobId, token = null, oneTime = true) => {
+    const tok = token || getOperatorToken();
+    const res = await fetch(
+      `${BASE}/api/v1/papers/${encodeURIComponent(jobId)}/pdf?one_time=${oneTime ? '1' : '0'}`,
+      {
+        headers: {
+          'Authorization': `Bearer ${tok}`
+        }
+      }
+    );
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to fetch testing paper preview PDF');
+    }
+    return res.blob();
+  },
+  fetchTestPaperPdfBlob: async (jobId, adminPassword = '1234', oneTime = true) => {
+    const res = await fetch(
+      `${BASE}/api/v1/papers/${encodeURIComponent(jobId)}/pdf?one_time=${oneTime ? '1' : '0'}`,
+      {
+        headers: { 'X-Admin-Password': adminPassword }
+      }
+    );
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to fetch testing paper PDF');
+    }
+    return res.blob();
+  },
+  listFingerprints: async (adminPassword = '1234') => {
+    const res = await fetch(`${BASE}/api/fingerprints`, {
+      headers: { 'X-Admin-Password': adminPassword }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to list registered batch fingerprints');
+    }
+    return res.json();
+  },
+  getFingerprint: async (fingerprintId, adminPassword = '1234') => {
+    const res = await fetch(`${BASE}/api/fingerprints/${encodeURIComponent(fingerprintId)}`, {
+      headers: { 'X-Admin-Password': adminPassword }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to fetch fingerprint record');
+    }
+    return res.json();
+  },
+  traceForensicDocument: async (file, { enableExperimentalText = false, investigatorId = 'COE-CHIEF', persist = true } = {}, adminPassword = '1234') => {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('enable_experimental_text', enableExperimentalText ? 'true' : 'false');
+    formData.append('investigator_id', investigatorId || 'COE-CHIEF');
+    formData.append('persist', persist ? 'true' : 'false');
+    const res = await fetch(`${BASE}/api/forensics/trace`, {
+      method: 'POST',
+      headers: { 'X-Admin-Password': adminPassword },
+      body: formData,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Forensic trace analysis failed');
+    }
+    return res.json();
+  },
+  deleteForensicInvestigation: async (investigationId, adminPassword = '1234') => {
+    const res = await fetch(`${BASE}/api/forensics/${encodeURIComponent(investigationId)}`, {
+      method: 'DELETE',
+      headers: { 'X-Admin-Password': adminPassword }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to delete forensic investigation');
+    }
+    return res.json();
+  },
+  clearForensicHistory: async (verificationStatus = '', adminPassword = '1234') => {
+    const qs = verificationStatus ? `?verification_status=${encodeURIComponent(verificationStatus)}` : '';
+    const res = await fetch(`${BASE}/api/forensics${qs}`, {
+      method: 'DELETE',
+      headers: { 'X-Admin-Password': adminPassword }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to clear forensic investigation history');
+    }
+    return res.json();
+  },
+  getForensicHistory: async (filters = {}, adminPassword = '1234') => {
+    const params = new URLSearchParams();
+    Object.entries(filters || {}).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && String(v).trim() !== '') {
+        params.append(k, String(v).trim());
+      }
+    });
+    const qs = params.toString();
+    const res = await fetch(`${BASE}/api/forensics/history${qs ? `?${qs}` : ''}`, {
+      headers: { 'X-Admin-Password': adminPassword }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to load forensic investigation history');
+    }
+    return res.json();
+  },
+  getForensicInvestigation: async (investigationId, adminPassword = '1234') => {
+    const res = await fetch(`${BASE}/api/forensics/${encodeURIComponent(investigationId)}`, {
+      headers: { 'X-Admin-Password': adminPassword }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to load forensic investigation');
+    }
+    return res.json();
+  },
+  downloadForensicReport: async (investigationId, format = 'html', adminPassword = '1234') => {
+    const res = await fetch(
+      `${BASE}/api/forensics/${encodeURIComponent(investigationId)}/report?format=${encodeURIComponent(format)}`,
+      {
+        headers: { 'X-Admin-Password': adminPassword }
+      }
+    );
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to download forensic report');
+    }
+    return res.blob();
   },
 };

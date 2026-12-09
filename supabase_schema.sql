@@ -53,5 +53,124 @@ ALTER TABLE public.print_operators DISABLE ROW LEVEL SECURITY;
 ALTER TABLE public.print_jobs DISABLE ROW LEVEL SECURITY;
 ALTER TABLE public.audit_logs DISABLE ROW LEVEL SECURITY;
 
+-- ============================================================================
+-- Digital Document Fingerprinting & Forensic Backtracking Tables
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS public.document_fingerprints (
+    fingerprint_id TEXT PRIMARY KEY,
+    batch_id TEXT NOT NULL UNIQUE,
+    job_id TEXT NOT NULL REFERENCES public.print_jobs(job_id) ON DELETE RESTRICT,
+    fingerprint_hash TEXT NOT NULL,
+    payload_version INTEGER NOT NULL DEFAULT 1,
+    watermark_version INTEGER NOT NULL DEFAULT 1,
+    canonical_payload JSONB NOT NULL,
+    pdf_sha256 TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    status TEXT NOT NULL DEFAULT 'active'
+);
+
+CREATE TABLE IF NOT EXISTS public.print_batches (
+    batch_id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL REFERENCES public.print_jobs(job_id) ON DELETE RESTRICT,
+    fingerprint_id TEXT NOT NULL REFERENCES public.document_fingerprints(fingerprint_id) ON DELETE RESTRICT,
+    printer_id TEXT DEFAULT '',
+    operator_id TEXT DEFAULT '',
+    copies_requested INTEGER NOT NULL DEFAULT 1,
+    copies_confirmed INTEGER,
+    attempt_count INTEGER NOT NULL DEFAULT 1,
+    submitted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    completed_at TIMESTAMPTZ,
+    batch_status TEXT NOT NULL DEFAULT 'pending'
+);
+
+CREATE TABLE IF NOT EXISTS public.print_batch_attempts (
+    attempt_id TEXT PRIMARY KEY,
+    batch_id TEXT NOT NULL REFERENCES public.print_batches(batch_id) ON DELETE RESTRICT,
+    job_id TEXT NOT NULL REFERENCES public.print_jobs(job_id) ON DELETE RESTRICT,
+    fingerprint_id TEXT NOT NULL REFERENCES public.document_fingerprints(fingerprint_id) ON DELETE RESTRICT,
+    attempt_number INTEGER NOT NULL DEFAULT 1,
+    printer_id TEXT DEFAULT '',
+    operator_id TEXT DEFAULT '',
+    attempt_status TEXT NOT NULL DEFAULT 'started',
+    error_detail TEXT DEFAULT '',
+    attempted_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.forensic_investigations (
+    investigation_id TEXT PRIMARY KEY,
+    uploaded_file_reference TEXT NOT NULL,
+    original_filename TEXT NOT NULL,
+    file_type TEXT NOT NULL,
+    page_count INTEGER NOT NULL DEFAULT 1,
+    matched_fingerprint_id TEXT REFERENCES public.document_fingerprints(fingerprint_id) ON DELETE RESTRICT,
+    matched_batch_id TEXT REFERENCES public.print_batches(batch_id) ON DELETE RESTRICT,
+    verification_status TEXT NOT NULL,
+    confidence_score DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    investigator_id TEXT NOT NULL,
+    report_payload JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.forensic_evidence (
+    evidence_id TEXT PRIMARY KEY,
+    investigation_id TEXT NOT NULL REFERENCES public.forensic_investigations(investigation_id) ON DELETE RESTRICT,
+    layer_type TEXT NOT NULL,
+    extraction_status TEXT NOT NULL,
+    recovered_payload_hash TEXT DEFAULT '',
+    evidence_metadata JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_document_fingerprints_job_id
+    ON public.document_fingerprints (job_id);
+
+CREATE INDEX IF NOT EXISTS idx_document_fingerprints_hash
+    ON public.document_fingerprints (fingerprint_hash);
+
+CREATE INDEX IF NOT EXISTS idx_print_batches_job_id
+    ON public.print_batches (job_id, submitted_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_print_batches_fingerprint_id
+    ON public.print_batches (fingerprint_id);
+
+CREATE INDEX IF NOT EXISTS idx_print_batch_attempts_batch_id
+    ON public.print_batch_attempts (batch_id, attempt_number);
+
+CREATE INDEX IF NOT EXISTS idx_forensic_investigations_created_at
+    ON public.forensic_investigations (created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_forensic_investigations_status
+    ON public.forensic_investigations (verification_status);
+
+CREATE INDEX IF NOT EXISTS idx_forensic_evidence_investigation_id
+    ON public.forensic_evidence (investigation_id);
+
+-- Enforce Row Level Security (service_role backend retains full access; anon/public blocked)
+ALTER TABLE public.document_fingerprints ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.print_batches ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.print_batch_attempts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.forensic_investigations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.forensic_evidence ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'document_fingerprints' AND policyname = 'service_role_all_document_fingerprints') THEN
+        CREATE POLICY service_role_all_document_fingerprints ON public.document_fingerprints FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'print_batches' AND policyname = 'service_role_all_print_batches') THEN
+        CREATE POLICY service_role_all_print_batches ON public.print_batches FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'print_batch_attempts' AND policyname = 'service_role_all_print_batch_attempts') THEN
+        CREATE POLICY service_role_all_print_batch_attempts ON public.print_batch_attempts FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'forensic_investigations' AND policyname = 'service_role_all_forensic_investigations') THEN
+        CREATE POLICY service_role_all_forensic_investigations ON public.forensic_investigations FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'forensic_evidence' AND policyname = 'service_role_all_forensic_evidence') THEN
+        CREATE POLICY service_role_all_forensic_evidence ON public.forensic_evidence FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+END $$;
+
 -- Refresh PostgREST schema cache immediately
 NOTIFY pgrst, 'reload schema';

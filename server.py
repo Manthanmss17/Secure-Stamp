@@ -33,7 +33,7 @@ from typing import List, Optional, Dict, Any, Tuple
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Request, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response, HTMLResponse
 from pydantic import BaseModel
 import logging
 logger = logging.getLogger("securestamp.server")
@@ -52,7 +52,8 @@ import gc
 import hmac
 import secrets
 import uuid
-from fastapi import Depends
+import threading
+from fastapi import Depends, BackgroundTasks
 import job_spec as _job_spec_mod
 
 app = FastAPI(
@@ -2590,6 +2591,19 @@ class OperatorLoginRequest(BaseModel):
 class OperatorPrintConfirmRequest(BaseModel):
     password: str
     printer_name: Optional[str] = None
+    retry_batch_id: Optional[str] = None
+    force_new_batch: bool = False
+    enable_text_watermark: bool = True
+    preview_only: bool = False
+
+
+class FingerprintGenerateRequest(BaseModel):
+    job_id: str
+    copies_requested: int = 1
+    printer_id: str = ""
+    operator_id: str = ""
+    retry_batch_id: Optional[str] = None
+    force_new_batch: bool = False
 
 
 @app.post("/admin/operators")
@@ -2776,10 +2790,13 @@ def operator_login(req: OperatorLoginRequest):
 def get_operator_printers(operator: Dict[str, Any] = Depends(require_operator)):
     """Print Operator route: Return available Windows printers and driver readiness."""
     from edge_node import paper_builder as _pb
+    from fingerprinting import text_watermark as _fp_tw
     info = _pb.list_available_printers()
     return {
         "status": "SUCCESS",
         "username": operator["username"],
+        "experimental_text_watermark_enabled": _fp_tw.is_experimental_text_watermark_enabled(),
+        "test_preview_enabled": _is_test_paper_preview_enabled(),
         **info,
     }
 
@@ -2816,6 +2833,8 @@ def execute_operator_print_job(
     from edge_node import job_verify as _jv
     from edge_node import selection as _sel
     from edge_node import paper_builder as _pb
+    from fingerprinting import fingerprint_registry as _fp_reg
+    from fingerprinting import pdf_embedder as _fp_emb
     import audit_log as _al
 
     job = _db_get_print_job(job_id)
@@ -2860,6 +2879,9 @@ def execute_operator_print_job(
     pdf_buffer: Optional[bytearray] = None
     selected_qids: List[str] = []
     sel_telemetry: Dict[str, Any] = {}
+    batch_bundle: Optional[Dict[str, Any]] = None
+    pdf_sha256: str = ""
+    embed_report: Dict[str, Any] = {}
 
     try:
         all_rows = _fetch_vault_ciphertext_rows_in_ram()
@@ -2909,6 +2931,20 @@ def execute_operator_print_job(
                 "marks": marks_val,
             })
 
+        # Step 1-3: Register (or reuse on retry) batch fingerprint & canonical HMAC
+        batch_bundle = _fp_reg.get_or_create_batch_for_print(
+            job_id=job_id,
+            copies_requested=int(job["copies"]),
+            printer_id=(req.printer_name or "").strip(),
+            operator_id=operator["username"],
+            retry_batch_id=req.retry_batch_id,
+            force_new_batch=req.force_new_batch,
+            db_path=VAULT_DB_PATH,
+        )
+        fp_rec = batch_bundle["fingerprint"]
+        batch_rec = batch_bundle["batch"]
+        attempt_rec = batch_bundle["attempt"]
+
         pdf_job_payload = {
             "job_id": job["job_id"],
             "exam_title": job["exam_title"],
@@ -2922,23 +2958,98 @@ def execute_operator_print_job(
                 }
             ],
         }
-        pdf_buffer = _pb.build_exam_pdf_in_memory(pdf_job_payload, decrypted_questions)
-        decrypted_questions.clear()
-
         try:
-            if req.printer_name and req.printer_name.strip():
-                print_res = _pb.print_pdf_ram_silently(
-                    pdf_buffer,
-                    job["copies"],
-                    printer_name=req.printer_name.strip(),
-                )
-            else:
-                print_res = _pb.print_pdf_ram_silently(pdf_buffer, job["copies"])
-        except Exception as print_err:
-            raise HTTPException(
-                status_code=503,
-                detail=f"Silent printer dispatch failed (fail-closed): {print_err}",
+            pdf_buffer, pdf_sha256, embed_report = _fp_emb.build_and_embed_exam_pdf_in_memory(
+                pdf_job_payload,
+                decrypted_questions,
+                canonical_payload=fp_rec["canonical_payload"],
+                hmac_hex=batch_bundle["hmac"],
+                enable_text_watermark=req.enable_text_watermark,
+                validate_extraction=True,
             )
+            _fp_reg.update_fingerprint_pdf_hash(
+                fp_rec["fingerprint_id"],
+                pdf_sha256,
+                db_path=VAULT_DB_PATH,
+            )
+        except Exception as fp_err:
+            _fp_reg.mark_batch_attempt_result(
+                batch_rec["batch_id"],
+                attempt_rec["attempt_id"],
+                success=False,
+                error_detail=str(fp_err),
+                db_path=VAULT_DB_PATH,
+            )
+            raise HTTPException(
+                status_code=500,
+                detail=f"Fingerprint embedding/validation failed: {fp_err}",
+            )
+        finally:
+            decrypted_questions.clear()
+
+        use_preview_only = bool(req.preview_only)
+        if use_preview_only and not _is_test_paper_preview_enabled():
+            raise HTTPException(
+                status_code=403,
+                detail="Testing preview-only mode is disabled. Set ALLOW_TEST_PAPER_PREVIEW=1 to enable.",
+            )
+
+        if _is_test_paper_preview_enabled():
+            try:
+                preview_path = _resolve_safe_out_pdf_path(job["job_id"])
+                os.makedirs(os.path.dirname(preview_path), exist_ok=True)
+                with open(preview_path, "wb") as pf:
+                    pf.write(pdf_buffer)
+                    pf.flush()
+                with _TEST_PREVIEW_LOCK:
+                    _TEST_PREVIEW_CONSUMED.pop(job["job_id"], None)
+                    _SERVER_CREATED_PREVIEW_FILES.add(job["job_id"])
+            except Exception as prev_err:
+                logger.warning("Failed staging testing paper preview for %s: %s", job["job_id"], prev_err)
+
+        if not use_preview_only:
+            chosen_printer = (req.printer_name or "").strip()
+            if chosen_printer.lower() in ("microsoft print to pdf", "microsoft xps document writer", "foxit pdf editor printer", "adobe pdf"):
+                _fp_reg.mark_batch_attempt_result(
+                    batch_rec["batch_id"],
+                    attempt_rec["attempt_id"],
+                    success=False,
+                    error_detail="Virtual PDF download printer is disabled",
+                    db_path=VAULT_DB_PATH,
+                )
+                raise HTTPException(
+                    status_code=400,
+                    detail="PDF download via virtual printer ('Microsoft Print to PDF') is disabled. Use Preview or select a physical printer.",
+                )
+            try:
+                if chosen_printer:
+                    print_res = _pb.print_pdf_ram_silently(
+                        pdf_buffer,
+                        job["copies"],
+                        printer_name=chosen_printer,
+                    )
+                else:
+                    print_res = _pb.print_pdf_ram_silently(pdf_buffer, job["copies"])
+            except Exception as print_err:
+                _fp_reg.mark_batch_attempt_result(
+                    batch_rec["batch_id"],
+                    attempt_rec["attempt_id"],
+                    success=False,
+                    error_detail=str(print_err),
+                    db_path=VAULT_DB_PATH,
+                )
+                raise HTTPException(
+                    status_code=503,
+                    detail=f"Silent printer dispatch failed (fail-closed): {print_err}",
+                )
+
+        _fp_reg.mark_batch_attempt_result(
+            batch_rec["batch_id"],
+            attempt_rec["attempt_id"],
+            success=True,
+            copies_confirmed=int(job["copies"]),
+            db_path=VAULT_DB_PATH,
+        )
     finally:
         _cc.scrub_bytearray(sk_buf)
         _cc.scrub_bytearray(pdf_buffer)
@@ -2956,6 +3067,11 @@ def execute_operator_print_job(
             "PRINT_JOB_COMPLETED",
             {
                 "job_id": job_id,
+                "batch_id": batch_bundle["batch"]["batch_id"],
+                "fingerprint_id": batch_bundle["fingerprint"]["fingerprint_id"],
+                "attempt_number": batch_bundle["attempt"]["attempt_number"],
+                "is_retry": batch_bundle["is_retry"],
+                "pdf_sha256": pdf_sha256,
                 "operator": operator["username"],
                 "copies": int(job["copies"]),
                 "question_count": len(selected_qids),
@@ -2965,6 +3081,7 @@ def execute_operator_print_job(
                 "noise_check": sel_telemetry.get("noise_check", "PASS"),
                 "shannon_entropy": sel_telemetry.get("shannon_entropy"),
                 "monobit_ratio": sel_telemetry.get("monobit_ratio"),
+                "text_watermark_enabled": bool(embed_report.get("text_watermark_enabled")),
                 "completed_at": completed_at,
             },
         )
@@ -2974,8 +3091,486 @@ def execute_operator_print_job(
     return {
         "status": "completed",
         "job_id": job_id,
+        "batch_id": batch_bundle["batch"]["batch_id"],
+        "fingerprint_id": batch_bundle["fingerprint"]["fingerprint_id"],
+        "attempt_number": batch_bundle["attempt"]["attempt_number"],
+        "is_retry": batch_bundle["is_retry"],
         "copies": int(job["copies"]),
+        "text_watermark_enabled": bool(embed_report.get("text_watermark_enabled")),
+        "preview_only": bool(use_preview_only),
+        "preview_ready": bool(_is_test_paper_preview_enabled()),
     }
+
+
+# ── DIGITAL DOCUMENT FINGERPRINTING & FORENSIC BACKTRACKING APIS (COE ONLY) ──
+
+@app.post("/api/fingerprints/generate")
+def api_generate_fingerprint(
+    req: FingerprintGenerateRequest,
+    _coe: Dict[str, Any] = Depends(require_coe),
+):
+    """COE-only route: Generates (or reuses on retry) a registered batch fingerprint for a print job."""
+    from fingerprinting import fingerprint_registry as _fp_reg
+    import audit_log as _al
+
+    clean_job_id = (req.job_id or "").strip()
+    if not clean_job_id:
+        raise HTTPException(status_code=400, detail="job_id is required.")
+    job = _db_get_print_job(clean_job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Print job '{clean_job_id}' not found.")
+
+    bundle = _fp_reg.get_or_create_batch_for_print(
+        job_id=clean_job_id,
+        copies_requested=max(1, int(req.copies_requested or job.get("copies") or 1)),
+        printer_id=(req.printer_id or "").strip(),
+        operator_id=(req.operator_id or job.get("assigned_operator") or "").strip(),
+        retry_batch_id=req.retry_batch_id,
+        force_new_batch=req.force_new_batch,
+        db_path=VAULT_DB_PATH,
+    )
+    try:
+        _al.append_audit_event(
+            "FINGERPRINT_REGISTERED",
+            {
+                "fingerprint_id": bundle["fingerprint"]["fingerprint_id"],
+                "batch_id": bundle["batch"]["batch_id"],
+                "job_id": clean_job_id,
+                "is_retry": bundle["is_retry"],
+                "attempt_number": bundle["attempt"]["attempt_number"],
+            },
+        )
+    except Exception:
+        pass
+
+    return {
+        "status": "SUCCESS",
+        "fingerprint": bundle["fingerprint"],
+        "batch": bundle["batch"],
+        "attempt": bundle["attempt"],
+        "is_retry": bundle["is_retry"],
+    }
+
+
+@app.get("/api/fingerprints")
+def api_list_fingerprints(
+    limit: int = 100,
+    _coe: Dict[str, Any] = Depends(require_coe),
+):
+    """COE-only route: Lists registered print batches and document fingerprints."""
+    from fingerprinting import fingerprint_registry as _fp_reg
+    return {
+        "status": "SUCCESS",
+        "batches": _fp_reg.list_batches_and_fingerprints(limit=limit, db_path=VAULT_DB_PATH),
+    }
+
+
+@app.get("/api/fingerprints/{fingerprint_id}")
+def api_get_fingerprint(
+    fingerprint_id: str,
+    _coe: Dict[str, Any] = Depends(require_coe),
+):
+    """COE-only route: Retrieves registered fingerprint, batch, and job metadata."""
+    from fingerprinting import fingerprint_registry as _fp_reg
+
+    try:
+        clean_id = str(uuid.UUID(fingerprint_id.strip()))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid fingerprint_id UUID format.")
+
+    details = _fp_reg.get_batch_with_job_details(fingerprint_id=clean_id, db_path=VAULT_DB_PATH)
+    if not details:
+        raise HTTPException(status_code=404, detail=f"Fingerprint '{clean_id}' not found.")
+    return {"status": "SUCCESS", **details}
+
+
+@app.post("/api/fingerprints/{fingerprint_id}/embed")
+async def api_embed_fingerprint_into_pdf(
+    fingerprint_id: str,
+    file: UploadFile = File(...),
+    _coe: Dict[str, Any] = Depends(require_coe),
+):
+    """COE-only route: Embeds registered QR + geometric watermark into uploaded PDF and registers final PDF SHA-256."""
+    from fingerprinting import fingerprint_generator as _fp_gen
+    from fingerprinting import fingerprint_registry as _fp_reg
+    from fingerprinting import fingerprint_validator as _fp_val
+    from fingerprinting import pdf_embedder as _fp_emb
+
+    try:
+        clean_id = str(uuid.UUID(fingerprint_id.strip()))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid fingerprint_id UUID format.")
+
+    fp_rec = _fp_reg.get_fingerprint_by_id(clean_id, db_path=VAULT_DB_PATH)
+    if not fp_rec:
+        raise HTTPException(status_code=404, detail=f"Fingerprint '{clean_id}' not found.")
+    if str(fp_rec.get("status") or "").lower() != "active":
+        raise HTTPException(status_code=409, detail=f"Fingerprint '{clean_id}' is '{fp_rec.get('status')}' and cannot be embedded.")
+
+    raw_bytes = await file.read()
+    if not raw_bytes or not raw_bytes.lstrip().startswith(b"%PDF"):
+        raise HTTPException(status_code=400, detail="Uploaded file must be a valid PDF.")
+
+    hmac_hex = _fp_gen.compute_payload_hmac(fp_rec["canonical_payload"])
+    final_bytes = _fp_emb.embed_fingerprint_into_pdf_bytes(
+        raw_bytes,
+        canonical_payload=fp_rec["canonical_payload"],
+        hmac_hex=hmac_hex,
+    )
+    val = _fp_val.validate_embedded_pdf_bytes(
+        final_bytes,
+        expected_fingerprint_id=clean_id,
+        expected_batch_id=fp_rec["batch_id"],
+    )
+    if not val.get("valid"):
+        raise HTTPException(status_code=500, detail=f"Embedded PDF self-validation failed: {val}")
+
+    pdf_sha256 = hashlib.sha256(final_bytes).hexdigest()
+    _fp_reg.update_fingerprint_pdf_hash(clean_id, pdf_sha256, db_path=VAULT_DB_PATH)
+
+    return Response(
+        content=final_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="fingerprinted_{clean_id[:8]}.pdf"',
+            "X-Fingerprint-ID": clean_id,
+            "X-Batch-ID": fp_rec["batch_id"],
+            "X-PDF-SHA256": pdf_sha256,
+        },
+    )
+
+
+@app.post("/api/forensics/trace")
+async def api_forensics_trace(
+    file: UploadFile = File(...),
+    enable_experimental_text: bool = Form(True),
+    investigator_id: str = Form("COE-CHIEF"),
+    persist: bool = Form(True),
+    _coe: Dict[str, Any] = Depends(require_coe),
+):
+    """COE-only route: Uploads a leaked exam image/PDF and runs multi-layer forensic backtracking."""
+    from forensics.attribution_engine import run_forensic_trace
+    import audit_log as _al
+
+    raw_bytes = await file.read()
+    try:
+        report = run_forensic_trace(
+            filename=file.filename or "leaked_document.png",
+            raw_bytes=raw_bytes,
+            investigator_id=(investigator_id or "COE-CHIEF").strip()[:80],
+            enable_experimental_text=bool(enable_experimental_text),
+            db_path=VAULT_DB_PATH,
+            persist=bool(persist),
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+    if not persist:
+        try:
+            import shutil as _shutil
+            local_tmp = os.path.join(os.path.abspath("./forensic_storage"), report["investigation_id"])
+            if os.path.isdir(local_tmp):
+                _shutil.rmtree(local_tmp, ignore_errors=True)
+        except Exception:
+            pass
+
+    try:
+        _al.append_audit_event(
+            "FORENSIC_TRACE_COMPLETED",
+            {
+                "investigation_id": report["investigation_id"],
+                "verification_status": report["verification_status"],
+                "confidence_score": report["confidence_score"],
+                "matched_batch_id": (report.get("original_batch") or {}).get("batch_id"),
+                "matched_fingerprint_id": (report.get("fingerprint_extraction") or {}).get("fingerprint_id"),
+            },
+        )
+    except Exception:
+        pass
+
+    return {"status": "SUCCESS", "report": report}
+
+
+@app.get("/api/forensics/history")
+def api_forensics_history(
+    limit: int = 50,
+    verification_status: Optional[str] = None,
+    batch_id: Optional[str] = None,
+    fingerprint_id: Optional[str] = None,
+    exam_title: Optional[str] = None,
+    subject: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    _coe: Dict[str, Any] = Depends(require_coe),
+):
+    """COE-only route: Retrieves filtered forensic investigation history."""
+    from fingerprinting import fingerprint_registry as _fp_reg
+    items = _fp_reg.list_forensic_investigations(
+        limit=limit,
+        verification_status=verification_status or None,
+        batch_id=batch_id or None,
+        fingerprint_id=fingerprint_id or None,
+        exam_title=exam_title or None,
+        subject=subject or None,
+        date_from=date_from or None,
+        date_to=date_to or None,
+        db_path=VAULT_DB_PATH,
+    )
+    return {"status": "SUCCESS", "investigations": items, "total": len(items)}
+
+
+@app.delete("/api/forensics")
+def api_clear_forensic_history(
+    verification_status: Optional[str] = None,
+    _coe: Dict[str, Any] = Depends(require_coe),
+):
+    """COE-only route: Deletes stored forensic investigation history (all or filtered by status)."""
+    from fingerprinting import fingerprint_registry as _fp_reg
+    deleted_count = _fp_reg.clear_forensic_investigations(
+        verification_status=verification_status or None,
+        db_path=VAULT_DB_PATH,
+    )
+    return {"status": "SUCCESS", "deleted": deleted_count}
+
+
+@app.delete("/api/forensics/{investigation_id}")
+def api_delete_forensic_investigation(
+    investigation_id: str,
+    _coe: Dict[str, Any] = Depends(require_coe),
+):
+    """COE-only route: Deletes a single forensic investigation record."""
+    from fingerprinting import fingerprint_registry as _fp_reg
+    clean_id = (investigation_id or "").strip()
+    deleted = _fp_reg.delete_forensic_investigation(clean_id, db_path=VAULT_DB_PATH)
+    return {"status": "SUCCESS", "investigation_id": clean_id, "deleted": deleted}
+
+
+@app.get("/api/forensics/{investigation_id}")
+def api_get_forensic_investigation(
+    investigation_id: str,
+    _coe: Dict[str, Any] = Depends(require_coe),
+):
+    """COE-only route: Retrieves a single forensic investigation report and layer evidence."""
+    from fingerprinting import fingerprint_registry as _fp_reg
+    inv = _fp_reg.get_forensic_investigation(investigation_id.strip(), db_path=VAULT_DB_PATH)
+    if not inv:
+        raise HTTPException(status_code=404, detail=f"Forensic investigation '{investigation_id}' not found.")
+    return {"status": "SUCCESS", "investigation": inv}
+
+
+@app.get("/api/forensics/{investigation_id}/report")
+def api_download_forensic_report(
+    investigation_id: str,
+    format: str = "html",
+    _coe: Dict[str, Any] = Depends(require_coe),
+):
+    """COE-only route: Downloads forensic investigation report as HTML or JSON."""
+    from fingerprinting import fingerprint_registry as _fp_reg
+    from forensics.report_generator import render_report_html
+
+    inv = _fp_reg.get_forensic_investigation(investigation_id.strip(), db_path=VAULT_DB_PATH)
+    if not inv:
+        raise HTTPException(status_code=404, detail=f"Forensic investigation '{investigation_id}' not found.")
+
+    report_payload = inv.get("report_payload") or {}
+    fmt = (format or "html").strip().lower()
+    if fmt == "json":
+        return Response(
+            content=json.dumps(report_payload, indent=2, sort_keys=True).encode("utf-8"),
+            media_type="application/json",
+            headers={"Content-Disposition": f'attachment; filename="{investigation_id}_forensic_report.json"'},
+        )
+    html_str = render_report_html(report_payload)
+    return HTMLResponse(
+        content=html_str,
+        headers={"Content-Disposition": f'attachment; filename="{investigation_id}_forensic_report.html"'},
+    )
+
+
+# ── TESTING-ONLY ONE-TIME PAPER PREVIEW (GATED BY ALLOW_TEST_PAPER_PREVIEW=1) ─
+
+_TEST_PREVIEW_CONSUMED: Dict[str, float] = {}
+_SERVER_CREATED_PREVIEW_FILES: set = set()
+_TEST_PREVIEW_LOCK = threading.Lock()
+_SAFE_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,120}$")
+
+
+def _is_test_paper_preview_enabled() -> bool:
+    """Returns True only when ALLOW_TEST_PAPER_PREVIEW=1 is explicitly set in env."""
+    return os.environ.get("ALLOW_TEST_PAPER_PREVIEW", "0").strip() == "1"
+
+
+def _get_out_dir() -> str:
+    return os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "out"))
+
+
+def _resolve_safe_out_pdf_path(job_id: str) -> str:
+    clean_id = (job_id or "").strip()
+    if not _SAFE_JOB_ID_RE.fullmatch(clean_id):
+        raise HTTPException(status_code=400, detail="Invalid job_id format.")
+    out_dir = _get_out_dir()
+    pdf_path = os.path.realpath(os.path.join(out_dir, f"{clean_id}.pdf"))
+    if not pdf_path.startswith(out_dir + os.sep):
+        raise HTTPException(status_code=400, detail="Invalid paper path.")
+    return pdf_path
+
+
+def _serve_test_paper_pdf(
+    job_id: str,
+    background_tasks: BackgroundTasks,
+    one_time: bool = True,
+) -> FileResponse:
+    """Streams out/<job_id>.pdf once for testing inspection when ALLOW_TEST_PAPER_PREVIEW=1."""
+    if not _is_test_paper_preview_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="Testing paper preview is disabled. Set ALLOW_TEST_PAPER_PREVIEW=1 to enable.",
+        )
+
+    import audit_log as _al
+    from edge_node import paper_builder as _pb
+
+    clean_id = (job_id or "").strip()
+    pdf_path = _resolve_safe_out_pdf_path(clean_id)
+
+    with _TEST_PREVIEW_LOCK:
+        if not os.path.isfile(pdf_path):
+            raise HTTPException(
+                status_code=404,
+                detail=f"Compiled PDF for job '{clean_id}' not found in out/. Print the job first.",
+            )
+        mtime = os.path.getmtime(pdf_path)
+        prev_consumed_mtime = _TEST_PREVIEW_CONSUMED.get(clean_id)
+        if one_time and prev_consumed_mtime is not None and mtime <= prev_consumed_mtime:
+            raise HTTPException(
+                status_code=410,
+                detail=f"One-time testing preview already consumed for job '{clean_id}'.",
+            )
+        if one_time:
+            _TEST_PREVIEW_CONSUMED[clean_id] = mtime
+            should_wipe_file = clean_id in _SERVER_CREATED_PREVIEW_FILES
+            _SERVER_CREATED_PREVIEW_FILES.discard(clean_id)
+        else:
+            should_wipe_file = False
+
+    try:
+        _al.append_audit_event(
+            "TEST_PAPER_PREVIEW_VIEWED",
+            {"job_id": clean_id, "one_time": bool(one_time)},
+        )
+    except Exception:
+        pass
+
+    if should_wipe_file:
+        background_tasks.add_task(_pb._secure_wipe_and_delete, pdf_path)
+
+    return FileResponse(
+        pdf_path,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": "inline",
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
+        },
+    )
+
+
+@app.get("/api/v1/papers/preview-status")
+def get_test_paper_preview_status(_coe: Dict[str, Any] = Depends(require_coe)):
+    """COE-only route: Reports whether ALLOW_TEST_PAPER_PREVIEW=1 is enabled and lists unconsumed out/*.pdf jobs."""
+    enabled = _is_test_paper_preview_enabled()
+    if not enabled:
+        return {"enabled": False, "available_jobs": []}
+
+    out_dir = _get_out_dir()
+    available: List[Dict[str, Any]] = []
+    if os.path.isdir(out_dir):
+        with _TEST_PREVIEW_LOCK:
+            for fname in os.listdir(out_dir):
+                if not fname.lower().endswith(".pdf"):
+                    continue
+                jid = fname[:-4]
+                if not _SAFE_JOB_ID_RE.fullmatch(jid):
+                    continue
+                fpath = os.path.join(out_dir, fname)
+                if not os.path.isfile(fpath):
+                    continue
+                mtime = os.path.getmtime(fpath)
+                consumed_mtime = _TEST_PREVIEW_CONSUMED.get(jid)
+                if consumed_mtime is not None and mtime <= consumed_mtime:
+                    continue
+                available.append({
+                    "job_id": jid,
+                    "filename": fname,
+                    "size_bytes": os.path.getsize(fpath),
+                    "modified_at": datetime.datetime.fromtimestamp(mtime, tz=datetime.timezone.utc).isoformat(),
+                    "_mtime": mtime,
+                })
+
+    available.sort(key=lambda item: item["_mtime"], reverse=True)
+    for item in available:
+        item.pop("_mtime", None)
+
+    return {"enabled": True, "available_jobs": available}
+
+
+def _authorize_test_paper_preview(
+    job_id: str,
+    request: Request,
+    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password"),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
+) -> None:
+    """Allows COE admin or the assigned Print Operator (strictly when ALLOW_TEST_PAPER_PREVIEW=1)."""
+    if not _is_test_paper_preview_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="Testing paper preview is disabled. Set ALLOW_TEST_PAPER_PREVIEW=1 to enable.",
+        )
+    if x_admin_password is not None:
+        verify_admin_localhost(request, x_admin_password)
+        return
+    tok = _extract_operator_token(authorization, x_operator_token)
+    if tok:
+        claims = decode_operator_token(tok)
+        op = _db_get_operator(claims["username"])
+        if not op or not op.get("active", False):
+            raise HTTPException(status_code=403, detail="Print Operator account is deactivated or missing.")
+        job = _db_get_print_job((job_id or "").strip())
+        if not job or job.get("assigned_operator", "").strip().lower() != op["username"].strip().lower():
+            raise HTTPException(status_code=403, detail="Forbidden: Print job is not assigned to this operator.")
+        return
+    verify_admin_localhost(request, x_admin_password)
+
+
+@app.get("/api/v1/papers/{job_id}/pdf")
+def preview_generated_paper_pdf(
+    job_id: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    one_time: bool = True,
+    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password"),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
+):
+    """Testing-only endpoint: Streams out/<job_id>.pdf once when ALLOW_TEST_PAPER_PREVIEW=1."""
+    _authorize_test_paper_preview(job_id, request, x_admin_password, authorization, x_operator_token)
+    return _serve_test_paper_pdf(job_id, background_tasks, one_time=one_time)
+
+
+@app.get("/api/v1/edge/latest-paper/{job_id}")
+def preview_edge_latest_paper_pdf(
+    job_id: str,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    one_time: bool = True,
+    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password"),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
+):
+    """Testing-only alias: Streams out/<job_id>.pdf once when ALLOW_TEST_PAPER_PREVIEW=1."""
+    _authorize_test_paper_preview(job_id, request, x_admin_password, authorization, x_operator_token)
+    return _serve_test_paper_pdf(job_id, background_tasks, one_time=one_time)
 
 
 @app.get("/api/v1/supabase-vault/questions")
@@ -3378,6 +3973,20 @@ def get_security_logs(limit: int = 50, _rbac: Any = Depends(require_coe_or_teach
                 tag = "SERVER"
                 seed_short = details.get("seed", "")[:16]
                 msg = f"Physical entropy generated from TRNG jitter: {seed_short}..."
+            elif event == "TEST_PAPER_PREVIEW_VIEWED":
+                tag = "AUDIT"
+                jid = details.get("job_id", "")
+                msg = f"Testing-only paper preview opened for {jid} (one-time={details.get('one_time', True)})"
+            elif event == "FINGERPRINT_REGISTERED":
+                tag = "SECURITY"
+                jid = details.get("job_id", "")
+                bid = str(details.get("batch_id", ""))[:8]
+                msg = f"Batch fingerprint registered for {jid} (Batch: {bid}..., Attempt #{details.get('attempt_number', 1)})"
+            elif event == "FORENSIC_TRACE_COMPLETED":
+                tag = "AUDIT"
+                iid = details.get("investigation_id", "")
+                vs = details.get("verification_status", "")
+                msg = f"Forensic trace {iid} completed -> {vs} (Score: {details.get('confidence_score', 0)})"
             else:
                 tag = "AUDIT"
                 msg = f"{event} — {json.dumps(details)}"
