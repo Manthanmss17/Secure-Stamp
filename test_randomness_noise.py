@@ -251,7 +251,7 @@ def test_print_endpoint_noise_audit_and_fail_closed():
     os.environ["JOB_SIGNING_KEY"] = signing_key
     admin_pwd = os.environ.get("ADMIN_PASSWORD", "1234")
 
-    with tempfile.TemporaryDirectory() as tmpdir:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
         tmp_audit = os.path.join(tmpdir, "print_noise_audit.jsonl")
         tmp_db = os.path.join(tmpdir, "print_noise_vault.db")
         orig_log_path = audit_log.DEFAULT_AUDIT_LOG_PATH
@@ -270,11 +270,16 @@ def test_print_endpoint_noise_audit_and_fail_closed():
         pk_bytes = base64.b64decode(pk_json.get("pk") or pk_json.get("public_key"))
 
         conn = sqlite3.connect(tmp_db)
+        conn.execute("CREATE TABLE IF NOT EXISTS encrypted_questions (qid TEXT PRIMARY KEY, topic TEXT, subject TEXT, difficulty TEXT)")
         conn.execute("CREATE TABLE IF NOT EXISTS questions (qid TEXT PRIMARY KEY, topic TEXT, difficulty TEXT, kem_ct TEXT, nonce TEXT, aes_ct TEXT)")
         for idx, diff in enumerate(["easy", "easy", "medium", "medium", "medium", "hard"], 1):
             enc_q = crypto_core.encrypt_question(
                 {"qid": 9100 + idx, "topic": "General", "difficulty": diff, "text": f"Noise-audited question #{idx}."},
                 pk_bytes,
+            )
+            conn.execute(
+                "INSERT INTO encrypted_questions (qid, topic, subject, difficulty) VALUES (?, ?, ?, ?)",
+                (str(enc_q["qid"]), enc_q["topic"], enc_q["topic"], enc_q["difficulty"]),
             )
             conn.execute(
                 "INSERT INTO questions (qid, topic, difficulty, kem_ct, nonce, aes_ct) VALUES (?, ?, ?, ?, ?, ?)",

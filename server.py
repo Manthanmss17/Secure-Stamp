@@ -52,6 +52,7 @@ import gc
 import hmac
 import secrets
 import uuid
+import inspect
 import threading
 from fastapi import Depends, BackgroundTasks
 import job_spec as _job_spec_mod
@@ -538,6 +539,8 @@ def _ensure_rbac_sqlite_tables() -> None:
         for col_name in ("encrypted_sk", "kdf_salt", "kdf_nonce"):
             if col_name not in existing_cols:
                 conn.execute(f"ALTER TABLE print_operators ADD COLUMN {col_name} TEXT NOT NULL DEFAULT ''")
+        if "security_violations" not in existing_cols:
+            conn.execute("ALTER TABLE print_operators ADD COLUMN security_violations INTEGER NOT NULL DEFAULT 0")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS print_jobs (
@@ -555,7 +558,10 @@ def _ensure_rbac_sqlite_tables() -> None:
                 completed_at TEXT,
                 blueprint_json TEXT,
                 pattern_id TEXT,
-                pattern_hash TEXT
+                pattern_hash TEXT,
+                selected_qids_lock TEXT,
+                locked_batch_id TEXT,
+                copies_confirmed INTEGER NOT NULL DEFAULT 0
             )
             """
         )
@@ -568,6 +574,12 @@ def _ensure_rbac_sqlite_tables() -> None:
             conn.execute("ALTER TABLE print_jobs ADD COLUMN pattern_id TEXT")
         if "pattern_hash" not in job_cols:
             conn.execute("ALTER TABLE print_jobs ADD COLUMN pattern_hash TEXT")
+        if "selected_qids_lock" not in job_cols:
+            conn.execute("ALTER TABLE print_jobs ADD COLUMN selected_qids_lock TEXT")
+        if "locked_batch_id" not in job_cols:
+            conn.execute("ALTER TABLE print_jobs ADD COLUMN locked_batch_id TEXT")
+        if "copies_confirmed" not in job_cols:
+            conn.execute("ALTER TABLE print_jobs ADD COLUMN copies_confirmed INTEGER NOT NULL DEFAULT 0")
 
         bp_cols = {
             row[1] for row in conn.execute("PRAGMA table_info(paper_blueprints)").fetchall()
@@ -675,22 +687,30 @@ def _get_cloud_sync_status(refresh: bool = False) -> Dict[str, Any]:
 def _cache_operator_locally(row: Dict[str, Any]) -> None:
     _ensure_rbac_sqlite_tables()
     conn = sqlite3.connect(VAULT_DB_PATH)
+    uname = str(row["username"]).strip().lower()
     try:
+        prev_row = conn.execute(
+            "SELECT COALESCE(security_violations, 0) FROM print_operators WHERE username = ?",
+            (uname,),
+        ).fetchone()
+        prev_viols = int(prev_row[0] or 0) if prev_row else 0
+        viols = int(row["security_violations"]) if row.get("security_violations") is not None else prev_viols
         conn.execute(
             """
             INSERT OR REPLACE INTO print_operators (
-                id, username, full_name, password_hash, encrypted_sk, kdf_salt, kdf_nonce, active, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                id, username, full_name, password_hash, encrypted_sk, kdf_salt, kdf_nonce, active, security_violations, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 str(row.get("id") or f"OP-{uuid.uuid4().hex[:8].upper()}"),
-                str(row["username"]).strip().lower(),
+                uname,
                 str(row.get("full_name") or row["username"]),
                 str(row.get("password_hash") or ""),
                 str(row.get("encrypted_sk") or ""),
                 str(row.get("kdf_salt") or ""),
                 str(row.get("kdf_nonce") or ""),
                 1 if bool(row.get("active", True)) else 0,
+                viols,
                 str(row.get("created_at") or datetime.datetime.now(datetime.timezone.utc).isoformat()),
             ),
         )
@@ -719,6 +739,10 @@ def _cache_job_locally(job_record: Dict[str, Any]) -> None:
     bp_json_str = json.dumps(bp_obj) if isinstance(bp_obj, dict) else (str(bp_obj) if bp_obj else None)
     pat_id = str(job_record.get("pattern_id") or (bp_obj.get("pattern_id") if isinstance(bp_obj, dict) else "") or "").strip() or None
     pat_hash = str(job_record.get("pattern_hash") or (_pattern_schema.canonical_pattern_hash(bp_obj) if isinstance(bp_obj, dict) else "") or "").strip() or None
+    lock_obj = job_record.get("selected_qids_lock")
+    lock_json_str = json.dumps(lock_obj) if isinstance(lock_obj, dict) else (str(lock_obj) if lock_obj else None)
+    locked_bid = str(job_record.get("locked_batch_id") or "").strip() or None
+    copies_conf = int(job_record.get("copies_confirmed") or 0)
     conn = sqlite3.connect(VAULT_DB_PATH)
     try:
         jid = job_record["job_id"]
@@ -727,12 +751,15 @@ def _cache_job_locally(job_record: Dict[str, Any]) -> None:
             INSERT OR REPLACE INTO print_jobs (
                 job_id, exam_title, topics, total_questions, difficulty_quota,
                 copies, operator_note, assigned_operator, status, signature, created_at, completed_at,
-                blueprint_json, pattern_id, pattern_hash
+                blueprint_json, pattern_id, pattern_hash, selected_qids_lock, locked_batch_id, copies_confirmed
             ) VALUES (
                 ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                 COALESCE(?, (SELECT blueprint_json FROM print_jobs WHERE job_id = ?)),
                 COALESCE(?, (SELECT pattern_id FROM print_jobs WHERE job_id = ?)),
-                COALESCE(?, (SELECT pattern_hash FROM print_jobs WHERE job_id = ?))
+                COALESCE(?, (SELECT pattern_hash FROM print_jobs WHERE job_id = ?)),
+                COALESCE(?, (SELECT selected_qids_lock FROM print_jobs WHERE job_id = ?)),
+                COALESCE(?, (SELECT locked_batch_id FROM print_jobs WHERE job_id = ?)),
+                MAX(?, COALESCE((SELECT copies_confirmed FROM print_jobs WHERE job_id = ?), 0))
             )
             """,
             (
@@ -751,6 +778,9 @@ def _cache_job_locally(job_record: Dict[str, Any]) -> None:
                 bp_json_str, jid,
                 pat_id, jid,
                 pat_hash, jid,
+                lock_json_str, jid,
+                locked_bid, jid,
+                copies_conf, jid,
             ),
         )
         conn.commit()
@@ -787,7 +817,8 @@ def _db_get_operator(username: str) -> Optional[Dict[str, Any]]:
     try:
         cur = conn.execute(
             """
-            SELECT id, username, full_name, password_hash, encrypted_sk, kdf_salt, kdf_nonce, active, created_at
+            SELECT id, username, full_name, password_hash, encrypted_sk, kdf_salt, kdf_nonce, active,
+                   COALESCE(security_violations, 0) AS security_violations, created_at
             FROM print_operators WHERE username = ?
             """,
             (uname,),
@@ -804,6 +835,7 @@ def _db_get_operator(username: str) -> Optional[Dict[str, Any]]:
             "kdf_salt": r["kdf_salt"],
             "kdf_nonce": r["kdf_nonce"],
             "active": bool(r["active"]),
+            "security_violations": int(r["security_violations"] or 0),
             "created_at": r["created_at"],
         }
     finally:
@@ -874,13 +906,37 @@ def _db_create_operator(
 
 
 def _db_list_operators() -> List[Dict[str, Any]]:
+    local_viols: Dict[str, int] = {}
+    _ensure_rbac_sqlite_tables()
+    conn_v = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        for u_row in conn_v.execute("SELECT username, COALESCE(security_violations, 0) FROM print_operators").fetchall():
+            local_viols[str(u_row[0]).strip().lower()] = int(u_row[1] or 0)
+    except Exception:
+        pass
+    finally:
+        conn_v.close()
+
     sb = _create_supabase_client()
     if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_operators", False):
         try:
-            res = sb.table("print_operators").select("id,username,full_name,active,created_at").order("created_at", desc=True).execute()
+            try:
+                res = sb.table("print_operators").select("id,username,full_name,active,security_violations,created_at").order("created_at", desc=True).execute()
+            except Exception as col_err:
+                if "42703" in str(col_err) or "PGRST204" in str(col_err):
+                    res = sb.table("print_operators").select("id,username,full_name,active,created_at").order("created_at", desc=True).execute()
+                else:
+                    raise
             _record_supabase_ok()
             rows = res.data or []
-            return [{**dict(r), "active": bool(r.get("active", True))} for r in rows]
+            return [
+                {
+                    **dict(r),
+                    "active": bool(r.get("active", True)),
+                    "security_violations": int(r.get("security_violations") if r.get("security_violations") is not None else local_viols.get(str(r.get("username", "")).strip().lower(), 0)),
+                }
+                for r in rows
+            ]
         except Exception as e:
             _record_supabase_err("print_operators", e)
     else:
@@ -890,19 +946,117 @@ def _db_list_operators() -> List[Dict[str, Any]]:
     conn = sqlite3.connect(VAULT_DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
-        cur = conn.execute("SELECT id, username, full_name, active, created_at FROM print_operators ORDER BY created_at DESC")
+        cur = conn.execute("SELECT id, username, full_name, active, COALESCE(security_violations, 0) AS security_violations, created_at FROM print_operators ORDER BY created_at DESC")
         return [
             {
                 "id": r["id"],
                 "username": r["username"],
                 "full_name": r["full_name"],
                 "active": bool(r["active"]),
+                "security_violations": int(r["security_violations"] or 0),
                 "created_at": r["created_at"],
             }
             for r in cur.fetchall()
         ]
     finally:
         conn.close()
+
+
+MAX_OPERATOR_VIOLATIONS_ALLOWED = 3
+_OPERATOR_VIOLATION_LOCK = threading.Lock()
+_OPERATOR_VIOLATION_CACHE: Dict[str, int] = {}
+
+
+def _db_increment_operator_violation(username: str) -> Tuple[int, bool]:
+    """
+    Atomically increments an operator's security violation counter.
+    Strictly disables the Operator ID (active=False) once violations exceed 3 (> 3, i.e., 4th strike).
+    Returns (new_violation_count, account_disabled).
+    """
+    uname = username.strip().lower()
+    with _OPERATOR_VIOLATION_LOCK:
+        _ensure_rbac_sqlite_tables()
+        conn = sqlite3.connect(VAULT_DB_PATH)
+        try:
+            row = conn.execute(
+                "SELECT COALESCE(security_violations, 0) FROM print_operators WHERE username = ?",
+                (uname,),
+            ).fetchone()
+            db_count = int(row[0] or 0) if row else 0
+            cur_count = max(db_count, _OPERATOR_VIOLATION_CACHE.get(uname, 0))
+            new_count = cur_count + 1
+            should_disable = new_count > MAX_OPERATOR_VIOLATIONS_ALLOWED
+            _OPERATOR_VIOLATION_CACHE[uname] = new_count
+            if row is not None:
+                if should_disable:
+                    conn.execute(
+                        "UPDATE print_operators SET security_violations = ?, active = 0 WHERE username = ?",
+                        (new_count, uname),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE print_operators SET security_violations = ? WHERE username = ?",
+                        (new_count, uname),
+                    )
+                conn.commit()
+        finally:
+            conn.close()
+
+        sb = _create_supabase_client()
+        if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_operators", False):
+            try:
+                upd_payload: Dict[str, Any] = {"security_violations": new_count}
+                if should_disable:
+                    upd_payload["active"] = False
+                sb.table("print_operators").update(upd_payload).eq("username", uname).execute()
+            except Exception as e:
+                if ("42703" in str(e) or "PGRST204" in str(e)) and should_disable:
+                    try:
+                        sb.table("print_operators").update({"active": False}).eq("username", uname).execute()
+                    except Exception as e2:
+                        _record_supabase_err("print_operators", e2)
+                elif "42703" not in str(e) and "PGRST204" not in str(e):
+                    _record_supabase_err("print_operators", e)
+
+        if should_disable:
+            _db_deactivate_operator(uname)
+        return new_count, should_disable
+
+
+def _db_reactivate_operator(username: str) -> bool:
+    uname = username.strip().lower()
+    with _OPERATOR_VIOLATION_LOCK:
+        _OPERATOR_VIOLATION_CACHE[uname] = 0
+        updated_sb = False
+        sb = _create_supabase_client()
+        if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_operators", False):
+            try:
+                res = sb.table("print_operators").update({"active": True, "security_violations": 0}).eq("username", uname).execute()
+                _record_supabase_ok()
+                if res.data:
+                    updated_sb = True
+            except Exception as e:
+                if "42703" in str(e) or "PGRST204" in str(e):
+                    try:
+                        res2 = sb.table("print_operators").update({"active": True}).eq("username", uname).execute()
+                        if res2.data:
+                            updated_sb = True
+                    except Exception as e2:
+                        _record_supabase_err("print_operators", e2)
+                else:
+                    _record_supabase_err("print_operators", e)
+
+        _ensure_rbac_sqlite_tables()
+        conn = sqlite3.connect(VAULT_DB_PATH)
+        try:
+            cur = conn.execute(
+                "UPDATE print_operators SET active = 1, security_violations = 0 WHERE username = ?",
+                (uname,),
+            )
+            conn.commit()
+            return updated_sb or (cur.rowcount > 0)
+        finally:
+            conn.close()
 
 
 def _db_deactivate_operator(username: str) -> bool:
@@ -1024,6 +1178,12 @@ def _deserialize_print_job(row: Dict[str, Any]) -> Dict[str, Any]:
         "created_at": str(row.get("created_at") or ""),
         "completed_at": row.get("completed_at"),
     }
+    lock_raw = row.get("selected_qids_lock")
+    if isinstance(lock_raw, str) and lock_raw.strip():
+        try:
+            lock_raw = json.loads(lock_raw)
+        except Exception:
+            lock_raw = None
     if row.get("pattern_id"):
         job_dict["pattern_id"] = str(row["pattern_id"]).strip()
     if row.get("pattern_hash"):
@@ -1031,7 +1191,15 @@ def _deserialize_print_job(row: Dict[str, Any]) -> Dict[str, Any]:
     if isinstance(bp_raw, dict):
         job_dict["blueprint"] = bp_raw
         job_dict["pattern_blueprint"] = bp_raw
+    if isinstance(lock_raw, dict):
+        job_dict["selected_qids_lock"] = lock_raw
+    if row.get("locked_batch_id"):
+        job_dict["locked_batch_id"] = str(row["locked_batch_id"]).strip()
+    job_dict["copies_confirmed"] = max(0, int(row.get("copies_confirmed") or 0))
     _attach_job_blueprint_fallback(job_dict)
+    bp_resolved = job_dict.get("pattern_blueprint") or job_dict.get("blueprint") or {}
+    bp_meta_r = (bp_resolved.get("exam_metadata") if isinstance(bp_resolved, dict) else None) or {}
+    job_dict["paper_size"] = _pattern_schema.normalize_paper_size(bp_meta_r.get("paper_layout_standard"))
     signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip()
     job_dict["signature_valid"] = bool(signing_key and _job_spec_mod.verify_job_hmac(job_dict, signing_key))
     return job_dict
@@ -1390,7 +1558,7 @@ def _db_list_operator_jobs(username: str) -> List[Dict[str, Any]]:
                 sb.table("print_jobs")
                 .select("*")
                 .eq("assigned_operator", uname)
-                .in_("status", ["pending", "completed"])
+                .in_("status", ["pending", "PRINTING_IN_PROGRESS", "completed", "PRINTED"])
                 .order("created_at", desc=True)
                 .execute()
             )
@@ -1411,7 +1579,7 @@ def _db_list_operator_jobs(username: str) -> List[Dict[str, Any]]:
         cur = conn.execute(
             """
             SELECT * FROM print_jobs
-            WHERE assigned_operator = ? AND status IN ('pending', 'completed')
+            WHERE assigned_operator = ? AND status IN ('pending', 'PRINTING_IN_PROGRESS', 'completed', 'PRINTED')
             ORDER BY created_at DESC
             """,
             (uname,),
@@ -1449,22 +1617,108 @@ def _db_get_print_job(job_id: str) -> Optional[Dict[str, Any]]:
         conn.close()
 
 
-def _db_mark_print_job_completed(job_id: str, completed_at: str) -> None:
+def _db_lock_job_for_printing(
+    job_id: str,
+    selected_qids_lock: Dict[str, Any],
+    locked_batch_id: str,
+) -> None:
+    """
+    Phase 1 of Two-Phase Print Lifecycle:
+    Transitions job status to PRINTING_IN_PROGRESS and persists HMAC-signed selected_qids_lock
+    + locked_batch_id before physical GDI streaming starts (never persists plaintext/PDF).
+    """
+    _ensure_rbac_sqlite_tables()
+    lock_str = json.dumps(selected_qids_lock)
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        conn.execute(
+            """
+            UPDATE print_jobs
+            SET status = 'PRINTING_IN_PROGRESS',
+                selected_qids_lock = ?,
+                locked_batch_id = ?,
+                copies_confirmed = 0
+            WHERE job_id = ?
+            """,
+            (lock_str, str(locked_batch_id), job_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
     sb = _create_supabase_client()
     if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_jobs", False):
         try:
-            sb.table("print_jobs").update({"status": "completed", "completed_at": completed_at}).eq("job_id", job_id).execute()
+            sb.table("print_jobs").update({
+                "status": "PRINTING_IN_PROGRESS",
+                "selected_qids_lock": selected_qids_lock,
+                "locked_batch_id": str(locked_batch_id),
+                "copies_confirmed": 0,
+            }).eq("job_id", job_id).execute()
             _record_supabase_ok()
         except Exception as e:
-            _record_supabase_err("print_jobs", e)
+            err_s = str(e)
+            if "selected_qids_lock" in err_s or "42703" in err_s or "PGRST204" in err_s:
+                try:
+                    sb.table("print_jobs").update({"status": "PRINTING_IN_PROGRESS"}).eq("job_id", job_id).execute()
+                except Exception:
+                    pass
+            else:
+                _record_supabase_err("print_jobs", e)
 
+
+def _db_update_copies_confirmed(job_id: str, copies_confirmed: int) -> None:
     _ensure_rbac_sqlite_tables()
     conn = sqlite3.connect(VAULT_DB_PATH)
     try:
         conn.execute(
-            "UPDATE print_jobs SET status = 'completed', completed_at = ? WHERE job_id = ?",
-            (completed_at, job_id),
+            "UPDATE print_jobs SET copies_confirmed = ? WHERE job_id = ?",
+            (int(copies_confirmed), job_id),
         )
+        conn.commit()
+    finally:
+        conn.close()
+
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_jobs", False):
+        try:
+            sb.table("print_jobs").update({"copies_confirmed": int(copies_confirmed)}).eq("job_id", job_id).execute()
+        except Exception:
+            pass
+
+
+def _db_mark_print_job_completed(job_id: str, completed_at: str, copies_confirmed: Optional[int] = None) -> None:
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_jobs", False):
+        try:
+            upd: Dict[str, Any] = {"status": "completed", "completed_at": completed_at}
+            if copies_confirmed is not None:
+                upd["copies_confirmed"] = int(copies_confirmed)
+            sb.table("print_jobs").update(upd).eq("job_id", job_id).execute()
+            _record_supabase_ok()
+        except Exception as e:
+            err_s = str(e)
+            if "copies_confirmed" in err_s or "42703" in err_s or "PGRST204" in err_s:
+                try:
+                    sb.table("print_jobs").update({"status": "completed", "completed_at": completed_at}).eq("job_id", job_id).execute()
+                except Exception:
+                    pass
+            else:
+                _record_supabase_err("print_jobs", e)
+
+    _ensure_rbac_sqlite_tables()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        if copies_confirmed is not None:
+            conn.execute(
+                "UPDATE print_jobs SET status = 'completed', completed_at = ?, copies_confirmed = ? WHERE job_id = ?",
+                (completed_at, int(copies_confirmed), job_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE print_jobs SET status = 'completed', completed_at = ? WHERE job_id = ?",
+                (completed_at, job_id),
+            )
         conn.commit()
     finally:
         conn.close()
@@ -1682,6 +1936,13 @@ def sync_local_state_to_supabase(force_probe: bool = False) -> Dict[str, Any]:
 
 @app.on_event("startup")
 def _startup_sync_cloud_state():
+    try:
+        from edge_node import printer_health as _ph
+        purge_res = _ph.purge_printer_spooler()
+        if purge_res.get("cancelled_jobs"):
+            print(f"  [🧹 SPOOLER PURGE] Cancelled {purge_res['cancelled_jobs']} leftover OS spooler job(s) on startup.")
+    except Exception:
+        pass
     try:
         res = sync_local_state_to_supabase()
         if res.get("synced_operators") or res.get("synced_jobs"):
@@ -3297,9 +3558,11 @@ class ProvisionRequest(BaseModel):
     drive_path: Optional[str] = None
     user_id: Optional[str] = "COE-CHIEF"
     exam_title: Optional[str] = None
+    subject: Optional[str] = None
     copies: Optional[int] = 1
     operator_note: Optional[str] = ""
     assigned_operator: Optional[str] = None
+    operator_id: Optional[str] = None
     print_job: Optional[Dict[str, Any]] = None
     difficulty_quota: Optional[Dict[str, int]] = None
     easy_pct: Optional[float] = None
@@ -3307,6 +3570,7 @@ class ProvisionRequest(BaseModel):
     moderate_pct: Optional[float] = None
     hard_pct: Optional[float] = None
     blueprint: Optional[Dict[str, Any]] = None
+    blueprint_json: Optional[Dict[str, Any]] = None
     pattern_blueprint: Optional[Dict[str, Any]] = None
     pattern_id: Optional[str] = None
     total_questions: Optional[int] = None
@@ -3331,10 +3595,52 @@ class OperatorPrintConfirmRequest(BaseModel):
     force_new_batch: bool = False
     enable_text_watermark: bool = True
     preview_only: bool = False
+    readiness_attestation: Optional[Dict[str, Any]] = None
+    print_settings: Optional[Dict[str, Any]] = None
+    paper_size: Optional[str] = None
+    color_mode: str = "mono"
+    duplex_mode: str = "simplex"
+    send_flush_page_after: bool = True
+    async_stream: bool = False
 
 
 class OperatorPreflightRequest(BaseModel):
     password: str
+
+
+class OperatorResumeRequest(BaseModel):
+    password: str
+    copies_already_printed: int = 0
+    printer_name: Optional[str] = None
+    print_settings: Optional[Dict[str, Any]] = None
+    paper_size: Optional[str] = None
+    color_mode: str = "mono"
+    duplex_mode: str = "simplex"
+    send_flush_page_after: bool = True
+    async_stream: bool = False
+    enable_text_watermark: bool = True
+
+
+class OperatorReprintJammedRequest(BaseModel):
+    password: str
+    count: int = 1
+    copies_intact: Optional[int] = None
+    printer_name: Optional[str] = None
+    print_settings: Optional[Dict[str, Any]] = None
+    paper_size: Optional[str] = None
+    color_mode: str = "mono"
+    duplex_mode: str = "simplex"
+    enable_text_watermark: bool = True
+
+
+class PrinterFlushDramRequest(BaseModel):
+    printer_name: Optional[str] = None
+
+
+class OperatorSecurityViolationRequest(BaseModel):
+    violation_type: str
+    job_id: Optional[str] = ""
+    detail: Optional[str] = ""
 
 
 class FingerprintGenerateRequest(BaseModel):
@@ -3390,6 +3696,28 @@ def deactivate_print_operator(
     if not ok:
         raise HTTPException(status_code=404, detail=f"Operator '{username}' not found.")
     return {"status": "SUCCESS", "username": username.strip().lower(), "active": False, **_get_cloud_sync_status()}
+
+
+@app.post("/admin/operators/{username}/reactivate")
+def reactivate_print_operator(
+    username: str,
+    _coe: Dict[str, Any] = Depends(require_coe),
+):
+    """COE-only route: Reactivate a locked-out Print Operator and reset their security strike counter."""
+    import audit_log as _al
+
+    uname = username.strip().lower()
+    ok = _db_reactivate_operator(uname)
+    if not ok:
+        raise HTTPException(status_code=404, detail=f"Operator '{username}' not found.")
+    try:
+        _al.append_audit_event(
+            "OPERATOR_REACTIVATED",
+            {"operator": uname, "reactivated_by": "COE", "security_violations_reset": 0},
+        )
+    except Exception:
+        pass
+    return {"status": "SUCCESS", "username": uname, "active": True, "security_violations": 0, **_get_cloud_sync_status()}
 
 
 class AssignPrintJobRequest(BaseModel):
@@ -3541,13 +3869,149 @@ def get_operator_printers(operator: Dict[str, Any] = Depends(require_operator)):
     }
 
 
-def _estimate_job_page_metrics(job: Dict[str, Any]) -> Dict[str, int]:
+@app.get("/api/v1/operator/readiness")
+def get_operator_readiness(
+    printer_name: Optional[str] = None,
+    required_sheets: int = 1,
+    expected_paper_size: str = "A4",
+    auto_clean_ram: bool = False,
+    operator: Dict[str, Any] = Depends(require_operator),
+):
+    """
+    Print Operator route: Automated Hardware, RAM, Background Process, Overlay &
+    Windows Virtual Desktop readiness probe before printing.
+    """
+    from edge_node import printer_health as _ph
+    import audit_log as _al
+
+    report = _ph.evaluate_station_readiness(
+        printer_name=printer_name,
+        required_sheets=required_sheets,
+        expected_paper_size=expected_paper_size,
+        auto_clean_ram=auto_clean_ram,
+    )
+    stopped = (report.get("background_apps") or {}).get("stopped") or []
+    if stopped:
+        try:
+            _al.append_audit_event(
+                "BACKGROUND_APPS_AUTO_STOPPED",
+                {
+                    "operator": operator["username"],
+                    "freed_mb": report["background_apps"].get("freed_mb", 0.0),
+                    "stopped": [{"pid": s.get("pid"), "name": s.get("name"), "memory_mb": s.get("memory_mb")} for s in stopped],
+                    "available_mb_after": report.get("ram", {}).get("available_mb"),
+                },
+            )
+        except Exception:
+            pass
+    return report
+
+
+@app.post("/api/v1/operator/free-ram")
+def operator_free_ram(operator: Dict[str, Any] = Depends(require_operator)):
+    """Print Operator route: Safely stop allowlisted heavy/capture apps and return remaining manual processes."""
+    from edge_node import printer_health as _ph
+    import audit_log as _al
+
+    stop_res = _ph.stop_unnecessary_apps()
+    ws_res = _ph.check_workspace_integrity()
+    try:
+        _al.append_audit_event(
+            "BACKGROUND_APPS_AUTO_STOPPED",
+            {
+                "operator": operator["username"],
+                "trigger": "manual_free_ram",
+                "freed_mb": stop_res.get("freed_mb", 0.0),
+                "stopped": [{"pid": s.get("pid"), "name": s.get("name"), "memory_mb": s.get("memory_mb")} for s in stop_res.get("stopped", [])],
+                "manual_remaining_count": len(stop_res.get("manual_required", [])),
+                "available_mb_after": (stop_res.get("ram_after") or {}).get("available_mb"),
+            },
+        )
+    except Exception:
+        pass
+    return {
+        "status": "SUCCESS",
+        **stop_res,
+        "workspace": ws_res,
+    }
+
+
+@app.post("/api/v1/operator/security-violation")
+def log_operator_security_violation(
+    req: OperatorSecurityViolationRequest,
+    operator: Dict[str, Any] = Depends(require_operator),
+):
+    """
+    Print Operator route: Logs workspace focus, tab, fullscreen, capture, or virtual-desktop switch violations.
+    Automatically disables the Print Operator account (active=False) if violations exceed 3 (> 3 strikes),
+    and immediately aborts active print streaming + purges OS spooler.
+    """
+    import audit_log as _al
+    from edge_node import printer_health as _ph
+
+    uname = operator["username"].strip().lower()
+    jid = str(req.job_id or "").strip()
+    viol_count, account_disabled = _db_increment_operator_violation(uname)
+
+    entry = _al.append_audit_event(
+        "OPERATOR_WORKSPACE_VIOLATION",
+        {
+            "operator": uname,
+            "job_id": jid,
+            "violation_type": str(req.violation_type or "UNKNOWN").strip(),
+            "detail": str(req.detail or "").strip(),
+            "violation_count": viol_count,
+            "max_allowed": MAX_OPERATOR_VIOLATIONS_ALLOWED,
+            "account_disabled": account_disabled,
+        },
+    )
+
+    if account_disabled:
+        # Immediately abort active print workers and purge OS spooler on lockout
+        with _LIVE_PRINT_LOCK:
+            for active_jid, ev in list(_LIVE_ABORT_EVENTS.items()):
+                prog = _LIVE_PRINT_PROGRESS.get(active_jid) or {}
+                if not jid or active_jid == jid or str(prog.get("status") or "") == "PRINTING_IN_PROGRESS":
+                    ev.set()
+        try:
+            _ph.purge_printer_spooler(None)
+        except Exception:
+            pass
+        try:
+            _al.append_audit_event(
+                "OPERATOR_AUTO_DISABLED_VIOLATION_LIMIT",
+                {
+                    "operator": uname,
+                    "job_id": jid,
+                    "total_violations": viol_count,
+                    "reason": f"Exceeded {MAX_OPERATOR_VIOLATIONS_ALLOWED} workspace security violations.",
+                },
+            )
+        except Exception:
+            pass
+
+    return {
+        "status": "ACCOUNT_DISABLED" if account_disabled else "LOGGED",
+        "event": "OPERATOR_WORKSPACE_VIOLATION",
+        "violations": viol_count,
+        "max_allowed": MAX_OPERATOR_VIOLATIONS_ALLOWED,
+        "remaining_warnings": max(0, MAX_OPERATOR_VIOLATIONS_ALLOWED - viol_count),
+        "account_disabled": account_disabled,
+        "entry_hash": entry.get("entry_hash"),
+    }
+
+
+_EXACT_JOB_PAGES_CACHE: Dict[str, int] = {}
+
+
+def _estimate_job_page_metrics(job: Dict[str, Any]) -> Dict[str, Any]:
     """
     Lightweight structural page/sheet estimation from blueprint_json slots, border style,
-    and copy count without decrypting any questions.
+    and copy count without decrypting any questions. Uses exact preflight PyMuPDF count if available.
     """
     from edge_node import selection as _sel
 
+    jid = str(job.get("job_id") or "").strip()
     bp = job.get("pattern_blueprint") or job.get("blueprint") or {}
     slots = _sel.build_blueprint_slot_specs(bp) if isinstance(bp, dict) else []
     slot_count = len(slots) if slots else max(1, int(job.get("total_questions") or 0))
@@ -3558,12 +4022,19 @@ def _estimate_job_page_metrics(job: Dict[str, Any]) -> Dict[str, int]:
     block_count = max(1, len(bp_sections))
     border_style = str(((bp.get("layout_options") or {}) if isinstance(bp, dict) else {}).get("border_style") or "TABLE_GRID").upper()
 
-    effective_rows = slot_count + (0.4 * max(0, block_count - 1)) + (0.6 if border_style == "TABLE_GRID" else 0.0)
-    est_pages = 1 if effective_rows <= 10.0 else (1 + int(math.ceil((effective_rows - 10.0) / 13.0)))
+    if jid and jid in _EXACT_JOB_PAGES_CACHE:
+        est_pages = _EXACT_JOB_PAGES_CACHE[jid]
+    else:
+        effective_rows = slot_count + (0.4 * max(0, block_count - 1)) + (0.6 if border_style == "TABLE_GRID" else 0.0)
+        est_pages = 1 if effective_rows <= 12.5 else (1 + int(math.ceil((effective_rows - 12.5) / 13.0)))
     copies = max(1, int(job.get("copies") or 1))
+    bp_meta = (bp.get("exam_metadata") if isinstance(bp, dict) else None) or {}
+    coe_duplex = _pattern_schema.normalize_duplex_mode(bp_meta.get("duplex_mode") or job.get("duplex_mode") or "simplex")
+    sheets_per_copy = est_pages if coe_duplex == "simplex" else int(math.ceil(est_pages / 2.0))
     return {
         "estimated_pages_per_copy": est_pages,
-        "estimated_total_sheets": est_pages * copies,
+        "estimated_total_sheets": sheets_per_copy * copies,
+        "coe_duplex_mode": coe_duplex,
     }
 
 
@@ -3613,6 +4084,7 @@ def _validate_and_unwrap_operator_job(
     job_id: str,
     password: str,
     operator: Dict[str, Any],
+    allow_statuses: Tuple[str, ...] = ("pending",),
 ) -> Tuple[Dict[str, Any], bytearray]:
     """Shared authorization, HMAC/quota verification, and ML-KEM SK unwrapping for operator routes."""
     from cryptography.exceptions import InvalidTag
@@ -3626,7 +4098,7 @@ def _validate_and_unwrap_operator_job(
     if job.get("assigned_operator", "").strip().lower() != operator["username"].strip().lower():
         raise HTTPException(status_code=403, detail="Forbidden: Print job is not assigned to this operator.")
 
-    if job.get("status") != "pending":
+    if job.get("status") not in allow_statuses:
         raise HTTPException(status_code=409, detail=f"Print job '{job_id}' is already {job.get('status')} and locked.")
 
     signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip()
@@ -3812,6 +4284,8 @@ def preflight_operator_print_job(
         finally:
             doc.close()
 
+        _EXACT_JOB_PAGES_CACHE[job_id] = pages_per_copy
+
         copies = max(1, int(job.get("copies") or 1))
         total_pages_single_sided = int(pages_per_copy * copies)
         total_sheets_duplex = int(copies * math.ceil(pages_per_copy / 2.0))
@@ -3824,7 +4298,9 @@ def preflight_operator_print_job(
             "total_pages_single_sided": total_pages_single_sided,
             "total_sheets_duplex": total_sheets_duplex,
             "has_odd_page_warning": has_odd_page_warning,
-            "paper_size": "A4",
+            "paper_size": _pattern_schema.normalize_paper_size(
+                ((_active_bp or {}).get("exam_metadata") or {}).get("paper_layout_standard") or job.get("paper_size")
+            ),
         }
     finally:
         _cc.scrub_bytearray(sk_buf)
@@ -3837,6 +4313,537 @@ def preflight_operator_print_job(
         gc.collect()
 
 
+_LIVE_PRINT_LOCK = threading.Lock()
+_LIVE_PRINT_PROGRESS: Dict[str, Dict[str, Any]] = {}
+_LIVE_ABORT_EVENTS: Dict[str, threading.Event] = {}
+_PRINT_JOB_WORKERS: Dict[str, threading.Thread] = {}
+
+
+def _get_process_rss_mb() -> float:
+    try:
+        import psutil
+        return round(psutil.Process(os.getpid()).memory_info().rss / (1024.0 * 1024.0), 1)
+    except Exception:
+        return 0.0
+
+
+def _update_live_progress(job_id: str, **fields: Any) -> Dict[str, Any]:
+    rss_now = _get_process_rss_mb()
+    with _LIVE_PRINT_LOCK:
+        cur = _LIVE_PRINT_PROGRESS.setdefault(job_id, {
+            "job_id": job_id,
+            "status": "pending",
+            "printer_name": "",
+            "copies_requested": 1,
+            "copies_completed": 0,
+            "copies_remaining": 1,
+            "current_copy": 0,
+            "current_page": 0,
+            "pages_per_copy": 1,
+            "spooler_queue_locked": True,
+            "spooler_jobs_in_os_queue": 0,
+            "available_ram_mb": 0.0,
+            "peak_ram_mb": rss_now,
+            "batch_id": "",
+            "attempt_number": 1,
+            "paper_size": "A4",
+            "color_mode": "mono",
+            "duplex_mode": "simplex",
+            "error_detail": "",
+            "ram_watchdog": None,
+            "aborted_logged": False,
+        })
+        cur.update(fields)
+        req_c = max(1, int(cur.get("copies_requested") or 1))
+        done_c = max(0, min(req_c, int(cur.get("copies_completed") or 0)))
+        cur["copies_requested"] = req_c
+        cur["copies_completed"] = done_c
+        cur["copies_remaining"] = max(0, req_c - done_c)
+        cur["peak_ram_mb"] = max(float(cur.get("peak_ram_mb") or 0.0), rss_now)
+        return dict(cur)
+
+
+def _resolve_coe_paper_and_station_settings(
+    req: Any,
+    job: Dict[str, Any],
+    active_bp: Optional[Dict[str, Any]],
+) -> Tuple[str, str, str, str, bool]:
+    """
+    Enforces strict COE-only Paper Size AND Sides/Duplex locks while applying operator Color/Flush controls.
+    Any operator-supplied paper_size or duplex_mode override is strictly ignored and logged.
+    """
+    bp_meta = (active_bp.get("exam_metadata") if isinstance(active_bp, dict) else None) or {}
+    coe_paper_size = _pattern_schema.normalize_paper_size(
+        bp_meta.get("paper_layout_standard") or job.get("paper_size")
+    )
+    coe_duplex_mode = _pattern_schema.normalize_duplex_mode(
+        bp_meta.get("duplex_mode") or job.get("duplex_mode") or "simplex"
+    )
+    settings = getattr(req, "print_settings", None) or {}
+    if not isinstance(settings, dict):
+        settings = {}
+
+    requested_override = settings.get("paper_size") or getattr(req, "paper_size", None)
+    if requested_override:
+        norm_req = _pattern_schema.normalize_paper_size(requested_override)
+        if norm_req != coe_paper_size:
+            logger.warning(
+                "[COE PAPER LOCK] Ignored operator paper_size override '%s'; enforcing COE locked '%s'.",
+                norm_req, coe_paper_size,
+            )
+
+    requested_duplex = settings.get("duplex_mode") or getattr(req, "duplex_mode", None)
+    if requested_duplex:
+        norm_dup_req = _pattern_schema.normalize_duplex_mode(requested_duplex)
+        if norm_dup_req != coe_duplex_mode:
+            logger.warning(
+                "[COE DUPLEX LOCK] Ignored operator duplex_mode override '%s'; enforcing COE locked '%s'.",
+                norm_dup_req, coe_duplex_mode,
+            )
+
+    chosen_printer = str(settings.get("printer_name") or getattr(req, "printer_name", None) or "").strip()
+    color_raw = str(settings.get("color_mode") or getattr(req, "color_mode", None) or "mono").strip().lower()
+    color_mode = "color" if color_raw == "color" else "mono"
+
+    send_flush = True  # Always enforce automatic post-batch printer DRAM overwrite
+    return coe_paper_size, chosen_printer, color_mode, coe_duplex_mode, send_flush
+
+
+def _invoke_silent_print_compat(
+    pb_mod: Any,
+    pdf_buffer: bytearray,
+    copies_to_print: int,
+    printer_name: str,
+    paper_size: str,
+    color_mode: str,
+    duplex_mode: str,
+    on_page_done: Any,
+    on_copy_done: Any,
+    abort_event: threading.Event,
+    send_flush_page_after: bool,
+    start_copy_num: int,
+    total_copies: int,
+    on_watchdog_event: Any = None,
+) -> Dict[str, Any]:
+    """Calls print_pdf_ram_silently cleanly whether production GDI streamer or legacy 3-arg mock spy."""
+    fn = pb_mod.print_pdf_ram_silently
+    sig_target = getattr(fn, "side_effect", None)
+    inspect_fn = sig_target if callable(sig_target) else fn
+    sig_params = inspect.signature(inspect_fn).parameters
+    accepts_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
+    if "paper_size" in sig_params:
+        extra_kwargs: Dict[str, Any] = {}
+        if on_watchdog_event is not None and ("on_watchdog_event" in sig_params or accepts_kw):
+            extra_kwargs["on_watchdog_event"] = on_watchdog_event
+        return fn(
+            pdf_buffer,
+            copies_to_print,
+            printer_name=printer_name or None,
+            paper_size=paper_size,
+            color_mode=color_mode,
+            duplex_mode=duplex_mode,
+            on_page_done=on_page_done,
+            on_copy_done=on_copy_done,
+            abort_event=abort_event,
+            send_flush_page_after=send_flush_page_after,
+            start_copy_num=start_copy_num,
+            total_copies=total_copies,
+            **extra_kwargs,
+        )
+    res = fn(pdf_buffer, copies_to_print, printer_name=printer_name) if printer_name else fn(pdf_buffer, copies_to_print)
+    for abs_c in range(start_copy_num, start_copy_num + copies_to_print):
+        on_copy_done(abs_c)
+    return res or {"method": "mock_gdi", "copies": copies_to_print}
+
+
+def _run_gdi_stream_worker(
+    *,
+    job_id: str,
+    job: Dict[str, Any],
+    pdf_buffer: bytearray,
+    chosen_printer: str,
+    coe_paper_size: str,
+    color_mode: str,
+    duplex_mode: str,
+    send_flush_page_after: bool,
+    start_copy_num: int,
+    copies_to_print: int,
+    total_copies: int,
+    batch_bundle: Dict[str, Any],
+    selected_qids: List[str],
+    sel_telemetry: Dict[str, Any],
+    pdf_sha256: str,
+    embed_report: Dict[str, Any],
+    operator_username: str,
+    readiness_attestation: Optional[Dict[str, Any]],
+    use_preview_only: bool,
+    is_resume: bool = False,
+) -> Dict[str, Any]:
+    """
+    Executes copy-by-copy GDI streaming under _GDI_PRINT_MUTEX, updates real-time progress
+    & DB copies_confirmed, handles abort/errors cleanly without leaving leftover spool jobs,
+    and scrubs pdf_buffer (0x00) in finally:.
+    """
+    from encryption_engine import crypto_core as _cc
+    from edge_node import paper_builder as _pb
+    from edge_node import printer_health as _ph
+    from fingerprinting import fingerprint_registry as _fp_reg
+    import audit_log as _al
+    import fitz
+
+    fp_rec = batch_bundle["fingerprint"]
+    batch_rec = batch_bundle["batch"]
+    attempt_rec = batch_bundle["attempt"]
+
+    abort_ev = threading.Event()
+    with _LIVE_PRINT_LOCK:
+        _LIVE_ABORT_EVENTS[job_id] = abort_ev
+
+    pages_per_copy = 1
+    try:
+        d_probe = fitz.open(stream=bytes(pdf_buffer), filetype="pdf")
+        pages_per_copy = max(1, len(d_probe))
+        d_probe.close()
+    except Exception:
+        pass
+
+    ram_now = _ph.check_ram_availability()
+    _update_live_progress(
+        job_id,
+        status="PREVIEW_READY" if use_preview_only else "PRINTING_IN_PROGRESS",
+        printer_name="Preview-Only" if use_preview_only else (chosen_printer or "Default Printer"),
+        copies_requested=total_copies,
+        copies_completed=0 if use_preview_only else max(0, start_copy_num - 1),
+        current_copy=0 if use_preview_only else start_copy_num,
+        current_page=pages_per_copy if use_preview_only else 0,
+        pages_per_copy=pages_per_copy,
+        spooler_queue_locked=True,
+        spooler_jobs_in_os_queue=0,
+        available_ram_mb=ram_now.get("available_mb", 0.0),
+        batch_id=batch_rec["batch_id"],
+        attempt_number=int(attempt_rec.get("attempt_number") or 1),
+        paper_size=coe_paper_size,
+        color_mode=color_mode,
+        duplex_mode=duplex_mode,
+        error_detail="",
+        ram_watchdog=None,
+        aborted_logged=False,
+    )
+
+    def _on_page(abs_c: int, page_num: int, total_p: int) -> None:
+        _update_live_progress(
+            job_id,
+            status="PRINTING_IN_PROGRESS",
+            current_copy=abs_c,
+            current_page=page_num,
+            pages_per_copy=total_p,
+        )
+
+    def _on_copy(abs_c: int) -> None:
+        _db_update_copies_confirmed(job_id, abs_c)
+        _update_live_progress(
+            job_id,
+            status="PRINTING_IN_PROGRESS",
+            copies_completed=abs_c,
+            current_copy=abs_c,
+        )
+
+    def _on_watchdog(evt: str, wd_state: Dict[str, Any]) -> None:
+        avail_mb = float(wd_state.get("available_ram_mb") or 0.0)
+        if evt == "paused":
+            _update_live_progress(
+                job_id,
+                status="WAITING_FOR_RAM",
+                available_ram_mb=avail_mb,
+                ram_watchdog=dict(wd_state),
+            )
+            try:
+                _al.append_audit_event(
+                    "PRINT_PAUSED_LOW_RAM",
+                    {
+                        "job_id": job_id,
+                        "batch_id": batch_rec["batch_id"],
+                        "after_copy": int(wd_state.get("after_copy") or 0),
+                        "available_mb": avail_mb,
+                        "auto_stopped_count": len(wd_state.get("auto_stopped") or []),
+                        "manual_required_count": len(wd_state.get("manual_required") or []),
+                    },
+                )
+            except Exception as audit_err:
+                logger.warning("Failed logging PRINT_PAUSED_LOW_RAM: %s", audit_err)
+        elif evt == "poll":
+            _update_live_progress(
+                job_id,
+                status="WAITING_FOR_RAM",
+                available_ram_mb=avail_mb,
+                ram_watchdog=dict(wd_state),
+            )
+        elif evt == "resumed":
+            _update_live_progress(
+                job_id,
+                status="PRINTING_IN_PROGRESS",
+                available_ram_mb=avail_mb,
+                ram_watchdog=dict(wd_state),
+            )
+            try:
+                _al.append_audit_event(
+                    "PRINT_RESUMED_RAM_RECOVERED",
+                    {
+                        "job_id": job_id,
+                        "batch_id": batch_rec["batch_id"],
+                        "after_copy": int(wd_state.get("after_copy") or 0),
+                        "available_mb": avail_mb,
+                        "wait_elapsed_sec": float(wd_state.get("wait_elapsed_sec") or 0.0),
+                    },
+                )
+            except Exception as audit_err:
+                logger.warning("Failed logging PRINT_RESUMED_RAM_RECOVERED: %s", audit_err)
+        elif evt == "timeout":
+            _update_live_progress(
+                job_id,
+                status="PRINTING_IN_PROGRESS",
+                available_ram_mb=avail_mb,
+                ram_watchdog=dict(wd_state),
+                error_detail=(
+                    f"Low RAM watchdog timed out after {wd_state.get('wait_elapsed_sec', 0.0)}s — "
+                    "free memory and click Resume Remaining Copies"
+                ),
+            )
+            try:
+                _al.append_audit_event(
+                    "PRINT_PAUSED_RAM_TIMEOUT",
+                    {
+                        "job_id": job_id,
+                        "batch_id": batch_rec["batch_id"],
+                        "after_copy": int(wd_state.get("after_copy") or 0),
+                        "available_mb": avail_mb,
+                        "wait_elapsed_sec": float(wd_state.get("wait_elapsed_sec") or 0.0),
+                        "manual_required_count": len(wd_state.get("manual_required") or []),
+                    },
+                )
+            except Exception as audit_err:
+                logger.warning("Failed logging PRINT_PAUSED_RAM_TIMEOUT: %s", audit_err)
+
+    aborted = False
+    ram_timed_out = False
+    print_res: Dict[str, Any] = {}
+    try:
+        if not use_preview_only:
+            try:
+                _ph.purge_printer_spooler(chosen_printer or None)
+            except Exception:
+                pass
+            print_res = _invoke_silent_print_compat(
+                _pb,
+                pdf_buffer,
+                copies_to_print=copies_to_print,
+                printer_name=chosen_printer,
+                paper_size=coe_paper_size,
+                color_mode=color_mode,
+                duplex_mode=duplex_mode,
+                on_page_done=_on_page,
+                on_copy_done=_on_copy,
+                abort_event=abort_ev,
+                send_flush_page_after=send_flush_page_after,
+                start_copy_num=start_copy_num,
+                total_copies=total_copies,
+                on_watchdog_event=_on_watchdog,
+            )
+            aborted = bool(print_res.get("aborted") or abort_ev.is_set())
+            ram_timed_out = bool(print_res.get("ram_timed_out"))
+        else:
+            # Preview-Only MUST NOT mark copies delivered or complete the print job!
+            _fp_reg.mark_batch_attempt_result(
+                batch_rec["batch_id"],
+                attempt_rec["attempt_id"],
+                success=True,
+                copies_confirmed=0,
+                db_path=VAULT_DB_PATH,
+            )
+            _update_live_progress(
+                job_id,
+                status="PREVIEW_READY",
+                printer_name="Preview-Only",
+                copies_completed=0,
+                current_copy=0,
+                current_page=pages_per_copy,
+                error_detail="",
+            )
+            try:
+                if readiness_attestation is not None:
+                    _al.append_audit_event(
+                        "PRE_PRINT_CHECKLIST_VERIFIED",
+                        {
+                            "job_id": job_id,
+                            "operator": operator_username,
+                            "printer_name": "Preview-Only",
+                            "paper_size_locked_coe": coe_paper_size,
+                            "preview_only": True,
+                            "attestation": readiness_attestation,
+                        },
+                    )
+                _al.append_audit_event(
+                    "TEST_PAPER_PREVIEW_GENERATED",
+                    {
+                        "job_id": job_id,
+                        "batch_id": batch_rec["batch_id"],
+                        "fingerprint_id": fp_rec["fingerprint_id"],
+                        "pdf_sha256": pdf_sha256,
+                        "operator": operator_username,
+                        "copies_requested": total_copies,
+                        "copies_completed": 0,
+                        "seed_commitment": sel_telemetry.get("seed_commitment", ""),
+                        "noise_check": sel_telemetry.get("noise_check", "PASS"),
+                    },
+                )
+            except Exception as audit_err:
+                print(f"[AUDIT WARN] Failed logging TEST_PAPER_PREVIEW_GENERATED: {audit_err}")
+            return {"aborted": False, "copies_completed": 0, "preview_only": True}
+
+        if aborted:
+            try:
+                _ph.purge_printer_spooler(chosen_printer or None)
+            except Exception:
+                pass
+            with _LIVE_PRINT_LOCK:
+                snap = dict(_LIVE_PRINT_PROGRESS.get(job_id) or {})
+            done_so_far = int(snap.get("copies_completed") or max(0, start_copy_num - 1))
+            _db_update_copies_confirmed(job_id, done_so_far)
+            _fp_reg.mark_batch_attempt_result(
+                batch_rec["batch_id"],
+                attempt_rec["attempt_id"],
+                success=False,
+                copies_confirmed=done_so_far,
+                error_detail="Aborted by operator",
+                db_path=VAULT_DB_PATH,
+            )
+            if not snap.get("aborted_logged"):
+                _update_live_progress(job_id, aborted_logged=True)
+                try:
+                    _al.append_audit_event(
+                        "PRINT_JOB_ABORTED",
+                        {
+                            "job_id": job_id,
+                            "operator": operator_username,
+                            "copies_completed": done_so_far,
+                            "spooler_purged": True,
+                        },
+                    )
+                except Exception:
+                    pass
+            _update_live_progress(job_id, status="ABORTED", error_detail="Print aborted cleanly after current page")
+            return {"aborted": True, "copies_completed": done_so_far}
+
+        if ram_timed_out:
+            try:
+                _ph.purge_printer_spooler(chosen_printer or None)
+            except Exception:
+                pass
+            with _LIVE_PRINT_LOCK:
+                snap = dict(_LIVE_PRINT_PROGRESS.get(job_id) or {})
+            done_so_far = int(snap.get("copies_completed") or max(0, start_copy_num - 1 + int(print_res.get("copies") or 0)))
+            _db_update_copies_confirmed(job_id, done_so_far)
+            _fp_reg.mark_batch_attempt_result(
+                batch_rec["batch_id"],
+                attempt_rec["attempt_id"],
+                success=False,
+                copies_confirmed=done_so_far,
+                error_detail="Low RAM watchdog timeout — paused safely for deterministic /resume",
+                db_path=VAULT_DB_PATH,
+            )
+            _update_live_progress(
+                job_id,
+                status="PRINTING_IN_PROGRESS",
+                copies_completed=done_so_far,
+                error_detail="Low RAM watchdog timeout — free memory and click Resume Remaining Copies",
+            )
+            return {"aborted": False, "ram_timed_out": True, "copies_completed": done_so_far}
+
+        _fp_reg.mark_batch_attempt_result(
+            batch_rec["batch_id"],
+            attempt_rec["attempt_id"],
+            success=True,
+            copies_confirmed=total_copies,
+            db_path=VAULT_DB_PATH,
+        )
+        completed_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        _db_mark_print_job_completed(job_id, completed_at, copies_confirmed=total_copies)
+        _update_live_progress(
+            job_id,
+            status="PRINTED",
+            copies_completed=total_copies,
+            current_copy=total_copies,
+            current_page=pages_per_copy,
+            error_detail="",
+        )
+        try:
+            if readiness_attestation is not None:
+                _al.append_audit_event(
+                    "PRE_PRINT_CHECKLIST_VERIFIED",
+                    {
+                        "job_id": job_id,
+                        "operator": operator_username,
+                        "printer_name": chosen_printer,
+                        "paper_size_locked_coe": coe_paper_size,
+                        "preview_only": bool(use_preview_only),
+                        "attestation": readiness_attestation,
+                    },
+                )
+            _al.append_audit_event(
+                "PRINT_JOB_COMPLETED",
+                {
+                    "job_id": job_id,
+                    "batch_id": batch_rec["batch_id"],
+                    "fingerprint_id": fp_rec["fingerprint_id"],
+                    "attempt_number": attempt_rec["attempt_number"],
+                    "is_retry": batch_bundle.get("is_retry", False) or is_resume,
+                    "resumed": is_resume,
+                    "pdf_sha256": pdf_sha256,
+                    "operator": operator_username,
+                    "copies": total_copies,
+                    "paper_size": coe_paper_size,
+                    "color_mode": color_mode,
+                    "duplex_mode": duplex_mode,
+                    "question_count": len(selected_qids),
+                    "selected_qids": list(selected_qids),
+                    "seed_commitment": sel_telemetry.get("seed_commitment", ""),
+                    "bucket_commitments": sel_telemetry.get("bucket_commitments", {}),
+                    "noise_check": sel_telemetry.get("noise_check", "PASS"),
+                    "shannon_entropy": sel_telemetry.get("shannon_entropy"),
+                    "monobit_ratio": sel_telemetry.get("monobit_ratio"),
+                    "text_watermark_enabled": bool(embed_report.get("text_watermark_enabled")),
+                    "completed_at": completed_at,
+                },
+            )
+        except Exception as audit_err:
+            print(f"[AUDIT WARN] Failed logging PRINT_JOB_COMPLETED: {audit_err}")
+        return {"aborted": False, "copies_completed": total_copies}
+    except Exception as print_err:
+        try:
+            _ph.purge_printer_spooler(chosen_printer or None)
+        except Exception:
+            pass
+        _fp_reg.mark_batch_attempt_result(
+            batch_rec["batch_id"],
+            attempt_rec["attempt_id"],
+            success=False,
+            error_detail=str(print_err),
+            db_path=VAULT_DB_PATH,
+        )
+        _update_live_progress(job_id, status="ERROR", error_detail=str(print_err))
+        raise
+    finally:
+        _cc.scrub_bytearray(pdf_buffer)
+        del pdf_buffer
+        try:
+            _pb._trim_process_working_set()
+        except Exception:
+            gc.collect()
+        with _LIVE_PRINT_LOCK:
+            _LIVE_ABORT_EVENTS.pop(job_id, None)
+            _PRINT_JOB_WORKERS.pop(job_id, None)
+
+
 @app.post("/api/v1/operator/jobs/{job_id}/print")
 def execute_operator_print_job(
     job_id: str,
@@ -3845,21 +4852,17 @@ def execute_operator_print_job(
 ):
     """
     Zero-Visibility In-RAM Print Execution Route:
-    1. Verifies job ownership and pending status.
-    2. Re-verifies canonical HMAC-SHA256 job signature and quota/copies bounds.
-    3. Unwraps operator's encrypted ML-KEM-768 private key into a RAM bytearray.
-    4. Selects stratified questions, decrypts in RAM, renders PDF via fpdf2 in RAM,
-       and dispatches silently to default Windows printer.
-    5. Scrubs all key, plaintext, and PDF buffers with 0x00 bytes in finally:.
-    6. Marks job completed and logs tamper-evident audit event without returning PDF or questions.
+    1. Verifies job ownership, HMAC signature, COE paper size lock, and ML-KEM SK.
+    2. Selects stratified questions, signs selected_qids_lock + locks batch BEFORE copy 1 starts.
+    3. Streams one page at a time at 300 DPI via GDI (synchronous or guarded async worker).
+    4. Scrubs all key, plaintext, and PDF buffers with 0x00 bytes and logs audit commitments.
     """
     from encryption_engine import crypto_core as _cc
-    from edge_node import paper_builder as _pb
+    from edge_node import selection as _sel
     from fingerprinting import fingerprint_registry as _fp_reg
     from fingerprinting import pdf_embedder as _fp_emb
-    import audit_log as _al
 
-    job, sk_buf = _validate_and_unwrap_operator_job(job_id, req.password, operator)
+    job, sk_buf = _validate_and_unwrap_operator_job(job_id, req.password, operator, allow_statuses=("pending",))
 
     decrypted_text_buffers: List[bytearray] = []
     decrypted_questions: List[Dict[str, Any]] = []
@@ -3869,6 +4872,7 @@ def execute_operator_print_job(
     batch_bundle: Optional[Dict[str, Any]] = None
     pdf_sha256: str = ""
     embed_report: Dict[str, Any] = {}
+    launched_bg_worker = False
 
     try:
         active_bp, selected_qids, sel_telemetry, decrypted_questions, pdf_job_payload = _select_and_prepare_questions_in_ram(
@@ -3879,11 +4883,29 @@ def execute_operator_print_job(
             decrypted_text_buffers=decrypted_text_buffers,
         )
 
-        # Step 1-3: Register (or reuse on retry) batch fingerprint & canonical HMAC
+        coe_paper_size, chosen_printer, color_mode, duplex_mode, send_flush = _resolve_coe_paper_and_station_settings(
+            req, job, active_bp
+        )
+        pdf_job_payload["paper_size"] = coe_paper_size
+
+        use_preview_only = bool(req.preview_only)
+        if use_preview_only and not _is_test_paper_preview_enabled():
+            raise HTTPException(
+                status_code=403,
+                detail="Testing preview-only mode is disabled. Set ALLOW_TEST_PAPER_PREVIEW=1 to enable.",
+            )
+        if not use_preview_only and chosen_printer.lower() in (
+            "microsoft print to pdf", "microsoft xps document writer", "foxit pdf editor printer", "adobe pdf"
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="PDF download via virtual printer ('Microsoft Print to PDF') is disabled. Use Preview or select a physical printer.",
+            )
+
         batch_bundle = _fp_reg.get_or_create_batch_for_print(
             job_id=job_id,
             copies_requested=int(job["copies"]),
-            printer_id=(req.printer_name or "").strip(),
+            printer_id=chosen_printer,
             operator_id=operator["username"],
             retry_batch_id=req.retry_batch_id,
             force_new_batch=req.force_new_batch,
@@ -3892,6 +4914,17 @@ def execute_operator_print_job(
         fp_rec = batch_bundle["fingerprint"]
         batch_rec = batch_bundle["batch"]
         attempt_rec = batch_bundle["attempt"]
+
+        # Persist HMAC-signed QID lock + PRINTING_IN_PROGRESS BEFORE physical copy 1 starts (never for preview-only)
+        if not use_preview_only:
+            signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip()
+            qids_lock = _sel.create_selected_qids_lock(
+                selected_qids,
+                batch_id=batch_rec["batch_id"],
+                fingerprint_id=fp_rec["fingerprint_id"],
+                signing_key=signing_key,
+            )
+            _db_lock_job_for_printing(job_id, qids_lock, batch_rec["batch_id"])
 
         try:
             pdf_buffer, pdf_sha256, embed_report = _fp_emb.build_and_embed_exam_pdf_in_memory(
@@ -3922,13 +4955,6 @@ def execute_operator_print_job(
         finally:
             decrypted_questions.clear()
 
-        use_preview_only = bool(req.preview_only)
-        if use_preview_only and not _is_test_paper_preview_enabled():
-            raise HTTPException(
-                status_code=403,
-                detail="Testing preview-only mode is disabled. Set ALLOW_TEST_PAPER_PREVIEW=1 to enable.",
-            )
-
         if _is_test_paper_preview_enabled():
             try:
                 preview_path = _resolve_safe_out_pdf_path(job["job_id"])
@@ -3941,50 +4967,635 @@ def execute_operator_print_job(
                     _SERVER_CREATED_PREVIEW_FILES.add(job["job_id"])
             except Exception as prev_err:
                 logger.warning("Failed staging testing paper preview for %s: %s", job["job_id"], prev_err)
+    finally:
+        # Immediately zero SK & question plaintexts BEFORE GDI worker streams copies
+        _cc.scrub_bytearray(sk_buf)
+        for tb in decrypted_text_buffers:
+            _cc.scrub_bytearray(tb)
+        decrypted_text_buffers.clear()
+        decrypted_questions.clear()
+        del sk_buf
+        gc.collect()
 
-        if not use_preview_only:
-            chosen_printer = (req.printer_name or "").strip()
-            if chosen_printer.lower() in ("microsoft print to pdf", "microsoft xps document writer", "foxit pdf editor printer", "adobe pdf"):
-                _fp_reg.mark_batch_attempt_result(
-                    batch_rec["batch_id"],
-                    attempt_rec["attempt_id"],
-                    success=False,
-                    error_detail="Virtual PDF download printer is disabled",
-                    db_path=VAULT_DB_PATH,
-                )
-                raise HTTPException(
-                    status_code=400,
-                    detail="PDF download via virtual printer ('Microsoft Print to PDF') is disabled. Use Preview or select a physical printer.",
-                )
-            try:
-                if chosen_printer:
-                    print_res = _pb.print_pdf_ram_silently(
-                        pdf_buffer,
-                        job["copies"],
-                        printer_name=chosen_printer,
-                    )
-                else:
-                    print_res = _pb.print_pdf_ram_silently(pdf_buffer, job["copies"])
-            except Exception as print_err:
-                _fp_reg.mark_batch_attempt_result(
-                    batch_rec["batch_id"],
-                    attempt_rec["attempt_id"],
-                    success=False,
-                    error_detail=str(print_err),
-                    db_path=VAULT_DB_PATH,
-                )
-                raise HTTPException(
-                    status_code=503,
-                    detail=f"Silent printer dispatch failed (fail-closed): {print_err}",
-                )
+    worker_kwargs = dict(
+        job_id=job_id,
+        job=job,
+        pdf_buffer=pdf_buffer,
+        chosen_printer=chosen_printer,
+        coe_paper_size=coe_paper_size,
+        color_mode=color_mode,
+        duplex_mode=duplex_mode,
+        send_flush_page_after=send_flush,
+        start_copy_num=1,
+        copies_to_print=int(job["copies"]),
+        total_copies=int(job["copies"]),
+        batch_bundle=batch_bundle,
+        selected_qids=selected_qids,
+        sel_telemetry=sel_telemetry,
+        pdf_sha256=pdf_sha256,
+        embed_report=embed_report,
+        operator_username=operator["username"],
+        readiness_attestation=req.readiness_attestation,
+        use_preview_only=use_preview_only,
+        is_resume=False,
+    )
 
-        _fp_reg.mark_batch_attempt_result(
-            batch_rec["batch_id"],
-            attempt_rec["attempt_id"],
-            success=True,
-            copies_confirmed=int(job["copies"]),
+    if req.async_stream and not use_preview_only:
+        _update_live_progress(
+            job_id,
+            status="PRINTING_IN_PROGRESS",
+            printer_name=chosen_printer or "Default Printer",
+            copies_requested=int(job["copies"]),
+            copies_completed=0,
+            current_copy=1,
+            batch_id=batch_bundle["batch"]["batch_id"],
+            attempt_number=int(batch_bundle["attempt"].get("attempt_number") or 1),
+            paper_size=coe_paper_size,
+            color_mode=color_mode,
+            duplex_mode=duplex_mode,
+        )
+        worker = threading.Thread(target=_run_gdi_stream_worker, kwargs=worker_kwargs, daemon=True)
+        with _LIVE_PRINT_LOCK:
+            _PRINT_JOB_WORKERS[job_id] = worker
+        launched_bg_worker = True
+        worker.start()
+        return {
+            "status": "PRINTING_IN_PROGRESS",
+            "job_id": job_id,
+            "batch_id": batch_bundle["batch"]["batch_id"],
+            "fingerprint_id": batch_bundle["fingerprint"]["fingerprint_id"],
+            "attempt_number": batch_bundle["attempt"]["attempt_number"],
+            "copies": int(job["copies"]),
+            "paper_size": coe_paper_size,
+            "color_mode": color_mode,
+            "duplex_mode": duplex_mode,
+        }
+
+    try:
+        stream_res = _run_gdi_stream_worker(**worker_kwargs)
+    except Exception as print_err:
+        if isinstance(print_err, HTTPException):
+            raise
+        raise HTTPException(
+            status_code=503,
+            detail=f"Silent printer dispatch failed (fail-closed): {print_err}",
+        )
+
+    return {
+        "status": (
+            "PREVIEW_ONLY"
+            if use_preview_only
+            else (
+                "ABORTED"
+                if stream_res.get("aborted")
+                else ("PRINTING_IN_PROGRESS" if stream_res.get("ram_timed_out") else "completed")
+            )
+        ),
+        "lifecycle_status": (
+            str(job.get("status") or "pending")
+            if use_preview_only
+            else (
+                "ABORTED"
+                if stream_res.get("aborted")
+                else ("PRINTING_IN_PROGRESS" if stream_res.get("ram_timed_out") else "PRINTED")
+            )
+        ),
+        "ram_timed_out": bool(stream_res.get("ram_timed_out")),
+        "job_id": job_id,
+        "batch_id": batch_bundle["batch"]["batch_id"],
+        "fingerprint_id": batch_bundle["fingerprint"]["fingerprint_id"],
+        "attempt_number": batch_bundle["attempt"]["attempt_number"],
+        "is_retry": batch_bundle["is_retry"],
+        "copies": int(job["copies"]),
+        "copies_completed": 0 if use_preview_only else stream_res.get("copies_completed", int(job["copies"])),
+        "paper_size": coe_paper_size,
+        "color_mode": color_mode,
+        "duplex_mode": duplex_mode,
+        "text_watermark_enabled": bool(embed_report.get("text_watermark_enabled")),
+        "preview_only": bool(use_preview_only),
+        "preview_ready": bool(_is_test_paper_preview_enabled()),
+    }
+
+
+@app.get("/api/v1/operator/jobs/{job_id}/progress")
+def get_operator_job_progress(
+    job_id: str,
+    operator: Dict[str, Any] = Depends(require_operator),
+):
+    """Print Operator route: Real-time flat-RAM copy/page streaming telemetry for LivePrintConsole."""
+    from edge_node import printer_health as _ph
+
+    job = _db_get_print_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Print job '{job_id}' not found.")
+    if job.get("assigned_operator", "").strip().lower() != operator["username"].strip().lower():
+        raise HTTPException(status_code=403, detail="Forbidden: Print job is not assigned to this operator.")
+
+    ram_now = _ph.check_ram_availability()
+    rss_now = _get_process_rss_mb()
+
+    with _LIVE_PRINT_LOCK:
+        live = dict(_LIVE_PRINT_PROGRESS.get(job_id) or {})
+
+    db_status = str(job.get("status") or "pending")
+    req_copies = max(1, int(job.get("copies") or 1))
+    done_copies = int(live.get("copies_completed") if live else job.get("copies_confirmed") or (req_copies if db_status in ("completed", "PRINTED") else 0))
+
+    effective_status = live.get("status") or ("PRINTED" if db_status in ("completed", "PRINTED") else db_status)
+    prn_name = str(live.get("printer_name") or "")
+    spool_jobs = 0
+    if prn_name and prn_name != "Preview-Only":
+        try:
+            hw = _ph._query_win32_printer_info(prn_name)
+            spool_jobs = int(hw.get("c_jobs") or 0)
+        except Exception:
+            pass
+
+    wd_state = live.get("ram_watchdog")
+    prog_resp = {
+        "job_id": job_id,
+        "status": effective_status,
+        "db_status": db_status,
+        "printer_name": prn_name,
+        "copies_requested": req_copies,
+        "copies_completed": done_copies,
+        "copies_remaining": max(0, req_copies - done_copies),
+        "current_copy": int(live.get("current_copy") or done_copies),
+        "current_page": int(live.get("current_page") or 0),
+        "pages_per_copy": int(live.get("pages_per_copy") or job.get("estimated_pages_per_copy") or 1),
+        "spooler_queue_locked": True,
+        "spooler_jobs_in_os_queue": spool_jobs,
+        "available_ram_mb": ram_now.get("available_mb", 0.0),
+        "peak_ram_mb": max(float(live.get("peak_ram_mb") or 0.0), rss_now),
+        "batch_id": str(live.get("batch_id") or job.get("locked_batch_id") or ""),
+        "attempt_number": int(live.get("attempt_number") or 1),
+        "paper_size": str(live.get("paper_size") or job.get("paper_size") or "A4"),
+        "color_mode": str(live.get("color_mode") or "mono"),
+        "duplex_mode": str(live.get("duplex_mode") or "simplex"),
+        "has_locked_qids": bool(job.get("selected_qids_lock")),
+        "error_detail": str(live.get("error_detail") or ""),
+    }
+    if isinstance(wd_state, dict):
+        prog_resp["ram_watchdog"] = dict(wd_state)
+    return prog_resp
+
+
+@app.post("/api/v1/operator/jobs/{job_id}/abort")
+def abort_operator_print_job(
+    job_id: str,
+    operator: Dict[str, Any] = Depends(require_operator),
+):
+    """Emergency Abort: stops cleanly after current page, purges OS spooler, keeps resume checkpoint."""
+    from edge_node import printer_health as _ph
+    import audit_log as _al
+
+    job = _db_get_print_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail=f"Print job '{job_id}' not found.")
+    if job.get("assigned_operator", "").strip().lower() != operator["username"].strip().lower():
+        raise HTTPException(status_code=403, detail="Forbidden: Print job is not assigned to this operator.")
+
+    with _LIVE_PRINT_LOCK:
+        ev = _LIVE_ABORT_EVENTS.get(job_id)
+        if ev is not None:
+            ev.set()
+        live_snap = dict(_LIVE_PRINT_PROGRESS.get(job_id) or {})
+
+    prn_name = str(live_snap.get("printer_name") or "").strip()
+    purge_res = _ph.purge_printer_spooler(prn_name or None)
+    prog = _update_live_progress(job_id, status="ABORTED", aborted_logged=True, error_detail="Emergency abort requested by Print Operator")
+
+    try:
+        _al.append_audit_event(
+            "PRINT_JOB_ABORTED",
+            {
+                "job_id": job_id,
+                "operator": operator["username"],
+                "copies_completed": prog.get("copies_completed", 0),
+                "spooler_purged": purge_res.get("purged"),
+                "cancelled_os_jobs": purge_res.get("cancelled_jobs", 0),
+            },
+        )
+    except Exception:
+        pass
+
+    return {
+        "status": "ABORTED",
+        "job_id": job_id,
+        "copies_completed": prog.get("copies_completed", 0),
+        "spooler_purge": purge_res,
+    }
+
+
+@app.post("/api/v1/operator/jobs/{job_id}/resume")
+def resume_operator_print_job(
+    job_id: str,
+    req: OperatorResumeRequest,
+    operator: Dict[str, Any] = Depends(require_operator),
+):
+    """
+    Power-Cut Deterministic Resume:
+    Verifies HMAC-signed selected_qids_lock, decrypts ONLY the exact same locked ordered QIDs,
+    reuses the exact same batch_id/fingerprint_id (attempt_number += 1), and streams ONLY
+    the remaining copies (copies_requested - copies_already_printed).
+    """
+    from cryptography.exceptions import InvalidTag
+    from encryption_engine import crypto_core as _cc
+    from edge_node import selection as _sel
+    from fingerprinting import fingerprint_registry as _fp_reg
+    from fingerprinting import pdf_embedder as _fp_emb
+    import audit_log as _al
+
+    job, sk_buf = _validate_and_unwrap_operator_job(
+        job_id,
+        req.password,
+        operator,
+        allow_statuses=("PRINTING_IN_PROGRESS", "pending"),
+    )
+
+    total_copies = max(1, int(job.get("copies") or 1))
+    already_printed = int(req.copies_already_printed)
+    if already_printed < 0 or already_printed >= total_copies:
+        _cc.scrub_bytearray(sk_buf)
+        raise HTTPException(
+            status_code=400,
+            detail=f"copies_already_printed must be between 0 and {total_copies - 1} (got {already_printed}).",
+        )
+
+    qids_lock = job.get("selected_qids_lock")
+    if not isinstance(qids_lock, dict) or not qids_lock.get("qids"):
+        _cc.scrub_bytearray(sk_buf)
+        raise HTTPException(status_code=400, detail="Job has no locked selected_qids_lock to resume deterministically.")
+
+    signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip()
+    decrypted_text_buffers: List[bytearray] = []
+    decrypted_questions: List[Dict[str, Any]] = []
+    pdf_buffer: Optional[bytearray] = None
+    batch_bundle: Optional[Dict[str, Any]] = None
+    pdf_sha256: str = ""
+    embed_report: Dict[str, Any] = {}
+    selected_qids = [str(q) for q in qids_lock.get("qids", [])]
+
+    try:
+        all_rows = _fetch_vault_ciphertext_rows_in_ram()
+        topics = job.get("topics") or ["General"]
+        quota = job.get("difficulty_quota") or {"easy": 0, "medium": 0, "hard": 0}
+        active_bp = resolve_job_blueprint(job, subject_hint=topics[0] if topics else None, allow_subject_fallback=False)
+        coe_paper_size, chosen_printer, color_mode, duplex_mode, send_flush = _resolve_coe_paper_and_station_settings(
+            req, job, active_bp
+        )
+
+        try:
+            raw_locked = _sel.load_locked_questions_for_resume(
+                qids_lock,
+                all_rows,
+                decrypt_fn=lambda r: _cc.decrypt_question(r, sk_buf),
+                signing_key=signing_key,
+                pattern_blueprint=active_bp,
+            )
+        except ValueError as hmac_err:
+            raise HTTPException(status_code=403, detail=str(hmac_err))
+        except _sel.VaultShortfallError as vse:
+            raise HTTPException(status_code=400, detail=str(vse))
+        except InvalidTag:
+            raise HTTPException(status_code=400, detail="Cryptographic decryption failed (InvalidTag) during resume.")
+
+        for idx, q_item in enumerate(raw_locked):
+            pt_buf = bytearray(str(q_item.get("text") or "").encode("utf-8"))
+            decrypted_text_buffers.append(pt_buf)
+            diff_lower = str(q_item.get("difficulty", "medium")).strip().lower()
+            bloom_fb = "L2" if diff_lower == "easy" else ("L5" if diff_lower == "hard" else "L3")
+            qid_num = int(q_item.get("qid")) if str(q_item.get("qid", "")).isdigit() else (idx + 1)
+            decrypted_questions.append({
+                "qid": q_item.get("qid"),
+                "text": pt_buf.decode("utf-8"),
+                "question_type": q_item.get("question_type"),
+                "difficulty": q_item.get("difficulty", "medium"),
+                "topic": q_item.get("topic", "General"),
+                "marks": int(q_item.get("marks") or 5),
+                "bloom_level": _pattern_schema.normalize_bloom_short(bloom_fb),
+                "co_mapping": f"CO{(qid_num % 4) + 1}",
+            })
+            q_item["text"] = ""
+            q_item["question"] = ""
+
+        pdf_job_payload = _build_pdf_job_payload(job, active_bp, topics, quota)
+        pdf_job_payload["paper_size"] = coe_paper_size
+
+        locked_bid = str(job.get("locked_batch_id") or qids_lock.get("batch_id") or "").strip() or None
+        batch_bundle = _fp_reg.get_or_create_batch_for_print(
+            job_id=job_id,
+            copies_requested=total_copies,
+            printer_id=chosen_printer,
+            operator_id=operator["username"],
+            retry_batch_id=locked_bid,
+            force_new_batch=False,
             db_path=VAULT_DB_PATH,
         )
+        fp_rec = batch_bundle["fingerprint"]
+        batch_rec = batch_bundle["batch"]
+        attempt_rec = batch_bundle["attempt"]
+
+        _db_update_copies_confirmed(job_id, already_printed)
+        pdf_buffer, pdf_sha256, embed_report = _fp_emb.build_and_embed_exam_pdf_in_memory(
+            pdf_job_payload,
+            decrypted_questions,
+            canonical_payload=fp_rec["canonical_payload"],
+            hmac_hex=batch_bundle["hmac"],
+            enable_text_watermark=req.enable_text_watermark,
+            validate_extraction=True,
+        )
+        _fp_reg.update_fingerprint_pdf_hash(fp_rec["fingerprint_id"], pdf_sha256, db_path=VAULT_DB_PATH)
+    finally:
+        _cc.scrub_bytearray(sk_buf)
+        for tb in decrypted_text_buffers:
+            _cc.scrub_bytearray(tb)
+        decrypted_text_buffers.clear()
+        decrypted_questions.clear()
+        del sk_buf
+        gc.collect()
+
+    remaining_copies = total_copies - already_printed
+    try:
+        _al.append_audit_event(
+            "PRINT_JOB_RESUMED",
+            {
+                "job_id": job_id,
+                "operator": operator["username"],
+                "batch_id": batch_bundle["batch"]["batch_id"],
+                "attempt_number": batch_bundle["attempt"]["attempt_number"],
+                "copies_already_printed": already_printed,
+                "remaining_copies": remaining_copies,
+                "paper_size": coe_paper_size,
+            },
+        )
+    except Exception:
+        pass
+
+    worker_kwargs = dict(
+        job_id=job_id,
+        job=job,
+        pdf_buffer=pdf_buffer,
+        chosen_printer=chosen_printer,
+        coe_paper_size=coe_paper_size,
+        color_mode=color_mode,
+        duplex_mode=duplex_mode,
+        send_flush_page_after=send_flush,
+        start_copy_num=already_printed + 1,
+        copies_to_print=remaining_copies,
+        total_copies=total_copies,
+        batch_bundle=batch_bundle,
+        selected_qids=selected_qids,
+        sel_telemetry={"noise_check": "PASS", "seed_commitment": "LOCKED_RESUME"},
+        pdf_sha256=pdf_sha256,
+        embed_report=embed_report,
+        operator_username=operator["username"],
+        readiness_attestation=None,
+        use_preview_only=False,
+        is_resume=True,
+    )
+
+    if req.async_stream:
+        worker = threading.Thread(target=_run_gdi_stream_worker, kwargs=worker_kwargs, daemon=True)
+        with _LIVE_PRINT_LOCK:
+            _PRINT_JOB_WORKERS[job_id] = worker
+        worker.start()
+        return {
+            "status": "PRINTING_IN_PROGRESS",
+            "job_id": job_id,
+            "batch_id": batch_bundle["batch"]["batch_id"],
+            "attempt_number": batch_bundle["attempt"]["attempt_number"],
+            "copies_already_printed": already_printed,
+            "remaining_copies": remaining_copies,
+            "paper_size": coe_paper_size,
+        }
+
+    stream_res = _run_gdi_stream_worker(**worker_kwargs)
+    return {
+        "status": (
+            "ABORTED"
+            if stream_res.get("aborted")
+            else ("PRINTING_IN_PROGRESS" if stream_res.get("ram_timed_out") else "completed")
+        ),
+        "lifecycle_status": (
+            "ABORTED"
+            if stream_res.get("aborted")
+            else ("PRINTING_IN_PROGRESS" if stream_res.get("ram_timed_out") else "PRINTED")
+        ),
+        "ram_timed_out": bool(stream_res.get("ram_timed_out")),
+        "job_id": job_id,
+        "batch_id": batch_bundle["batch"]["batch_id"],
+        "attempt_number": batch_bundle["attempt"]["attempt_number"],
+        "copies_already_printed": already_printed,
+        "remaining_copies_printed": remaining_copies,
+        "copies_completed": stream_res.get("copies_completed", total_copies),
+        "paper_size": coe_paper_size,
+    }
+
+
+@app.post("/api/v1/operator/jobs/{job_id}/reprint-jammed")
+def reprint_jammed_copy(
+    job_id: str,
+    req: OperatorReprintJammedRequest,
+    operator: Dict[str, Any] = Depends(require_operator),
+):
+    """
+    Reprints 1 (or <= 3) replacement copy for a jammed/damaged physical sheet using the
+    exact same locked selected_qids_lock and batch_id, logged as JAMMED_COPY_REPRINT.
+    """
+    from cryptography.exceptions import InvalidTag
+    from encryption_engine import crypto_core as _cc
+    from edge_node import paper_builder as _pb
+    from edge_node import selection as _sel
+    from fingerprinting import fingerprint_registry as _fp_reg
+    from fingerprinting import pdf_embedder as _fp_emb
+    import audit_log as _al
+
+    reprint_count = int(req.count or 1)
+    if reprint_count < 1 or reprint_count > 3:
+        raise HTTPException(status_code=400, detail="Jammed copy reprint count must be between 1 and 3.")
+
+    job, sk_buf = _validate_and_unwrap_operator_job(
+        job_id,
+        req.password,
+        operator,
+        allow_statuses=("PRINTING_IN_PROGRESS", "completed", "PRINTED"),
+    )
+
+    total_copies = max(1, int(job.get("copies") or 1))
+    cur_confirmed = max(0, min(total_copies, int(job.get("copies_confirmed") or (total_copies if job.get("status") in ("completed", "PRINTED") else 0))))
+    if req.copies_intact is not None:
+        base_intact = int(req.copies_intact)
+        if base_intact < 0 or base_intact >= total_copies:
+            _cc.scrub_bytearray(sk_buf)
+            raise HTTPException(
+                status_code=400,
+                detail=f"copies_intact must be between 0 and {total_copies - 1} (strictly capped at {total_copies} total copies).",
+            )
+    else:
+        # Deduct spoiled/jammed copies from delivered count so intact output NEVER exceeds copies_requested
+        if cur_confirmed + reprint_count > total_copies:
+            base_intact = max(0, total_copies - reprint_count)
+        else:
+            base_intact = cur_confirmed
+
+    if base_intact + reprint_count > total_copies:
+        _cc.scrub_bytearray(sk_buf)
+        raise HTTPException(
+            status_code=409,
+            detail=f"Copy limit exceeded: cannot print {reprint_count} copy(ies) above intact={base_intact} (COE max copies={total_copies}).",
+        )
+
+    _db_update_copies_confirmed(job_id, base_intact)
+
+    qids_lock = job.get("selected_qids_lock")
+    if not isinstance(qids_lock, dict) or not qids_lock.get("qids"):
+        _cc.scrub_bytearray(sk_buf)
+        raise HTTPException(status_code=400, detail="Job does not have a locked QID set for jammed-copy reprint.")
+
+    signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip()
+    decrypted_text_buffers: List[bytearray] = []
+    decrypted_questions: List[Dict[str, Any]] = []
+    pdf_buffer: Optional[bytearray] = None
+
+    try:
+        all_rows = _fetch_vault_ciphertext_rows_in_ram()
+        topics = job.get("topics") or ["General"]
+        quota = job.get("difficulty_quota") or {"easy": 0, "medium": 0, "hard": 0}
+        active_bp = resolve_job_blueprint(job, subject_hint=topics[0] if topics else None, allow_subject_fallback=False)
+        coe_paper_size, chosen_printer, color_mode, duplex_mode, _fl = _resolve_coe_paper_and_station_settings(
+            req, job, active_bp
+        )
+
+        try:
+            raw_locked = _sel.load_locked_questions_for_resume(
+                qids_lock,
+                all_rows,
+                decrypt_fn=lambda r: _cc.decrypt_question(r, sk_buf),
+                signing_key=signing_key,
+                pattern_blueprint=active_bp,
+            )
+        except ValueError as hmac_err:
+            raise HTTPException(status_code=403, detail=str(hmac_err))
+        except InvalidTag:
+            raise HTTPException(status_code=400, detail="Cryptographic decryption failed during jammed-copy reprint.")
+
+        for idx, q_item in enumerate(raw_locked):
+            pt_buf = bytearray(str(q_item.get("text") or "").encode("utf-8"))
+            decrypted_text_buffers.append(pt_buf)
+            diff_lower = str(q_item.get("difficulty", "medium")).strip().lower()
+            bloom_fb = "L2" if diff_lower == "easy" else ("L5" if diff_lower == "hard" else "L3")
+            qid_num = int(q_item.get("qid")) if str(q_item.get("qid", "")).isdigit() else (idx + 1)
+            decrypted_questions.append({
+                "qid": q_item.get("qid"),
+                "text": pt_buf.decode("utf-8"),
+                "question_type": q_item.get("question_type"),
+                "difficulty": q_item.get("difficulty", "medium"),
+                "topic": q_item.get("topic", "General"),
+                "marks": int(q_item.get("marks") or 5),
+                "bloom_level": _pattern_schema.normalize_bloom_short(bloom_fb),
+                "co_mapping": f"CO{(qid_num % 4) + 1}",
+            })
+            q_item["text"] = ""
+
+        pdf_job_payload = _build_pdf_job_payload(job, active_bp, topics, quota)
+        pdf_job_payload["paper_size"] = coe_paper_size
+
+        locked_bid = str(job.get("locked_batch_id") or qids_lock.get("batch_id") or "")
+        batch_rec = _fp_reg.get_batch_by_id(locked_bid, db_path=VAULT_DB_PATH) if locked_bid else None
+        fp_rec = _fp_reg.get_fingerprint_by_id(batch_rec["fingerprint_id"], db_path=VAULT_DB_PATH) if batch_rec else None
+        if not batch_rec or not fp_rec:
+            raise HTTPException(status_code=404, detail="Locked fingerprint/batch metadata missing for reprint.")
+
+        # Record separate JAMMED_COPY_REPRINT attempt in print_batch_attempts
+        next_att = int(batch_rec.get("attempt_count") or 1) + 1
+        att_id = f"ATT-JAM-{uuid.uuid4().hex[:8].upper()}"
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        _fp_reg.ensure_fingerprint_sqlite_tables(VAULT_DB_PATH)
+        conn = sqlite3.connect(VAULT_DB_PATH)
+        try:
+            conn.execute("UPDATE print_batches SET attempt_count = ? WHERE batch_id = ?", (next_att, batch_rec["batch_id"]))
+            conn.execute(
+                """
+                INSERT INTO print_batch_attempts (
+                    attempt_id, batch_id, job_id, fingerprint_id, attempt_number,
+                    printer_id, operator_id, attempt_status, error_detail, attempted_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'started', 'JAMMED_COPY_REPRINT', ?)
+                """,
+                (att_id, batch_rec["batch_id"], job_id, fp_rec["fingerprint_id"], next_att, chosen_printer, operator["username"], now_iso),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        hmac_hex = _fp_reg.compute_payload_hmac(fp_rec["canonical_payload"])
+        pdf_buffer, _sha, _rep = _fp_emb.build_and_embed_exam_pdf_in_memory(
+            pdf_job_payload,
+            decrypted_questions,
+            canonical_payload=fp_rec["canonical_payload"],
+            hmac_hex=hmac_hex,
+            enable_text_watermark=req.enable_text_watermark,
+            validate_extraction=True,
+        )
+
+        _invoke_silent_print_compat(
+            _pb,
+            pdf_buffer,
+            copies_to_print=reprint_count,
+            printer_name=chosen_printer,
+            paper_size=coe_paper_size,
+            color_mode=color_mode,
+            duplex_mode=duplex_mode,
+            on_page_done=lambda *_a: None,
+            on_copy_done=lambda *_a: None,
+            abort_event=threading.Event(),
+            send_flush_page_after=True,
+            start_copy_num=base_intact + 1,
+            total_copies=total_copies,
+        )
+
+        final_intact = min(total_copies, base_intact + reprint_count)
+        _db_update_copies_confirmed(job_id, final_intact)
+        _update_live_progress(
+            job_id,
+            status="PRINTED" if final_intact >= total_copies else "PRINTING_IN_PROGRESS",
+            copies_completed=final_intact,
+            current_copy=final_intact,
+        )
+
+        conn = sqlite3.connect(VAULT_DB_PATH)
+        try:
+            conn.execute("UPDATE print_batch_attempts SET attempt_status = 'completed' WHERE attempt_id = ?", (att_id,))
+            conn.commit()
+        finally:
+            conn.close()
+
+        _al.append_audit_event(
+            "JAMMED_COPY_REPRINT",
+            {
+                "job_id": job_id,
+                "operator": operator["username"],
+                "batch_id": batch_rec["batch_id"],
+                "attempt_id": att_id,
+                "attempt_number": next_att,
+                "count": reprint_count,
+                "base_intact": base_intact,
+                "copies_completed": final_intact,
+                "total_copies_cap": total_copies,
+                "paper_size": coe_paper_size,
+            },
+        )
+        return {
+            "status": "REPRINTED",
+            "job_id": job_id,
+            "batch_id": batch_rec["batch_id"],
+            "attempt_number": next_att,
+            "count": reprint_count,
+            "copies_completed": final_intact,
+            "total_copies": total_copies,
+            "paper_size": coe_paper_size,
+            "duplex_mode": duplex_mode,
+        }
     finally:
         _cc.scrub_bytearray(sk_buf)
         _cc.scrub_bytearray(pdf_buffer)
@@ -3995,46 +5606,34 @@ def execute_operator_print_job(
         del sk_buf, pdf_buffer
         gc.collect()
 
-    completed_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    _db_mark_print_job_completed(job_id, completed_at)
+
+@app.post("/api/v1/operator/printers/flush-dram")
+def flush_printer_dram(
+    req: PrinterFlushDramRequest,
+    operator: Dict[str, Any] = Depends(require_operator),
+):
+    """Sends 1 blank white page to flush residual bitmap/band data from the printer's DRAM."""
+    from edge_node import paper_builder as _pb
+    import audit_log as _al
+
+    chosen_printer = (req.printer_name or "").strip() or None
+    try:
+        res = _pb.send_printer_dram_flush_page(printer_name=chosen_printer)
+    except Exception as err:
+        raise HTTPException(status_code=503, detail=f"Printer DRAM flush failed: {err}")
+
     try:
         _al.append_audit_event(
-            "PRINT_JOB_COMPLETED",
+            "PRINTER_DRAM_FLUSHED",
             {
-                "job_id": job_id,
-                "batch_id": batch_bundle["batch"]["batch_id"],
-                "fingerprint_id": batch_bundle["fingerprint"]["fingerprint_id"],
-                "attempt_number": batch_bundle["attempt"]["attempt_number"],
-                "is_retry": batch_bundle["is_retry"],
-                "pdf_sha256": pdf_sha256,
                 "operator": operator["username"],
-                "copies": int(job["copies"]),
-                "question_count": len(selected_qids),
-                "selected_qids": list(selected_qids),
-                "seed_commitment": sel_telemetry.get("seed_commitment", ""),
-                "bucket_commitments": sel_telemetry.get("bucket_commitments", {}),
-                "noise_check": sel_telemetry.get("noise_check", "PASS"),
-                "shannon_entropy": sel_telemetry.get("shannon_entropy"),
-                "monobit_ratio": sel_telemetry.get("monobit_ratio"),
-                "text_watermark_enabled": bool(embed_report.get("text_watermark_enabled")),
-                "completed_at": completed_at,
+                "printer": res.get("printer") or chosen_printer or "default",
+                "pages": res.get("pages", 1),
             },
         )
-    except Exception as audit_err:
-        print(f"[AUDIT WARN] Failed logging PRINT_JOB_COMPLETED: {audit_err}")
-
-    return {
-        "status": "completed",
-        "job_id": job_id,
-        "batch_id": batch_bundle["batch"]["batch_id"],
-        "fingerprint_id": batch_bundle["fingerprint"]["fingerprint_id"],
-        "attempt_number": batch_bundle["attempt"]["attempt_number"],
-        "is_retry": batch_bundle["is_retry"],
-        "copies": int(job["copies"]),
-        "text_watermark_enabled": bool(embed_report.get("text_watermark_enabled")),
-        "preview_only": bool(use_preview_only),
-        "preview_ready": bool(_is_test_paper_preview_enabled()),
-    }
+    except Exception:
+        pass
+    return {"status": "FLUSHED", **res}
 
 
 # ── DIGITAL DOCUMENT FINGERPRINTING & FORENSIC BACKTRACKING APIS (COE ONLY) ──
@@ -4620,6 +6219,7 @@ def get_provision_topics(
     }
 
 
+@app.post("/admin/print-jobs")
 @app.post("/admin/provision/provision")
 def provision_physical_drive(
     req: ProvisionRequest,
@@ -4636,18 +6236,23 @@ def provision_physical_drive(
         req.pattern_blueprint
         if req.pattern_blueprint is not None
         else (
-            req.blueprint
-            if req.blueprint is not None
+            req.blueprint_json
+            if req.blueprint_json is not None
             else (
-                print_job_payload.get("pattern_blueprint")
-                if print_job_payload.get("pattern_blueprint") is not None
-                else print_job_payload.get("blueprint")
+                req.blueprint
+                if req.blueprint is not None
+                else (
+                    print_job_payload.get("pattern_blueprint")
+                    if print_job_payload.get("pattern_blueprint") is not None
+                    else print_job_payload.get("blueprint")
+                )
             )
         )
     )
     req_pattern_id = str(req.pattern_id or print_job_payload.get("pattern_id") or "").strip() or None
     subj_hint = (
-        (req.topics[0] if req.topics else None)
+        req.subject
+        or (req.topics[0] if req.topics else None)
         or print_job_payload.get("subject")
         or ((raw_blueprint.get("exam_metadata") or {}).get("subject") if isinstance(raw_blueprint, dict) else None)
     )
@@ -4687,7 +6292,11 @@ def provision_physical_drive(
     eff_operator = str(
         req.assigned_operator
         if req.assigned_operator is not None
-        else (print_job_payload.get("assigned_operator") or "")
+        else (
+            req.operator_id
+            if req.operator_id is not None
+            else (print_job_payload.get("assigned_operator") or "")
+        )
     ).strip().lower()
     if not req.drive_path and not eff_operator:
         raise HTTPException(status_code=400, detail="assigned_operator is required when creating a print job.")
@@ -4710,7 +6319,7 @@ def provision_physical_drive(
     resolved_total = 0
     selected_topics: List[str] = []
 
-    if req.print_job is not None or has_top_level_quota or req.topics:
+    if req.print_job is not None or has_top_level_quota or req.topics or req.subject:
         eff_total = req.total_questions if req.total_questions is not None else print_job_payload.get("total_questions")
         eff_quota = req.difficulty_quota if req.difficulty_quota is not None else print_job_payload.get("difficulty_quota")
         eff_easy_pct = req.easy_pct if req.easy_pct is not None else print_job_payload.get("easy_pct")
@@ -4733,7 +6342,7 @@ def provision_physical_drive(
             if not sections:
                 sections = _pattern_schema.pattern_to_job_sections(
                     norm_blueprint,
-                    default_topic=(req.topics[0] if req.topics else (print_job_payload.get("subject") or "General")),
+                    default_topic=(req.topics[0] if req.topics else (req.subject or print_job_payload.get("subject") or "General")),
                 )
 
         try:
@@ -4751,6 +6360,8 @@ def provision_physical_drive(
         # Determine selected topics for stock check
         if req.topics:
             selected_topics = [str(t).strip() for t in req.topics if str(t).strip()]
+        elif req.subject and str(req.subject).strip():
+            selected_topics = [str(req.subject).strip()]
         elif print_job_payload.get("topics"):
             selected_topics = [str(t).strip() for t in print_job_payload["topics"] if str(t).strip()]
         elif sections:

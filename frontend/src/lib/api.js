@@ -223,8 +223,19 @@ export const api = {
     }
     return res.json();
   },
+  reactivateOperator: async (username, adminPassword = '1234') => {
+    const res = await fetch(`${BASE}/admin/operators/${encodeURIComponent(username)}/reactivate`, {
+      method: 'POST',
+      headers: { 'X-Admin-Password': adminPassword }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed to reactivate print operator');
+    }
+    return res.json();
+  },
   createPrintJob: async (payload, adminPassword = '1234') => {
-    const res = await fetch(`${BASE}/admin/provision/provision`, {
+    const res = await fetch(`${BASE}/admin/print-jobs`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -278,7 +289,17 @@ export const api = {
     }
     return res.json();
   },
-  executeOperatorPrint: async (jobId, password, printerName = null, token = null, enableTextWatermark = false, previewOnly = false) => {
+  executeOperatorPrint: async (
+    jobId,
+    password,
+    printerName = null,
+    token = null,
+    enableTextWatermark = false,
+    previewOnly = false,
+    readinessAttestation = null,
+    printSettings = null,
+    asyncStream = false,
+  ) => {
     const tok = token || getOperatorToken();
     const res = await fetch(`${BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/print`, {
       method: 'POST',
@@ -291,11 +312,143 @@ export const api = {
         printer_name: printerName || null,
         enable_text_watermark: Boolean(enableTextWatermark),
         preview_only: Boolean(previewOnly),
+        readiness_attestation: readinessAttestation || null,
+        print_settings: printSettings || null,
+        async_stream: Boolean(asyncStream),
       })
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
       throw new Error(err.detail || 'Silent print execution failed');
+    }
+    return res.json();
+  },
+  getOperatorReadiness: async (
+    printerName = null,
+    requiredSheets = 1,
+    expectedPaperSize = 'A4',
+    autoCleanRam = false,
+    token = null,
+  ) => {
+    const tok = token || getOperatorToken();
+    const params = new URLSearchParams();
+    if (printerName) params.set('printer_name', printerName);
+    params.set('required_sheets', String(Math.max(1, Number(requiredSheets) || 1)));
+    params.set('expected_paper_size', String(expectedPaperSize || 'A4'));
+    params.set('auto_clean_ram', autoCleanRam ? 'true' : 'false');
+    const res = await fetch(`${BASE}/api/v1/operator/readiness?${params.toString()}`, {
+      headers: {
+        ...(tok ? { 'Authorization': `Bearer ${tok}` } : {})
+      }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed checking workstation & printer readiness');
+    }
+    return res.json();
+  },
+  getOperatorJobProgress: async (jobId, token = null) => {
+    const tok = token || getOperatorToken();
+    const res = await fetch(`${BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/progress`, {
+      headers: { ...(tok ? { 'Authorization': `Bearer ${tok}` } : {}) }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed reading live print progress');
+    }
+    return res.json();
+  },
+  abortOperatorPrintJob: async (jobId, token = null) => {
+    const tok = token || getOperatorToken();
+    const res = await fetch(`${BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/abort`, {
+      method: 'POST',
+      headers: { ...(tok ? { 'Authorization': `Bearer ${tok}` } : {}) }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed aborting print job');
+    }
+    return res.json();
+  },
+  resumeOperatorPrintJob: async (jobId, payload, token = null) => {
+    const tok = token || getOperatorToken();
+    const res = await fetch(`${BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/resume`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(tok ? { 'Authorization': `Bearer ${tok}` } : {})
+      },
+      body: JSON.stringify(payload || {})
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed resuming interrupted print batch');
+    }
+    return res.json();
+  },
+  reprintJammedCopy: async (jobId, payload, token = null) => {
+    const tok = token || getOperatorToken();
+    const res = await fetch(`${BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/reprint-jammed`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(tok ? { 'Authorization': `Bearer ${tok}` } : {})
+      },
+      body: JSON.stringify(payload || {})
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed reprinting jammed copy');
+    }
+    return res.json();
+  },
+  flushPrinterDram: async (printerName = null, token = null) => {
+    const tok = token || getOperatorToken();
+    const res = await fetch(`${BASE}/api/v1/operator/printers/flush-dram`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(tok ? { 'Authorization': `Bearer ${tok}` } : {})
+      },
+      body: JSON.stringify({ printer_name: printerName || null })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed flushing printer DRAM');
+    }
+    return res.json();
+  },
+  freeOperatorRam: async (token = null) => {
+    const tok = token || getOperatorToken();
+    const res = await fetch(`${BASE}/api/v1/operator/free-ram`, {
+      method: 'POST',
+      headers: {
+        ...(tok ? { 'Authorization': `Bearer ${tok}` } : {})
+      }
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed stopping background applications');
+    }
+    return res.json();
+  },
+  logOperatorSecurityViolation: async (violationType, jobId = '', detail = '', token = null) => {
+    const tok = token || getOperatorToken();
+    const res = await fetch(`${BASE}/api/v1/operator/security-violation`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(tok ? { 'Authorization': `Bearer ${tok}` } : {})
+      },
+      body: JSON.stringify({
+        violation_type: violationType,
+        job_id: jobId || '',
+        detail: detail || '',
+      })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Failed logging workspace security violation');
     }
     return res.json();
   },

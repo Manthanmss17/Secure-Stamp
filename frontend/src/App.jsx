@@ -2,6 +2,9 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Toaster, toast } from 'react-hot-toast';
 import { api, setOperatorToken } from './lib/api';
 import CoePatternBuilder, { BUILTIN_PATTERN_PRESETS, formatPatternSummaryChip, getPatternMaxMarks, getPatternTotalSubquestions, getSectionQuestionCount, normalizePatternShape } from './components/CoePatternBuilder';
+import LivePrintConsole from './components/operator/LivePrintConsole';
+import EdgePrintDispatch from './components/coe/EdgePrintDispatch';
+import PrintOperatorsTab from './components/coe/PrintOperatorsTab';
 import './App.css';
 
 // ── ICON MAP ──────────────────────────────────────────────────────────────────
@@ -118,6 +121,7 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
+  const [consoleJob, setConsoleJob] = useState(null);
   const [confirmJob, setConfirmJob] = useState(null);
   const [confirmPassword, setConfirmPassword] = useState('');
   const [printingJobId, setPrintingJobId] = useState('');
@@ -135,6 +139,14 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
   const [opPreviewPdfUrl, setOpPreviewPdfUrl] = useState('');
   const [preflightResult, setPreflightResult] = useState(null);
   const [preflightingJobId, setPreflightingJobId] = useState('');
+  const [readinessReport, setReadinessReport] = useState(null);
+  const [readinessLoading, setReadinessLoading] = useState(false);
+  const [cleaningRam, setCleaningRam] = useState(false);
+  const [checklistViolation, setChecklistViolation] = useState(null);
+  const [confirmPaperTray, setConfirmPaperTray] = useState(false);
+  const [confirmTonerLevel, setConfirmTonerLevel] = useState(false);
+  const [confirmMultiMonitor, setConfirmMultiMonitor] = useState(false);
+  const enteredFullscreenRef = React.useRef(false);
   const opPreviewUrlRef = React.useRef('');
 
   const closeOperatorPreview = useCallback(() => {
@@ -226,16 +238,186 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
   const selectedPrinterObj = printers.find(p => p.name === selectedPrinter) || null;
   const selectedIsPdfDownload = isVirtualPdfPrinter(selectedPrinterObj, selectedPrinter);
 
+  const scanStationReadiness = useCallback(async (jobObj = null, autoCleanRam = false, printerOverride = null) => {
+    const targetJob = jobObj || confirmJob;
+    if (!targetJob || !serverOnline) return null;
+    const reqSheets = Math.max(
+      1,
+      Number(
+        preflightResult?.total_pages_single_sided
+        || targetJob.estimated_total_sheets
+        || ((targetJob.estimated_pages_per_copy || 1) * (targetJob.copies || 1))
+        || 1
+      )
+    );
+    const chosenPrn = printerOverride !== null ? printerOverride : (selectedPrinter || null);
+    const expPaper = String(
+      targetJob.paper_size
+      || targetJob.pattern_blueprint?.exam_metadata?.paper_layout_standard
+      || targetJob.blueprint?.exam_metadata?.paper_layout_standard
+      || 'A4'
+    );
+    setReadinessLoading(true);
+    try {
+      const res = await api.getOperatorReadiness(chosenPrn, reqSheets, expPaper, autoCleanRam);
+      setReadinessReport(res);
+      if (res?.background_apps?.stopped?.length > 0) {
+        toast.success(`Auto-stopped ${res.background_apps.stopped.length} background app(s) (+${res.background_apps.freed_mb} MB RAM)`);
+      }
+      return res;
+    } catch (err) {
+      toast.error(err.message || 'Station readiness scan failed');
+      return null;
+    } finally {
+      setReadinessLoading(false);
+    }
+  }, [confirmJob, serverOnline, preflightResult, selectedPrinter]);
+
+  const handleAutoStopBackgroundApps = async () => {
+    setCleaningRam(true);
+    try {
+      const res = await api.freeOperatorRam();
+      toast.success(
+        res.stopped?.length
+          ? `Stopped ${res.stopped.length} background app(s) (+${res.freed_mb} MB RAM freed)`
+          : 'No additional safe-close apps running'
+      );
+      await scanStationReadiness(confirmJob, false);
+    } catch (err) {
+      toast.error(err.message || 'Failed auto-stopping background apps');
+    } finally {
+      setCleaningRam(false);
+    }
+  };
+
+  const closeChecklistModal = useCallback(() => {
+    setConfirmJob(null);
+    setConfirmPassword('');
+    setPreflightResult(null);
+    setReadinessReport(null);
+    setChecklistViolation(null);
+    setConfirmPaperTray(false);
+    setConfirmTonerLevel(false);
+    setConfirmMultiMonitor(false);
+    enteredFullscreenRef.current = false;
+  }, []);
+
+  const openPrepareAndPrintModal = async (job) => {
+    setConfirmPassword('');
+    setPreflightResult(null);
+    setReadinessReport(null);
+    setChecklistViolation(null);
+    setConfirmPaperTray(false);
+    setConfirmTonerLevel(false);
+    setConfirmMultiMonitor(false);
+    enteredFullscreenRef.current = false;
+    setConfirmJob(job);
+    try {
+      if (document.documentElement?.requestFullscreen && !document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+        enteredFullscreenRef.current = true;
+      } else if (document.fullscreenElement) {
+        enteredFullscreenRef.current = true;
+      }
+    } catch {
+      // Browser may block fullscreen if gesture/policy restricts it
+    }
+    fetchPrinters();
+    scanStationReadiness(job, true);
+  };
+
+  // Strict Anti-Tab-Switching, Anti-Overlay & Virtual-Desktop Switch Guard while Checklist Modal is open
+  useEffect(() => {
+    if (!confirmJob) return undefined;
+    const targetJobId = confirmJob.job_id;
+
+    const triggerViolation = (violationType, detail) => {
+      if (printingJobId) return;
+      setChecklistViolation(prev => prev || { type: violationType, detail });
+      api.logOperatorSecurityViolation(violationType, targetJobId, detail).catch(() => {});
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        triggerViolation('TAB_OR_DESKTOP_SWITCH', 'Browser tab hidden, minimized, or virtual desktop switched while print checklist is active.');
+      }
+    };
+    const onWindowBlur = () => {
+      triggerViolation('WINDOW_FOCUS_LOST', 'Window focus left SecureStamp (Alt+Tab, Win+Tab, Virtual Desktop switch, or external overlay clicked).');
+    };
+    const onFullscreenChange = () => {
+      if (!document.fullscreenElement && enteredFullscreenRef.current) {
+        triggerViolation('FULLSCREEN_EXIT', 'Operator exited fullscreen lockdown before print dispatch.');
+      }
+    };
+    const onKeyDown = (e) => {
+      const k = String(e.key || '').toLowerCase();
+      const blockedCombo =
+        (e.altKey && k === 'tab')
+        || (e.ctrlKey && (k === 'tab' || k === 'w' || k === 'n' || k === 't'))
+        || k === 'printscreen'
+        || k === 'f12'
+        || e.key === 'Meta';
+      if (blockedCombo) {
+        e.preventDefault();
+        e.stopPropagation();
+        triggerViolation('BLOCKED_SHORTCUT', `Blocked workstation shortcut pressed (${e.key}).`);
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('blur', onWindowBlur);
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('blur', onWindowBlur);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [confirmJob, printingJobId]);
+
+  const handleResumeAfterViolation = async () => {
+    try {
+      if (document.documentElement?.requestFullscreen && !document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+        enteredFullscreenRef.current = true;
+      }
+    } catch {
+      // Ignore fullscreen denial in restricted environments
+    }
+    setChecklistViolation(null);
+    await scanStationReadiness(confirmJob, true);
+  };
+
   const executePrintOrPreview = async (usePreviewOnly) => {
-    if (!confirmJob || !confirmPassword) return;
+    if (!confirmJob || !confirmPassword || checklistViolation) return;
     const targetJob = confirmJob;
     const pwd = confirmPassword;
     const targetPrinter = usePreviewOnly ? null : (selectedPrinter || null);
+    const attestation = readinessReport ? {
+      overall_ready: Boolean(readinessReport.overall_ready),
+      ram_available_mb: readinessReport.ram?.available_mb,
+      virtual_desktop_count: readinessReport.workspace?.virtual_desktop_count,
+      monitor_count: readinessReport.workspace?.monitor_count,
+      manual_confirm_paper_tray: Boolean(confirmPaperTray),
+      manual_confirm_toner_level: Boolean(confirmTonerLevel),
+      manual_confirm_single_display: Boolean(confirmMultiMonitor),
+      checks_summary: (readinessReport.checks || []).map(c => ({ id: c.id, status: c.status })),
+    } : null;
     setConfirmPassword('');
     setPrintingJobId(targetJob.job_id);
     setErrorMsg('');
     try {
-      const res = await api.executeOperatorPrint(targetJob.job_id, pwd, targetPrinter, null, true, Boolean(usePreviewOnly));
+      const res = await api.executeOperatorPrint(
+        targetJob.job_id,
+        pwd,
+        targetPrinter,
+        null,
+        true,
+        Boolean(usePreviewOnly),
+        attestation
+      );
       const sentCopies = res.copies ?? targetJob.copies;
       const batchNote = res.batch_id ? ` · Batch ${String(res.batch_id).slice(0, 8)}...` : '';
       const layerNote = res.text_watermark_enabled ? ' · Layer 1+2+3' : ' · Layer 1+2';
@@ -244,7 +426,7 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
         : `Sent ${sentCopies} copies directly to printer${targetPrinter ? ` (${targetPrinter})` : ''}${batchNote}${layerNote} — Job Locked`;
       setLastPrintBanner(`${targetJob.job_id}: ${msg}`);
       toast.success(msg);
-      setConfirmJob(null);
+      closeChecklistModal();
       setJobs(prev =>
         prev.map(j => (j.job_id === targetJob.job_id ? { ...j, status: 'completed' } : j))
       );
@@ -280,6 +462,7 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
       const res = await api.preflightOperatorJob(confirmJob.job_id, confirmPassword);
       setPreflightResult(res);
       toast.success(`Preflight: ${res.pages_per_copy} page(s)/copy · ${res.total_sheets_duplex} duplex sheet(s)`);
+      await scanStationReadiness(confirmJob, false, selectedPrinter || null);
     } catch (err) {
       const errText = err.message || 'Page estimation preflight failed';
       setErrorMsg(errText);
@@ -295,8 +478,87 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
     await executePrintOrPreview(usePreview);
   };
 
+  const isFramed = typeof window !== 'undefined' && window.self !== window.top;
+  if (isFramed) {
+    return (
+      <div style={{ padding: 28, background: '#FEF2F2', border: '2px solid #EF4444', borderRadius: 16, color: '#991B1B', fontWeight: 800 }}>
+        ⛔ Security Violation: Print Operator Portal cannot run inside an embedded frame/iframe.
+      </div>
+    );
+  }
+
+  const chkList = readinessReport?.checks || [];
+  const chkPaper = chkList.find(c => c.id === 'paper_tray');
+  const chkToner = chkList.find(c => c.id === 'toner_cartridge');
+  const chkWorkspace = chkList.find(c => c.id === 'workspace');
+  const needsPaperConfirm = chkPaper && chkPaper.mode === 'HYBRID_CONFIRM' && chkPaper.status !== 'BLOCK';
+  const needsTonerConfirm = chkToner && chkToner.mode === 'HYBRID_CONFIRM' && chkToner.status !== 'BLOCK';
+  const needsMonitorConfirm = chkWorkspace && chkWorkspace.status === 'WARN';
+  const nonPrinterBlocked = chkList
+    .filter(c => c.id === 'ram' || c.id === 'background_apps' || c.id === 'workspace')
+    .some(c => c.status === 'BLOCK');
+  const consumablesConfirmed =
+    (!needsPaperConfirm || confirmPaperTray)
+    && (!needsTonerConfirm || confirmTonerLevel)
+    && (!needsMonitorConfirm || confirmMultiMonitor);
+  const canSubmitPhysicalPrint =
+    Boolean(readinessReport?.overall_ready)
+    && consumablesConfirmed
+    && !checklistViolation
+    && !readinessLoading
+    && Boolean(confirmPassword)
+    && !selectedIsPdfDownload
+    && printers.length > 0;
+  const canSubmitPreview =
+    Boolean(readinessReport)
+    && !nonPrinterBlocked
+    && !checklistViolation
+    && !readinessLoading
+    && Boolean(confirmPassword);
+
+  if (consoleJob) {
+    const freshJob = jobs.find(j => j.job_id === consoleJob.job_id) || consoleJob;
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <TestPaperPreviewModal
+          jobId={opPreviewJobId}
+          pdfUrl={opPreviewPdfUrl}
+          onClose={closeOperatorPreview}
+        />
+        <LivePrintConsole
+          job={freshJob}
+          printers={printers}
+          printerCaps={printerCaps}
+          onFetchPrinters={fetchPrinters}
+          onBack={() => {
+            setConsoleJob(null);
+            fetchJobs();
+          }}
+          onJobUpdated={fetchJobs}
+          onOperatorDisabled={() => {
+            setConsoleJob(null);
+            toast.error('Operator ID disabled after exceeding 3 workspace security violations. Contact COE to reactivate.');
+            onLogout?.();
+          }}
+          onOpenPreviewModal={(jid, url) => {
+            if (opPreviewUrlRef.current) {
+              try { URL.revokeObjectURL(opPreviewUrlRef.current); } catch {}
+            }
+            opPreviewUrlRef.current = url;
+            setOpPreviewPdfUrl(url);
+            setOpPreviewJobId(jid);
+          }}
+        />
+      </div>
+    );
+  }
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+    <div
+      onContextMenu={e => e.preventDefault()}
+      onDragStart={e => e.preventDefault()}
+      style={{ display: 'flex', flexDirection: 'column', gap: 20, userSelect: 'none' }}
+    >
       <TestPaperPreviewModal
         jobId={opPreviewJobId}
         pdfUrl={opPreviewPdfUrl}
@@ -308,9 +570,7 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
           className="modal-overlay"
           onClick={() => {
             if (!printingJobId && !preflightingJobId) {
-              setConfirmJob(null);
-              setConfirmPassword('');
-              setPreflightResult(null);
+              closeChecklistModal();
             }
           }}
         >
@@ -318,26 +578,170 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
             className="modal"
             onClick={e => e.stopPropagation()}
             style={{
-              maxWidth: 460,
+              maxWidth: 620,
+              maxHeight: '92vh',
+              overflowY: 'auto',
               background: '#FFFFFF',
               borderRadius: 16,
               border: '1px solid #E2E8F0',
-              padding: 24,
+              padding: 22,
               boxShadow: '0 20px 40px -10px rgba(15, 23, 42, 0.25)'
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 14 }}>
-              <div style={{ width: 42, height: 42, borderRadius: 12, background: '#DBEAFE', color: '#1D4ED8', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 20 }}>
-                🔐
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <div style={{ width: 42, height: 42, borderRadius: 12, background: '#DBEAFE', color: '#1D4ED8', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 20 }}>
+                  🛡️
+                </div>
+                <div>
+                  <div style={{ fontSize: 16, fontWeight: 800, color: '#0F172A' }}>Pre-Print Readiness &amp; Security Checklist</div>
+                  <div style={{ fontSize: 12, color: '#64748B' }}>{confirmJob.job_id} · {confirmJob.copies} {confirmJob.copies === 1 ? 'Copy' : 'Copies'}</div>
+                </div>
               </div>
-              <div>
-                <div style={{ fontSize: 16, fontWeight: 800, color: '#0F172A' }}>Authorize Ephemeral RAM Printing</div>
-                <div style={{ fontSize: 12, color: '#64748B' }}>{confirmJob.job_id} · {confirmJob.copies} {confirmJob.copies === 1 ? 'Copy' : 'Copies'}</div>
-              </div>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                disabled={readinessLoading || Boolean(printingJobId)}
+                onClick={() => scanStationReadiness(confirmJob, false)}
+                style={{ fontSize: 11, fontWeight: 700, padding: '5px 10px', borderRadius: 8, border: '1px solid #CBD5E1' }}
+              >
+                {readinessLoading ? '↻ Scanning...' : '↻ Re-Scan'}
+              </button>
             </div>
 
-            <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 10, padding: '10px 12px', fontSize: 12.5, color: '#334155', marginBottom: 14, lineHeight: 1.5 }}>
-              Confirm your Print Operator password to unwrap the ML-KEM-768 key in volatile RAM, embed batch fingerprints, and preview in-browser or print to a physical printer. PDF file download is disabled.
+            {checklistViolation && (
+              <div style={{
+                background: '#FEF2F2',
+                border: '2px solid #EF4444',
+                borderRadius: 12,
+                padding: '12px 14px',
+                marginBottom: 12,
+                color: '#991B1B',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}>
+                <div style={{ fontSize: 13, fontWeight: 900 }}>
+                  🚨 Workspace Focus / Desktop Switch Violation ({checklistViolation.type})
+                </div>
+                <div style={{ fontSize: 12, fontWeight: 600 }}>
+                  {checklistViolation.detail}
+                </div>
+                <div>
+                  <button
+                    type="button"
+                    onClick={handleResumeAfterViolation}
+                    style={{
+                      background: '#DC2626',
+                      color: '#FFFFFF',
+                      border: 'none',
+                      borderRadius: 8,
+                      padding: '6px 12px',
+                      fontSize: 12,
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    🔒 Return to Fullscreen &amp; Re-Scan Hardware &amp; Resume
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* 6-Item Readiness Checklist */}
+            <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 12, padding: '12px 14px', marginBottom: 14, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: 11.5, fontWeight: 800, color: '#334155', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  Station &amp; Hardware Readiness (6 Checks)
+                </span>
+                <button
+                  type="button"
+                  disabled={cleaningRam || readinessLoading || Boolean(printingJobId)}
+                  onClick={handleAutoStopBackgroundApps}
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 800,
+                    padding: '4px 10px',
+                    borderRadius: 7,
+                    border: '1px solid #3B82F6',
+                    background: '#EFF6FF',
+                    color: '#1D4ED8',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {cleaningRam ? 'Cleaning...' : '🧹 Auto-Stop Background Apps'}
+                </button>
+              </div>
+
+              {readinessLoading && !readinessReport ? (
+                <div style={{ fontSize: 12, color: '#475569', padding: '8px 0' }}>
+                  Scanning RAM, processes, Virtual Desktops, overlays, and Windows Spooler...
+                </div>
+              ) : (
+                chkList.map(chk => {
+                  const badgeStyle =
+                    chk.status === 'PASS'
+                      ? { bg: '#DCFCE7', fg: '#166534', label: 'AUTO-PASSED' }
+                      : chk.status === 'BLOCK'
+                      ? { bg: '#FEE2E2', fg: '#991B1B', label: 'BLOCKED' }
+                      : chk.status === 'WARN'
+                      ? { bg: '#FEF3C7', fg: '#92400E', label: 'WARN' }
+                      : { bg: '#DBEAFE', fg: '#1E40AF', label: 'CONFIRM NEEDED' };
+                  return (
+                    <div key={chk.id} style={{ background: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: 8, padding: '8px 10px', fontSize: 12 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                        <span style={{ fontWeight: 800, color: '#0F172A' }}>{chk.label}</span>
+                        <span style={{ background: badgeStyle.bg, color: badgeStyle.fg, padding: '2px 8px', borderRadius: 999, fontSize: 10, fontWeight: 800 }}>
+                          {badgeStyle.label}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 11.5, color: '#475569', marginTop: 3 }}>{chk.summary}</div>
+
+                      {chk.id === 'paper_tray' && needsPaperConfirm && (
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 11.5, fontWeight: 700, color: '#1E40AF', cursor: 'pointer' }}>
+                          <input type="checkbox" checked={confirmPaperTray} onChange={e => setConfirmPaperTray(e.target.checked)} />
+                          Confirm required A4 sheets are loaded in the printer tray
+                        </label>
+                      )}
+                      {chk.id === 'toner_cartridge' && needsTonerConfirm && (
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 11.5, fontWeight: 700, color: '#1E40AF', cursor: 'pointer' }}>
+                          <input type="checkbox" checked={confirmTonerLevel} onChange={e => setConfirmTonerLevel(e.target.checked)} />
+                          Confirm black toner / ink cartridge level is sufficient
+                        </label>
+                      )}
+                      {chk.id === 'workspace' && needsMonitorConfirm && (
+                        <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 11.5, fontWeight: 700, color: '#92400E', cursor: 'pointer' }}>
+                          <input type="checkbox" checked={confirmMultiMonitor} onChange={e => setConfirmMultiMonitor(e.target.checked)} />
+                          Confirm secondary/mirrored monitor is off or disconnected
+                        </label>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+
+              {readinessReport?.background_apps?.stopped?.length > 0 && (
+                <div style={{ background: '#ECFDF5', border: '1px solid #A7F3D0', borderRadius: 8, padding: '7px 10px', fontSize: 11, color: '#065F46' }}>
+                  <strong>Auto-Closed ({readinessReport.background_apps.stopped.length}):</strong>{' '}
+                  {readinessReport.background_apps.stopped.map(p => `${p.name} (${p.memory_mb} MB)`).join(', ')}
+                </div>
+              )}
+
+              {readinessReport?.background_apps?.manual_required?.length > 0 && (
+                <div style={{ background: '#FFFBEB', border: '1.5px solid #F59E0B', borderRadius: 8, padding: '8px 10px', fontSize: 11.5, color: '#92400E' }}>
+                  <div style={{ fontWeight: 800, marginBottom: 4 }}>
+                    ⚠️ Manual Task Manager Action (Ctrl + Shift + Esc) — Protected/Browsers/Elevated Processes:
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                    {readinessReport.background_apps.manual_required.slice(0, 6).map((p, idx) => (
+                      <div key={`${p.pid}-${idx}`} style={{ fontSize: 11, display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                        <span><strong>PID {p.pid}</strong> · {p.name} — {p.reason}</span>
+                        <span style={{ fontWeight: 800, whiteSpace: 'nowrap' }}>{p.memory_mb} MB</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             <form onSubmit={handleConfirmPrint} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -359,7 +763,11 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
                 <select
                   className="inp"
                   value={selectedPrinter}
-                  onChange={e => setSelectedPrinter(e.target.value)}
+                  onChange={e => {
+                    const nextPrn = e.target.value;
+                    setSelectedPrinter(nextPrn);
+                    scanStationReadiness(confirmJob, false, nextPrn);
+                  }}
                   style={{ width: '100%', padding: '9px 12px', borderRadius: 8, border: '1.5px solid #93C5FD', background: '#F8FAFC', fontWeight: 700, fontSize: 13 }}
                 >
                   {printers.length === 0 ? (
@@ -443,11 +851,7 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
                   type="button"
                   className="btn btn-ghost"
                   disabled={Boolean(printingJobId) || Boolean(preflightingJobId)}
-                  onClick={() => {
-                    setConfirmJob(null);
-                    setConfirmPassword('');
-                    setPreflightResult(null);
-                  }}
+                  onClick={closeChecklistModal}
                 >
                   Cancel
                 </button>
@@ -490,14 +894,15 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
                   <button
                     type="button"
                     className="btn btn-primary"
-                    disabled={Boolean(printingJobId) || !confirmPassword}
+                    disabled={Boolean(printingJobId) || !canSubmitPreview}
                     onClick={() => executePrintOrPreview(true)}
                     style={{
-                      background: 'linear-gradient(135deg, #D97706, #B45309)',
+                      background: !canSubmitPreview ? '#94A3B8' : 'linear-gradient(135deg, #D97706, #B45309)',
                       color: '#FFFFFF',
                       fontWeight: 800,
                       padding: '9px 16px',
-                      borderRadius: 10
+                      borderRadius: 10,
+                      cursor: !canSubmitPreview ? 'not-allowed' : 'pointer',
                     }}
                   >
                     {printingJobId ? '👁️ Generating Preview...' : '👁️ Preview Paper'}
@@ -506,18 +911,18 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
                 <button
                   type="submit"
                   className="btn btn-primary"
-                  disabled={Boolean(printingJobId) || !confirmPassword || selectedIsPdfDownload || printers.length === 0}
-                  title={selectedIsPdfDownload ? 'Disabled for PDF download printers — click Preview Paper or choose a physical printer' : ''}
+                  disabled={Boolean(printingJobId) || !canSubmitPhysicalPrint}
+                  title={checklistViolation ? 'Workspace focus violation active — re-scan to resume' : (selectedIsPdfDownload ? 'Disabled for PDF download printers' : '')}
                   style={{
-                    background: (selectedIsPdfDownload || printers.length === 0) ? '#94A3B8' : 'linear-gradient(135deg, #2563EB, #1D4ED8)',
+                    background: !canSubmitPhysicalPrint ? '#94A3B8' : 'linear-gradient(135deg, #2563EB, #1D4ED8)',
                     color: '#FFFFFF',
                     fontWeight: 800,
                     padding: '9px 16px',
                     borderRadius: 10,
-                    cursor: (selectedIsPdfDownload || printers.length === 0) ? 'not-allowed' : 'pointer'
+                    cursor: !canSubmitPhysicalPrint ? 'not-allowed' : 'pointer'
                   }}
                 >
-                  {printingJobId ? '🖨️ Working...' : `🖨️ Print ${confirmJob.copies} ${confirmJob.copies === 1 ? 'Copy' : 'Copies'}`}
+                  {printingJobId ? '🖨️ Working...' : `🖨️ Confirm & Start Printing (${confirmJob.copies} ${confirmJob.copies === 1 ? 'Copy' : 'Copies'})`}
                 </button>
               </div>
             </form>
@@ -670,17 +1075,6 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
                       🖨️ {job.copies} {job.copies === 1 ? 'Copy' : 'Copies'}
                     </span>
                     <span style={{
-                      background: '#F0F9FF',
-                      color: '#0369A1',
-                      border: '1px solid #BAE6FD',
-                      padding: '2px 8px',
-                      borderRadius: 6,
-                      fontSize: 10.5,
-                      fontWeight: 800
-                    }}>
-                      📄 Est. ~{job.estimated_pages_per_copy ?? 1} {(job.estimated_pages_per_copy ?? 1) === 1 ? 'pg' : 'pgs'}/copy · {job.estimated_total_sheets ?? job.copies} sheets
-                    </span>
-                    <span style={{
                       background: isCompleted ? '#F0FDF4' : '#FEF3C7',
                       color: isCompleted ? '#15803D' : '#B45309',
                       padding: '2px 8px',
@@ -758,32 +1152,36 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
                   }}>
                     {job.signature_valid === false ? '⛔ HMAC TAMPER DETECTED' : '✅ HMAC-SHA256 Signed'}
                   </span>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    style={{
-                      padding: '8px 16px',
-                      borderRadius: 10,
-                      fontSize: 12.5,
-                      fontWeight: 800,
-                      background: isCompleted ? '#94A3B8' : 'linear-gradient(135deg, #2563EB, #1D4ED8)',
-                      color: '#FFFFFF',
-                      cursor: (isCompleted || Boolean(printingJobId) || job.signature_valid === false) ? 'not-allowed' : 'pointer'
-                    }}
-                    disabled={isCompleted || Boolean(printingJobId) || job.signature_valid === false}
-                    onClick={() => {
-                      setConfirmPassword('');
-                      setPreflightResult(null);
-                      setConfirmJob(job);
-                      fetchPrinters();
-                    }}
-                  >
-                    🖨️ {printingJobId === job.job_id
-                      ? 'Printing in RAM...'
-                      : isCompleted
-                        ? `Sent ${job.copies} copies directly to printer — Job Locked`
-                        : 'Start Printing'}
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      disabled={job.signature_valid === false || Boolean(printingJobId)}
+                      onClick={() => {
+                        fetchPrinters();
+                        setConsoleJob(job);
+                      }}
+                      style={{
+                        padding: '8px 14px',
+                        borderRadius: 10,
+                        fontSize: 12,
+                        fontWeight: 800,
+                        border: 'none',
+                        background: isCompleted
+                          ? '#94A3B8'
+                          : job.status === 'PRINTING_IN_PROGRESS'
+                          ? 'linear-gradient(135deg, #D97706, #B45309)'
+                          : 'linear-gradient(135deg, #2563EB, #1D4ED8)',
+                        color: '#FFFFFF',
+                        cursor: (job.signature_valid === false || Boolean(printingJobId)) ? 'not-allowed' : 'pointer'
+                      }}
+                    >
+                      {job.status === 'PRINTING_IN_PROGRESS'
+                        ? '⚡ Open Print Console (Resume)'
+                        : isCompleted
+                        ? '🖥️ Open Print Console (Printed)'
+                        : '🖥️ Open Print Console'}
+                    </button>
+                  </div>
                 </div>
               </div>
             );
@@ -1370,6 +1768,8 @@ export default function App() {
   const [autoDurationEnabled, setAutoDurationEnabled] = useState(true);
   const [coeActivePattern, setCoeActivePattern] = useState(null);
   const [patternSyncTick, setPatternSyncTick] = useState(0);
+  const [coeAdminPassword, setCoeAdminPassword] = useState('1234');
+  const [coeAssignedOperator, setCoeAssignedOperator] = useState('');
 
   // Modern Interface Theme State: 'edtech' (Studyhub Mint) | 'bento' | 'light' | 'emerald' | 'indigo' | 'dark'
   const [theme, setTheme] = useState(() => {
@@ -1490,13 +1890,14 @@ export default function App() {
     addLog('SYSTEM', 'User session terminated. Logged out.');
   };
 
-  // Admin tabs (COE Console: Department Submissions, Blueprint, Blind Vault, Entropy & Server, Edge Print Node, Queued Print Jobs, Backtracking Engine)
+  // Admin tabs (COE Console: Department Submissions, Blueprint, Blind Vault, Entropy & Server, Edge Print Node, Print Operators, Queued Print Jobs, Backtracking Engine)
   const adminTabs = [
     { id: 'submissions', label: 'Department Submissions',    title: 'Department Submissions',    icon: '📁' },
     { id: 'blueprint',   label: 'Paper Pattern & Preview',   title: 'Paper Pattern & Preview',   icon: '📐' },
     { id: 'vault',       label: 'Blind Vault Registry',   title: 'Blind Vault Registry',   icon: '🔐' },
     { id: 'entropy',     label: 'Entropy & Server',       title: 'Entropy & Server',       icon: '🎲' },
     { id: 'edge',        label: 'Edge Print Node',        title: 'Edge Print Node',        icon: '🖨️' },
+    { id: 'operators',   label: 'Print Operators',        title: 'Print Operators',        icon: '👤' },
     { id: 'queue',       label: 'Queued Print Jobs',      title: 'Queued Print Jobs',      icon: '📋' },
     { id: 'forensics',   label: 'Backtracking Engine',    title: 'Backtracking Engine',    icon: '🔍' },
   ];
@@ -1915,7 +2316,8 @@ export default function App() {
               {activeTab === 'blueprint' && 'Paper Pattern & Preview'}
               {activeTab === 'vault' && 'Cryptographic Blind Vault Registry'}
               {activeTab === 'entropy' && 'Physical Entropy & Noise Server'}
-              {activeTab === 'edge' && 'Edge Print Node & Physical Key Provisioning'}
+              {activeTab === 'edge' && 'Edge Print Node — Exam Dispatch & Preset Preview'}
+              {activeTab === 'operators' && 'Print Operators — Station Account Management'}
               {activeTab === 'queue' && 'Queued Exam Papers & Operator Assignments'}
               {activeTab === 'forensics' && 'Digital Document Fingerprinting & Forensic Backtracking Engine'}
             </h1>
@@ -2178,31 +2580,31 @@ export default function App() {
                 <EdgeNodeTab
                   addLog={addLog}
                   serverOnline={serverOnline}
-                  clock={clock}
                   vaultStats={vaultStats}
-                  controllerDept={controllerDept}
-                  setControllerDept={setControllerDept}
-                  controllerYear={controllerYear}
-                  setControllerYear={setControllerYear}
-                  controllerSem={controllerSem}
-                  setControllerSem={setControllerSem}
                   controllerSubject={controllerSubject}
-                  setControllerSubject={setControllerSubject}
-                  selectedMarks={selectedMarks}
-                  setSelectedMarks={setSelectedMarks}
-                  selectedDifficulty={selectedDifficulty}
-                  setSelectedDifficulty={setSelectedDifficulty}
-                  selectedCo={selectedCo}
-                  setSelectedCo={setSelectedCo}
-                  durationStr={durationStr}
-                  setDurationStr={setDurationStr}
-                  autoDurationEnabled={autoDurationEnabled}
-                  setAutoDurationEnabled={setAutoDurationEnabled}
                   currentUser={currentUser}
+                  adminPassword={coeAdminPassword}
+                  onAdminPasswordChange={setCoeAdminPassword}
+                  assignedOperator={coeAssignedOperator}
+                  onAssignedOperatorChange={setCoeAssignedOperator}
                   onOpenPatternTab={() => setActiveTab('blueprint')}
+                  onOpenOperatorsTab={() => setActiveTab('operators')}
                   sharedPattern={coeActivePattern}
                   onSharedPatternChange={setCoeActivePattern}
                   patternSyncTick={patternSyncTick}
+                />
+              )}
+              {activeTab === 'operators' && (
+                <PrintOperatorsTab
+                  serverOnline={serverOnline}
+                  addLog={addLog}
+                  adminPassword={coeAdminPassword}
+                  onAdminPasswordChange={setCoeAdminPassword}
+                  selectedOperator={coeAssignedOperator}
+                  onAssignOperatorToEdge={(username) => {
+                    setCoeAssignedOperator(username);
+                    setActiveTab('edge');
+                  }}
                 />
               )}
               {activeTab === 'queue' && (
@@ -9071,6 +9473,16 @@ function PhysicalKeyProvisioningCard({
     }
   };
 
+  const handleReactivateOperator = async (uname) => {
+    try {
+      await api.reactivateOperator(uname, adminPassword);
+      toast.success(`Operator '${uname}' reactivated (security strikes reset to 0)`);
+      await loadOperators();
+    } catch (err) {
+      toast.error(err.message || 'Failed to reactivate operator');
+    }
+  };
+
   const executeQueuePrintJob = async () => {
     if (!assignedOperator.trim()) {
       toast.error('Select or assign a Print Operator first');
@@ -9516,9 +9928,23 @@ function PhysicalKeyProvisioningCard({
                     @{op.username} {isSelected && <span style={{ fontSize: 10.5, color: '#047857' }}>(Selected ✓)</span>}
                   </div>
                   <div style={{ fontSize: 11.5, color: '#475569' }}>{op.full_name || op.username}</div>
-                  <span style={{ fontSize: 10, fontWeight: 800, color: op.active ? '#15803D' : '#64748B', textTransform: 'uppercase' }}>
-                    {op.active ? '● Active' : '○ Deactivated'}
-                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                    <span style={{ fontSize: 10, fontWeight: 800, color: op.active ? '#15803D' : '#DC2626', textTransform: 'uppercase' }}>
+                      {op.active ? '● Active' : '⛔ Disabled / Deactivated'}
+                    </span>
+                    {Number(op.security_violations || 0) > 0 && (
+                      <span style={{
+                        fontSize: 10,
+                        fontWeight: 800,
+                        padding: '1px 6px',
+                        borderRadius: 999,
+                        background: Number(op.security_violations) > 3 ? '#FEE2E2' : '#FEF3C7',
+                        color: Number(op.security_violations) > 3 ? '#991B1B' : '#92400E',
+                      }}>
+                        Strikes: {op.security_violations}/3
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   {op.active && (
@@ -9542,7 +9968,7 @@ function PhysicalKeyProvisioningCard({
                       {isSelected ? 'Selected' : 'Assign'}
                     </button>
                   )}
-                  {op.active && (
+                  {op.active ? (
                     <button
                       type="button"
                       className="btn btn-ghost"
@@ -9553,6 +9979,18 @@ function PhysicalKeyProvisioningCard({
                       }}
                     >
                       Deactivate
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ fontSize: 11, fontWeight: 800, color: '#1D4ED8', padding: '4px 8px', border: '1px solid #BFDBFE', borderRadius: 6, background: '#EFF6FF' }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleReactivateOperator(op.username);
+                      }}
+                    >
+                      Reactivate
                     </button>
                   )}
                 </div>
@@ -11718,199 +12156,47 @@ function ForensicBacktrackingTab({ serverOnline, addLog, currentUser }) {
 function EdgeNodeTab({
   addLog,
   serverOnline,
-  clock,
   vaultStats,
-  controllerDept,
-  setControllerDept,
-  controllerYear,
-  setControllerYear,
-  controllerSem,
-  setControllerSem,
   controllerSubject,
-  setControllerSubject,
-  selectedMarks = 20,
-  setSelectedMarks,
-  selectedDifficulty = 'All',
-  setSelectedDifficulty,
-  selectedCo = 'All',
-  setSelectedCo,
-  durationStr = '1 Hour',
-  setDurationStr,
-  autoDurationEnabled = true,
-  setAutoDurationEnabled,
   currentUser,
+  adminPassword = '1234',
+  onAdminPasswordChange = null,
+  assignedOperator = '',
+  onAssignedOperatorChange = null,
   onOpenPatternTab = null,
+  onOpenOperatorsTab = null,
   sharedPattern = null,
   onSharedPatternChange = null,
   patternSyncTick = 0,
 }) {
-  const activeSubject = controllerSubject || vaultStats?.subjects?.[0] || 'Computer Science';
-  const [activeEdgeSubTab, setActiveEdgeSubTab] = useState('paper_view'); // 'paper_view' | 'provisioning'
-
-  // Decrypt Simulation State
-  const [paperResult, setPaperResult] = useState(null);
-  const [paperLines, setPaperLines] = useState([]);
-  const [printing, setPrinting] = useState(false);
-  const [showSpoolStream, setShowSpoolStream] = useState(false);
-  const [pinInput, setPinInput] = useState('1234');
-
-  // College Header and Print Permissions State (Defaults tailored for Autonomous 20 Marks IA)
-  const [includeCollegeHeader, setIncludeCollegeHeader] = useState(true);
-  const [showHeaderConfig, setShowHeaderConfig] = useState(false);
-  const [instituteName, setInstituteName] = useState("Vasantdada Patil Pratishthan's College of Engineering and Visual Arts");
-  const [autonomousStatus, setAutonomousStatus] = useState("An Autonomous Institute | Approved by AICTE, New Delhi | NBA Accredited");
-  const [departmentName, setDepartmentName] = useState(controllerDept || "Department of Information Technology");
-  const [examTitle, setExamTitle] = useState("INTERNAL ASSESSMENT - I (IA-I) EXAMINATION SH-2026");
-  const [branchName, setBranchName] = useState(controllerDept ? controllerDept.replace('Department of ', '') : "Information Technology");
-  const [semesterName, setSemesterName] = useState(`Class / Sem: ${controllerYear?.match(/\((.*?)\)/)?.[1] || 'BE'} / ${controllerSem?.replace('Semester ', '') || 'VII'}`);
-  const [includeInstructions, setIncludeInstructions] = useState(true);
-  const [customInstructions, setCustomInstructions] = useState(
-    "1. Question No. 1 is compulsory.\n2. Answer any three out of remaining four questions.\n3. Each question carries 05 marks.\n4. Assume suitable data wherever required but justify the same."
-  );
-
-  useEffect(() => {
-    if (controllerDept) {
-      setDepartmentName(controllerDept);
-      setBranchName(controllerDept.replace('Department of ', ''));
-    }
-    if (controllerYear || controllerSem) {
-      const yearCode = controllerYear?.match(/\((.*?)\)/)?.[1] || controllerYear || 'BE';
-      const semNum = controllerSem?.replace('Semester ', '') || controllerSem || 'VII';
-      setSemesterName(`Class / Sem: ${yearCode} / ${semNum}`);
-    }
-  }, [controllerDept, controllerYear, controllerSem]);
-
-  useEffect(() => {
-    if (autoDurationEnabled && selectedMarks) {
-      const fmt = getAutoExamFormatByMarks(Number(selectedMarks) || 20);
-      if (setDurationStr) setDurationStr(fmt.duration);
-      setExamTitle(fmt.examTitle);
-      setCustomInstructions(fmt.instructions);
-    }
-  }, [selectedMarks, autoDurationEnabled, setDurationStr]);
-
-  const addEdgeLog = (tag, msg) => {
-    addLog(tag, msg);
-  };
-
-  const handleSimulateEdgePrint = async () => {
-    if (!serverOnline) {
-      toast.error('Blind Server is offline. Please start backend server.');
-      return;
-    }
-    setPrinting(true);
-    addEdgeLog('HARDWARE', 'GPIO Pin 17 Key Switch — CLOSED (ACTIVE)');
-    addEdgeLog('HARDWARE', 'Physical USB Token authenticated (PIN: ****). RSA-2048 private key loaded.');
-    addEdgeLog('SERVER', `Requesting blind encrypted exam payload for '${activeSubject}' (${selectedMarks} Marks)...`);
-
-    try {
-      const resp = await api.edgePrint({
-        subject: activeSubject,
-        total_marks: Number(selectedMarks) || 20,
-        difficulty: selectedDifficulty === 'All' ? null : selectedDifficulty,
-        co: selectedCo === 'All' ? null : selectedCo,
-        pin: pinInput,
-        pattern_id: sharedPattern?.pattern_id || undefined,
-        pattern_blueprint: sharedPattern || undefined,
-        blueprint: sharedPattern || undefined,
-        header_info: {
-          institute: instituteName,
-          autonomous: autonomousStatus,
-          department: departmentName,
-          exam_title: examTitle,
-          branch: branchName,
-          semester: semesterName,
-          instructions: customInstructions
-        }
-      });
-
-      if (resp.status === 'SUCCESS') {
-        setPaperResult(resp);
-        setPaperLines(resp.paper_lines || []);
-        if (resp.logs && resp.logs.length > 0) {
-          resp.logs.forEach(l => addEdgeLog(l.tag, l.msg));
-        } else {
-          addEdgeLog('VAULT', 'AES-256-GCM decryption completed inside tmpfs_sandbox RAM.');
-          addEdgeLog('HARDWARE', 'Thermal spooling complete.');
-          addEdgeLog('SHREDDER', 'Zero-knowledge RAM shredder executed. tmpfs_sandbox destroyed.');
-        }
-        toast.success(`Autonomous Exam Paper decrypted and spooled in RAM!`);
-      } else {
-        toast.error('Edge Node Print Simulation failed');
-        if (resp.logs) {
-          resp.logs.forEach(l => addEdgeLog(l.tag, l.msg));
-        }
-      }
-    } catch (err) {
-      toast.error(`Edge Decryption Error: ${err.message}`);
-      addEdgeLog('ERROR', err.message);
-    } finally {
-      setPrinting(false);
-    }
-  };
+  const activeSubject = controllerSubject || vaultStats?.subjects?.[0] || 'General';
+  const previewTools = useTestPaperPreview(serverOnline, adminPassword, addLog);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      {/* ── Sub-Navigation Bar (Hardware Provisioning Only — Zero-Knowledge Paper Visibility Enforced) ── */}
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        background: '#FFFFFF',
-        borderRadius: 14,
-        padding: '8px 12px',
-        border: '1px solid #E2E8F0',
-        boxShadow: '0 2px 8px rgba(15, 37, 71, 0.04)',
-        flexWrap: 'wrap',
-        gap: 10
-      }}>
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="btn"
-            style={{
-              padding: '9px 18px',
-              fontSize: 13,
-              fontWeight: 800,
-              borderRadius: 10,
-              background: 'linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%)',
-              color: '#FFFFFF',
-              border: 'none',
-              boxShadow: '0 4px 12px rgba(37, 99, 235, 0.25)',
-              cursor: 'default'
-            }}
-          >
-            🔑 Physical Key Provisioning &amp; Hardware Writer
-          </button>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12, color: '#64748B' }}>
-          <span>GPIO 17: <strong style={{ color: '#16A34A' }}>LOCKED (ACTIVE)</strong></span>
-          <span>·</span>
-          <span>Token: <strong style={{ color: '#2563EB' }}>USB PIN PROTECTED</strong></span>
-        </div>
-      </div>
-
-      <PhysicalKeyProvisioningCard
-        addLog={addEdgeLog}
+    <>
+      <EdgePrintDispatch
+        addLog={addLog}
         serverOnline={serverOnline}
         currentUser={currentUser}
         vaultStats={vaultStats}
-        defaultInstitute={instituteName}
-        defaultDepartment={departmentName}
-        defaultExamTitle={examTitle}
-        defaultDuration={durationStr}
-        defaultBranch={branchName}
-        defaultSemester={semesterName}
-        defaultSubject={controllerSubject || activeSubject}
-        defaultInstructions={customInstructions}
-        defaultLayout="autonomous"
+        defaultSubject={activeSubject}
+        adminPassword={adminPassword}
+        onAdminPasswordChange={onAdminPasswordChange}
+        assignedOperator={assignedOperator}
+        onAssignedOperatorChange={onAssignedOperatorChange}
         onOpenPatternTab={onOpenPatternTab}
+        onOpenOperatorsTab={onOpenOperatorsTab}
         sharedPattern={sharedPattern}
         onSharedPatternChange={onSharedPatternChange}
         patternSyncTick={patternSyncTick}
+        previewTools={previewTools}
       />
-    </div>
+      <TestPaperPreviewModal
+        jobId={previewTools.previewJobId}
+        pdfUrl={previewTools.previewPdfUrl}
+        onClose={previewTools.closeTestPaperPreview}
+      />
+    </>
   );
 }
 

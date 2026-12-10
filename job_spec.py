@@ -27,7 +27,11 @@ def compute_job_hmac(job_dict: Dict[str, Any], signing_key: str) -> str:
     # Strip mutable status/signature/computed & redundant alias fields so DB status transitions & computed flags don't alter HMAC
     job_payload = {
         k: v for k, v in job_dict.items()
-        if k not in ("hmac", "signature", "status", "completed_at", "signature_valid", "pattern_blueprint", "pattern_id", "pattern_hash")
+        if k not in (
+            "hmac", "signature", "status", "completed_at", "signature_valid",
+            "pattern_blueprint", "pattern_id", "pattern_hash",
+            "selected_qids_lock", "locked_batch_id", "copies_confirmed", "paper_size",
+        )
     }
 
     canonical_bytes = json.dumps(job_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")

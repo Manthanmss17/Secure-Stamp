@@ -1061,3 +1061,89 @@ def select_and_decrypt_for_blueprint(
                 item["question"] = ""
                 item.clear()
         decrypted_candidates.clear()
+
+
+def create_selected_qids_lock(
+    qids: List[Any],
+    batch_id: str,
+    fingerprint_id: str,
+    signing_key: str,
+) -> Dict[str, Any]:
+    """
+    Creates an HMAC-SHA256 signed lock over the exact ordered selected QIDs + batch/fingerprint IDs
+    before physical GDI output starts so power-cut recovery always prints the identical paper.
+    """
+    if not signing_key or not str(signing_key).strip():
+        raise ValueError("JOB_SIGNING_KEY is required to sign selected_qids_lock.")
+    core = {
+        "qids": [str(q) for q in qids],
+        "batch_id": str(batch_id),
+        "fingerprint_id": str(fingerprint_id),
+    }
+    canonical = json.dumps(core, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    mac = hmac.new(str(signing_key).encode("utf-8"), canonical, hashlib.sha256).hexdigest()
+    return {**core, "hmac": mac}
+
+
+def verify_selected_qids_lock(lock_dict: Any, signing_key: str) -> bool:
+    """Verifies selected_qids_lock HMAC-SHA256 signature using constant-time comparison."""
+    if not isinstance(lock_dict, dict) or not signing_key or not str(signing_key).strip():
+        return False
+    sig = lock_dict.get("hmac")
+    if not isinstance(sig, str) or not sig:
+        return False
+    if not isinstance(lock_dict.get("qids"), list):
+        return False
+    core = {
+        "qids": [str(q) for q in lock_dict.get("qids", [])],
+        "batch_id": str(lock_dict.get("batch_id") or ""),
+        "fingerprint_id": str(lock_dict.get("fingerprint_id") or ""),
+    }
+    canonical = json.dumps(core, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    expected = hmac.new(str(signing_key).encode("utf-8"), canonical, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, expected)
+
+
+def load_locked_questions_for_resume(
+    selected_qids_lock: Dict[str, Any],
+    encrypted_rows: List[Dict[str, Any]],
+    decrypt_fn: Callable[[Dict[str, Any]], str],
+    signing_key: str,
+    pattern_blueprint: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Power-Cut Deterministic Resume Helper:
+    Verifies selected_qids_lock HMAC (fail-closed) and decrypts ONLY the exact locked
+    ordered QIDs in volatile RAM without re-rolling selection.
+    """
+    if not verify_selected_qids_lock(selected_qids_lock, signing_key):
+        raise ValueError("selected_qids_lock HMAC verification failed: locked QIDs were tampered or unsigned.")
+
+    locked_qids = [str(q) for q in selected_qids_lock.get("qids") or []]
+    if not locked_qids:
+        raise VaultShortfallError("selected_qids_lock contains zero QIDs.")
+
+    row_by_qid = {str(r.get("qid")): r for r in encrypted_rows}
+    slots = build_blueprint_slot_specs(pattern_blueprint)
+    decrypted_questions: List[Dict[str, Any]] = []
+
+    for idx, qid_str in enumerate(locked_qids):
+        rec = row_by_qid.get(qid_str)
+        if rec is None:
+            raise VaultShortfallError(
+                f"Locked question QID={qid_str} missing from vault during power-cut resume."
+            )
+        raw_pt = decrypt_fn(rec)
+        pt_text, qt_tag = unpack_decrypted_question_payload(raw_pt)
+        marks_val = int(slots[idx]["marks"]) if idx < len(slots) else 5
+        decrypted_questions.append({
+            "qid": rec.get("qid"),
+            "text": pt_text,
+            "question": pt_text,
+            "question_type": qt_tag,
+            "difficulty": rec.get("difficulty", "Medium"),
+            "topic": rec.get("topic", "General"),
+            "marks": marks_val,
+        })
+
+    return decrypted_questions

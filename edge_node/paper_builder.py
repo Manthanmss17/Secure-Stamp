@@ -15,16 +15,19 @@ High-fidelity Indian university examination paper generator (A4 format) using fp
 
 import os
 import sys
+import gc
 import io
 import re
 import json
 import math
+import time
 import ctypes
 import hashlib
 import logging
+import threading
 import subprocess
 import tempfile
-from typing import Any, Dict, List, Tuple, Optional
+from typing import Any, Callable, Dict, List, Tuple, Optional
 from fpdf import FPDF
 
 _ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -32,8 +35,10 @@ if _ROOT_DIR not in sys.path:
     sys.path.insert(0, _ROOT_DIR)
 
 import pattern_schema as _pattern_schema
+from edge_node import printer_health as _printer_health
 
 logger = logging.getLogger("edge_node.paper_builder")
+_GDI_PRINT_MUTEX = threading.Lock()
 
 DEFAULT_OUT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "out")
 
@@ -549,6 +554,9 @@ def _render_exam_pdf_obj(
     canonical_bytes = json.dumps(canonical_payload, sort_keys=True).encode("utf-8")
     paper_sha256 = hashlib.sha256(canonical_bytes).hexdigest()
 
+    pdf_paper_format = _pattern_schema.paper_size_to_fpdf_format(
+        meta.get("paper_layout_standard") or job.get("paper_size")
+    )
     pdf = ExamPaperPDF(
         job_id=job_id,
         paper_sha256=paper_sha256,
@@ -558,7 +566,7 @@ def _render_exam_pdf_obj(
         center_watermark_b64=center_watermark_b64,
         orientation="P",
         unit="mm",
-        format="A4",
+        format=pdf_paper_format,
     )
     body_font, footer_font = _init_fonts(pdf)
 
@@ -1304,29 +1312,207 @@ class _BITMAPINFOHEADER(ctypes.Structure):
     ]
 
 
-def _print_via_windows_gdi(
-    pdf_buffer: bytearray,
-    copies: int,
-    printer_name: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Primary Windows GDI path: PyMuPDF in-RAM rendering straight to win32print/win32ui DC."""
+def _trim_process_working_set() -> None:
+    """Reclaims process working set pages on Windows after sensitive GDI print buffers are scrubbed."""
+    gc.collect()
+    if os.name == "nt" and hasattr(ctypes, "windll"):
+        try:
+            ctypes.windll.psapi.EmptyWorkingSet(-1)
+        except Exception:
+            try:
+                handle = ctypes.windll.kernel32.GetCurrentProcess()
+                ctypes.windll.psapi.EmptyWorkingSet(handle)
+            except Exception:
+                pass
+
+
+def _configure_printer_devmode(
+    target_printer: str,
+    paper_size: str = "A4",
+    color_mode: str = "mono",
+    duplex_mode: str = "simplex",
+) -> Any:
+    """
+    Configures a Windows DEVMODE programmatically:
+      - dmPaperSize locked strictly from COE preset (9=A4, 1=Letter, 5=Legal)
+      - dmScale = 100 (disables 'Fit to Page' watermark scaling)
+      - dmColor = DMCOLOR_MONOCHROME (1) or DMCOLOR_COLOR (2)
+      - dmDuplex = DMDUP_SIMPLEX (1), DMDUP_VERTICAL (2), or DMDUP_HORIZONTAL (3)
+    """
+    import win32print
+
+    dm_paper = _pattern_schema.paper_size_to_devmode(paper_size)
+    dm_color = 2 if str(color_mode or "mono").strip().lower() == "color" else 1
+    dup_low = str(duplex_mode or "simplex").strip().lower()
+    if dup_low in ("long", "vertical", "duplex_long"):
+        dm_duplex = 2
+    elif dup_low in ("short", "horizontal", "duplex_short"):
+        dm_duplex = 3
+    else:
+        dm_duplex = 1
+
+    h_prn = None
+    try:
+        h_prn = win32print.OpenPrinter(target_printer)
+        info2 = win32print.GetPrinter(h_prn, 2)
+        devmode = info2.get("pDevMode")
+        if devmode is not None:
+            devmode.PaperSize = dm_paper
+            devmode.Scale = 100
+            devmode.Color = dm_color
+            devmode.Duplex = dm_duplex
+            devmode.Fields = int(getattr(devmode, "Fields", 0) or 0) | 0x00000002 | 0x00000010 | 0x00000800 | 0x00001000
+        return devmode
+    except Exception as dm_err:
+        logger.warning("DEVMODE configuration fallback for '%s': %s", target_printer, dm_err)
+        return None
+    finally:
+        if h_prn is not None:
+            try:
+                win32print.ClosePrinter(h_prn)
+            except Exception:
+                pass
+
+
+def _verify_physical_printer_ready_before_gdi(target_printer: str, required_sheets: int = 1, paper_size: str = "A4") -> None:
+    """
+    Fail-closed hardware verification right before sending any page to Windows GDI:
+    blocks immediately if USB printer is disconnected, Windows 'Use Printer Offline' is active,
+    spooler reports OFFLINE/ERROR/PAPER_OUT/NO_TONER, or Keep Printed Documents is enabled.
+    """
+    hw = _printer_health.check_printer_hardware(
+        printer_name=target_printer,
+        required_sheets=required_sheets,
+        expected_paper_size=paper_size,
+    )
+    for key in ("spooler", "paper", "toner"):
+        section = hw.get(key) or {}
+        if section.get("status") == "BLOCK":
+            raise RuntimeError(f"PHYSICAL_PRINTER_FAULT: {section.get('summary') or 'Printer hardware blocked'}")
+
+
+def _wait_for_spooler_copy_delivery(
+    target_printer: str,
+    doc_title: str,
+    expected_pages: int = 1,
+    timeout_sec: float = 20.0,
+) -> None:
+    """
+    Waits briefly after hdc.EndDoc() to confirm Windows Print Spooler actually delivered
+    the submitted copy to the physical port without OFFLINE/ERROR/PAPER_JAM/USB_DISCONNECTED.
+    Never leaves a dead copy stuck in spoolsv.exe or falsely marks an unplugged printer as printed.
+    """
+    if os.name != "nt":
+        return
+    try:
+        import win32print
+    except ImportError:
+        return
+
+    JOB_STATUS_ERROR = 0x00000002
+    JOB_STATUS_OFFLINE = 0x00000020
+    JOB_STATUS_PAPEROUT = 0x00000040
+    JOB_STATUS_BLOCKED_DEVQ = 0x00000200
+    JOB_STATUS_USER_INTERVENTION = 0x00000400
+    BAD_JOB_MASK = (
+        JOB_STATUS_ERROR
+        | JOB_STATUS_OFFLINE
+        | JOB_STATUS_PAPEROUT
+        | JOB_STATUS_BLOCKED_DEVQ
+        | JOB_STATUS_USER_INTERVENTION
+    )
+    BAD_PRINTER_MASK = (
+        _printer_health.PRINTER_STATUS_OFFLINE
+        | _printer_health.PRINTER_STATUS_ERROR
+        | _printer_health.PRINTER_STATUS_PAPER_JAM
+        | _printer_health.PRINTER_STATUS_PAPER_OUT
+        | _printer_health.PRINTER_STATUS_PAPER_PROBLEM
+        | _printer_health.PRINTER_STATUS_DOOR_OPEN
+        | _printer_health.PRINTER_STATUS_NO_TONER
+        | _printer_health.PRINTER_STATUS_USER_INTERVENTION
+        | _printer_health.PRINTER_STATUS_NOT_AVAILABLE
+    )
+
+    deadline = time.monotonic() + max(3.0, float(timeout_sec))
+    saw_job = False
+    while time.monotonic() < deadline:
+        h = None
+        try:
+            h = win32print.OpenPrinter(target_printer)
+            info = win32print.GetPrinter(h, 2)
+            port_name = str(info.get("pPortName") or "")
+            p_status = int(info.get("Status") or 0)
+            p_attrs = int(info.get("Attributes") or 0)
+
+            usb_ok = _printer_health._probe_usb_printer_present(port_name, target_printer)
+            if usb_ok is False:
+                win32print.ClosePrinter(h)
+                h = None
+                _printer_health.purge_printer_spooler(target_printer)
+                raise RuntimeError(
+                    f"PHYSICAL_PRINTER_FAULT: USB printer '{target_printer}' disconnected or powered off during print."
+                )
+            if p_attrs & _printer_health.PRINTER_ATTRIBUTE_WORK_OFFLINE:
+                win32print.ClosePrinter(h)
+                h = None
+                _printer_health.purge_printer_spooler(target_printer)
+                raise RuntimeError(
+                    f"PHYSICAL_PRINTER_FAULT: Printer '{target_printer}' is set to 'Use Printer Offline'."
+                )
+            if p_status & BAD_PRINTER_MASK:
+                win32print.ClosePrinter(h)
+                h = None
+                _printer_health.purge_printer_spooler(target_printer)
+                raise RuntimeError(
+                    f"PHYSICAL_PRINTER_FAULT: Printer '{target_printer}' reported hardware fault/jam/offline (Status=0x{p_status:X})."
+                )
+
+            jobs = win32print.EnumJobs(h, 0, 20, 2) or []
+            matching = [j for j in jobs if str(j.get("pDocument") or "") == doc_title]
+            if not matching:
+                if saw_job or int(info.get("cJobs") or 0) == 0:
+                    return
+            else:
+                saw_job = True
+                jb = matching[0]
+                j_status = int(jb.get("Status") or 0)
+                if j_status & BAD_JOB_MASK:
+                    win32print.ClosePrinter(h)
+                    h = None
+                    _printer_health.purge_printer_spooler(target_printer)
+                    raise RuntimeError(
+                        f"PHYSICAL_PRINTER_FAULT: Spooler job '{doc_title}' halted (JobStatus=0x{j_status:X}) — check printer cable/paper jam."
+                    )
+        finally:
+            if h is not None:
+                try:
+                    win32print.ClosePrinter(h)
+                except Exception:
+                    pass
+        time.sleep(0.25)
+
+    _printer_health.purge_printer_spooler(target_printer)
+    raise RuntimeError(
+        f"PHYSICAL_PRINTER_FAULT: Printer '{target_printer}' did not confirm physical ejection of '{doc_title}' within {int(timeout_sec)}s (printer disconnected, off, or jammed)."
+    )
+
+
+def send_printer_dram_flush_page(printer_name: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Sends 1 clean white blank page to overwrite residual band/page buffers in the
+    printer's internal volatile DRAM after printing an examination batch.
+    """
     import ctypes.wintypes as wintypes
     import win32print
     import win32ui
-    import fitz
 
     target_printer = (printer_name or "").strip() or win32print.GetDefaultPrinter()
     if not target_printer:
-        raise RuntimeError("No target or default Windows printer is configured.")
+        raise RuntimeError("No target or default Windows printer is configured for DRAM flush.")
 
-    try:
-        from PIL import Image, ImageWin
-        has_pil = True
-    except ImportError:
-        has_pil = False
+    _verify_physical_printer_ready_before_gdi(target_printer, required_sheets=1)
 
-    doc = fitz.open(stream=bytes(pdf_buffer), filetype="pdf")
-    try:
+    with _GDI_PRINT_MUTEX:
         gdi32 = ctypes.windll.gdi32
         gdi32.StretchDIBits.argtypes = [
             wintypes.HDC,
@@ -1339,37 +1525,277 @@ def _print_via_windows_gdi(
         ]
         gdi32.StretchDIBits.restype = ctypes.c_int
 
-        HORZRES = 8
-        VERTRES = 10
-        DIB_RGB_COLORS = 0
-        SRCCOPY = 0x00CC0020
+        hdc = win32ui.CreateDC()
+        hdc.CreatePrinterDC(target_printer)
+        try:
+            printable_w = max(1, hdc.GetDeviceCaps(8) or 100)
+            printable_h = max(1, hdc.GetDeviceCaps(10) or 100)
+            bmi = _BITMAPINFOHEADER()
+            bmi.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+            bmi.biWidth = 1
+            bmi.biHeight = -1
+            bmi.biPlanes = 1
+            bmi.biBitCount = 24
+            bmi.biCompression = 0
+            bmi.biSizeImage = 4
+            white_px = bytearray(b"\xff\xff\xff\x00")
+            raw_dib = (ctypes.c_ubyte * 4).from_buffer(white_px)
 
-        for copy_idx in range(copies):
-            hdc = win32ui.CreateDC()
-            hdc.CreatePrinterDC(target_printer)
+            hdc.StartDoc("SecureStamp-DRAM-Flush")
             try:
-                printable_w = hdc.GetDeviceCaps(HORZRES) or hdc.GetDeviceCaps(110)
-                printable_h = hdc.GetDeviceCaps(VERTRES) or hdc.GetDeviceCaps(111)
-                hdc.StartDoc(f"SecureStamp-Copy-{copy_idx + 1}")
-                try:
-                    for page in doc:
-                        pix = page.get_pixmap(dpi=200, colorspace=fitz.csRGB, alpha=False)
-                        scale = min(printable_w / max(1, pix.width), printable_h / max(1, pix.height))
-                        dest_w = max(1, int(pix.width * scale))
-                        dest_h = max(1, int(pix.height * scale))
+                hdc.StartPage()
+                gdi32.StretchDIBits(
+                    wintypes.HDC(hdc.GetHandleOutput()),
+                    0, 0, printable_w, printable_h,
+                    0, 0, 1, 1,
+                    raw_dib,
+                    ctypes.byref(bmi),
+                    0,
+                    0x00CC0020,
+                )
+                hdc.EndPage()
+            finally:
+                hdc.EndDoc()
+                del raw_dib
+                white_px[:] = b"\x00\x00\x00\x00"
+        finally:
+            hdc.DeleteDC()
+            _trim_process_working_set()
 
-                        if has_pil:
-                            img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-                            try:
-                                dib = ImageWin.Dib(img)
-                                hdc.StartPage()
-                                dib.draw(hdc.GetHandleOutput(), (0, 0, dest_w, dest_h))
-                                hdc.EndPage()
-                            finally:
-                                del dib
-                                img.close()
-                        else:
-                            # 4-byte DWORD-aligned 24-bit BGR DIB fallback
+    return {"flushed": True, "printer": target_printer, "pages": 1}
+
+
+def run_between_copy_ram_watchdog(
+    *,
+    after_copy: int,
+    abort_event: Optional[threading.Event] = None,
+    on_watchdog_event: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+    pause_count: int = 0,
+) -> Dict[str, Any]:
+    """
+    Between-copy RAM pause watchdog with hysteresis (RAM_WATCHDOG_PAUSE_MB -> RAM_WATCHDOG_RESUME_MB).
+    Reclaims local RAM, stops safe background apps once on pause entry, and polls abort-aware until
+    RAM recovers >= RAM_WATCHDOG_RESUME_MB or RAM_WATCHDOG_TIMEOUT_SEC expires.
+    """
+    ram_check = _printer_health.evaluate_mid_print_ram()
+    if not ram_check.get("needs_pause"):
+        return {
+            "outcome": "ok",
+            "pause_count": pause_count,
+            "available_mb": ram_check.get("available_mb", 0.0),
+            "watchdog": None,
+        }
+
+    # Step 2: Pause & Auto-Reclaim on available_mb < RAM_WATCHDOG_PAUSE_MB
+    _trim_process_working_set()
+    new_pause_count = pause_count + 1
+    stopped_apps: List[Dict[str, Any]] = []
+    manual_apps: List[Dict[str, Any]] = []
+    try:
+        reclaim = _printer_health.stop_unnecessary_apps()
+        stopped_apps = list(reclaim.get("stopped") or [])
+        manual_apps = list(reclaim.get("manual_required") or [])
+    except Exception as reclaim_err:
+        logger.warning("Between-copy stop_unnecessary_apps failed: %s", reclaim_err)
+
+    poll_sec = max(0.01, float(getattr(_printer_health, "RAM_WATCHDOG_POLL_SEC", 2.0)))
+    timeout_sec = max(0.02, float(getattr(_printer_health, "RAM_WATCHDOG_TIMEOUT_SEC", 120.0)))
+    pause_mb = int(ram_check.get("pause_threshold_mb", getattr(_printer_health, "RAM_WATCHDOG_PAUSE_MB", 768)))
+    resume_mb = int(ram_check.get("resume_threshold_mb", getattr(_printer_health, "RAM_WATCHDOG_RESUME_MB", 1024)))
+
+    wd_state: Dict[str, Any] = {
+        "paused": True,
+        "pause_count": new_pause_count,
+        "available_ram_mb": ram_check.get("available_mb", 0.0),
+        "pause_threshold_mb": pause_mb,
+        "resume_threshold_mb": resume_mb,
+        "wait_elapsed_sec": 0.0,
+        "wait_timeout_sec": round(timeout_sec, 1),
+        "after_copy": after_copy,
+        "auto_stopped": stopped_apps,
+        "manual_required": manual_apps,
+        "timed_out": False,
+    }
+    if on_watchdog_event is not None:
+        on_watchdog_event("paused", dict(wd_state))
+
+    started = time.monotonic()
+    while True:
+        if abort_event is not None and abort_event.is_set():
+            wd_state["paused"] = False
+            if on_watchdog_event is not None:
+                on_watchdog_event("aborted", dict(wd_state))
+            return {
+                "outcome": "aborted",
+                "pause_count": new_pause_count,
+                "available_mb": wd_state["available_ram_mb"],
+                "watchdog": dict(wd_state),
+            }
+
+        elapsed = time.monotonic() - started
+        if elapsed >= timeout_sec:
+            wd_state["paused"] = False
+            wd_state["timed_out"] = True
+            wd_state["wait_elapsed_sec"] = round(elapsed, 1)
+            if on_watchdog_event is not None:
+                on_watchdog_event("timeout", dict(wd_state))
+            return {
+                "outcome": "timeout",
+                "pause_count": new_pause_count,
+                "available_mb": wd_state["available_ram_mb"],
+                "watchdog": dict(wd_state),
+            }
+
+        step_wait = min(poll_sec, max(0.01, timeout_sec - elapsed))
+        if abort_event is not None:
+            if abort_event.wait(timeout=step_wait):
+                continue
+        else:
+            time.sleep(step_wait)
+
+        elapsed = time.monotonic() - started
+        ram_now = _printer_health.evaluate_mid_print_ram()
+        wd_state["available_ram_mb"] = ram_now.get("available_mb", 0.0)
+        wd_state["wait_elapsed_sec"] = round(elapsed, 1)
+
+        if ram_now.get("can_resume"):
+            wd_state["paused"] = False
+            if on_watchdog_event is not None:
+                on_watchdog_event("resumed", dict(wd_state))
+            return {
+                "outcome": "resumed",
+                "pause_count": new_pause_count,
+                "available_mb": ram_now.get("available_mb", 0.0),
+                "watchdog": dict(wd_state),
+            }
+
+        if on_watchdog_event is not None:
+            on_watchdog_event("poll", dict(wd_state))
+
+
+def _print_via_windows_gdi(
+    pdf_buffer: bytearray,
+    copies: int,
+    printer_name: Optional[str] = None,
+    paper_size: str = "A4",
+    color_mode: str = "mono",
+    duplex_mode: str = "simplex",
+    on_page_done: Optional[Callable[[int, int, int], None]] = None,
+    on_copy_done: Optional[Callable[[int], None]] = None,
+    abort_event: Optional[threading.Event] = None,
+    send_flush_page_after: bool = True,
+    start_copy_num: int = 1,
+    total_copies: Optional[int] = None,
+    on_watchdog_event: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+) -> Dict[str, Any]:
+    """
+    Primary Windows GDI path (Single-Job Mutex + Collated Flat-RAM 300 DPI Streaming):
+    - Applies DEVMODE (COE paper_size, Scale=100%, Color/Mono, Simplex/Duplex)
+    - Streams copy-by-copy, one page at a time at 300 DPI via StartPage -> StretchDIBits -> EndPage
+    - Scrubs each page DIB buffer (0x00) and calls EmptyWorkingSet(-1) cleanly on exit.
+    """
+    import ctypes.wintypes as wintypes
+    import win32print
+    import win32ui
+    import fitz
+
+    target_printer = (printer_name or "").strip() or win32print.GetDefaultPrinter()
+    if not target_printer:
+        raise RuntimeError("No target or default Windows printer is configured.")
+
+    norm_paper = _pattern_schema.normalize_paper_size(paper_size)
+    eff_total = total_copies if total_copies is not None else (start_copy_num - 1 + copies)
+    copies_completed_now = 0
+    aborted = False
+    ram_timed_out = False
+    watchdog_pause_count = 0
+
+    with _GDI_PRINT_MUTEX:
+        doc = fitz.open(stream=bytes(pdf_buffer), filetype="pdf")
+        try:
+            pages_per_copy = len(doc)
+            _verify_physical_printer_ready_before_gdi(
+                target_printer,
+                required_sheets=max(1, copies * pages_per_copy),
+                paper_size=norm_paper,
+            )
+            devmode = _configure_printer_devmode(
+                target_printer,
+                paper_size=norm_paper,
+                color_mode=color_mode,
+                duplex_mode=duplex_mode,
+            )
+
+            gdi32 = ctypes.windll.gdi32
+            gdi32.StretchDIBits.argtypes = [
+                wintypes.HDC,
+                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                ctypes.c_void_p,
+                ctypes.POINTER(_BITMAPINFOHEADER),
+                ctypes.c_uint,
+                wintypes.DWORD,
+            ]
+            gdi32.StretchDIBits.restype = ctypes.c_int
+
+            HORZRES = 8
+            VERTRES = 10
+            DIB_RGB_COLORS = 0
+            SRCCOPY = 0x00CC0020
+            mat_300 = fitz.Matrix(300.0 / 72.0, 300.0 / 72.0)
+
+            for local_copy_idx in range(copies):
+                if abort_event is not None and abort_event.is_set():
+                    aborted = True
+                    break
+
+                if local_copy_idx >= 1:
+                    wd_res = run_between_copy_ram_watchdog(
+                        after_copy=max(0, start_copy_num - 1 + copies_completed_now),
+                        abort_event=abort_event,
+                        on_watchdog_event=on_watchdog_event,
+                        pause_count=watchdog_pause_count,
+                    )
+                    watchdog_pause_count = int(wd_res.get("pause_count") or watchdog_pause_count)
+                    if wd_res.get("outcome") == "aborted":
+                        aborted = True
+                        break
+                    if wd_res.get("outcome") == "timeout":
+                        ram_timed_out = True
+                        break
+
+                abs_copy_num = start_copy_num + local_copy_idx
+                hdc = None
+                if devmode is not None:
+                    try:
+                        import win32gui
+                        raw_hdc = win32gui.CreateDC("WINSPOOL", target_printer, devmode)
+                        hdc = win32ui.CreateDCFromHandle(raw_hdc)
+                    except Exception:
+                        hdc = None
+
+                if hdc is None:
+                    hdc = win32ui.CreateDC()
+                    hdc.CreatePrinterDC(target_printer)
+
+                try:
+                    printable_w = hdc.GetDeviceCaps(HORZRES) or hdc.GetDeviceCaps(110)
+                    printable_h = hdc.GetDeviceCaps(VERTRES) or hdc.GetDeviceCaps(111)
+                    doc_title = f"SecureStamp-Copy-{abs_copy_num}-of-{eff_total}"
+                    hdc.StartDoc(doc_title)
+                    copy_ok = True
+                    try:
+                        for p_idx, page in enumerate(doc):
+                            if abort_event is not None and abort_event.is_set():
+                                aborted = True
+                                copy_ok = False
+                                break
+
+                            pix = page.get_pixmap(matrix=mat_300, colorspace=fitz.csRGB, alpha=False)
+                            scale = min(printable_w / max(1, pix.width), printable_h / max(1, pix.height))
+                            dest_w = max(1, int(pix.width * scale))
+                            dest_h = max(1, int(pix.height * scale))
+
                             src_stride = pix.width * 3
                             dst_stride = (src_stride + 3) & ~3
                             samples = bytearray(dst_stride * pix.height)
@@ -1385,19 +1811,21 @@ def _print_via_windows_gdi(
                             bmi = _BITMAPINFOHEADER()
                             bmi.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
                             bmi.biWidth = pix.width
-                            bmi.biHeight = -pix.height  # top-down DIB
+                            bmi.biHeight = -pix.height
                             bmi.biPlanes = 1
                             bmi.biBitCount = 24
-                            bmi.biCompression = 0  # BI_RGB
+                            bmi.biCompression = 0
                             bmi.biSizeImage = len(samples)
 
+                            pw, ph = pix.width, pix.height
+                            del pix
                             raw_dib = (ctypes.c_ubyte * len(samples)).from_buffer(samples)
                             try:
                                 hdc.StartPage()
                                 gdi32.StretchDIBits(
                                     wintypes.HDC(hdc.GetHandleOutput()),
                                     0, 0, dest_w, dest_h,
-                                    0, 0, pix.width, pix.height,
+                                    0, 0, pw, ph,
                                     raw_dib,
                                     ctypes.byref(bmi),
                                     DIB_RGB_COLORS,
@@ -1405,22 +1833,62 @@ def _print_via_windows_gdi(
                                 )
                                 hdc.EndPage()
                             finally:
+                                del raw_dib
                                 samples[:] = b"\x00" * len(samples)
-                        del pix
-                finally:
-                    hdc.EndDoc()
-            finally:
-                hdc.DeleteDC()
+                                del samples
+                                gc.collect()
 
-        return {"method": "windows_gdi", "printer": target_printer, "copies": copies, "pages_per_copy": len(doc)}
-    finally:
-        doc.close()
+                            if on_page_done is not None:
+                                on_page_done(abs_copy_num, p_idx + 1, pages_per_copy)
+                    finally:
+                        hdc.EndDoc()
+                finally:
+                    try:
+                        hdc.DeleteDC()
+                    except Exception:
+                        pass
+
+                if copy_ok and not aborted:
+                    _wait_for_spooler_copy_delivery(
+                        target_printer,
+                        doc_title=doc_title,
+                        expected_pages=pages_per_copy,
+                        timeout_sec=20.0,
+                    )
+                    copies_completed_now += 1
+                    if on_copy_done is not None:
+                        on_copy_done(abs_copy_num)
+                if aborted:
+                    break
+        finally:
+            doc.close()
+            _trim_process_working_set()
+
+    if send_flush_page_after and not aborted and not ram_timed_out:
+        try:
+            send_printer_dram_flush_page(target_printer)
+        except Exception as fl_err:
+            logger.warning("Post-batch DRAM flush page failed: %s", fl_err)
+
+    return {
+        "method": "windows_gdi",
+        "printer": target_printer,
+        "copies": copies_completed_now,
+        "pages_per_copy": pages_per_copy,
+        "paper_size": norm_paper,
+        "color_mode": color_mode,
+        "duplex_mode": duplex_mode,
+        "dpi": 300,
+        "aborted": aborted,
+        "ram_timed_out": ram_timed_out,
+        "watchdog_pause_count": watchdog_pause_count,
+    }
 
 
 def list_available_printers() -> Dict[str, Any]:
     """
-    Enumerates installed Windows printers along with silent driver readiness
-    (pywin32 GDI direct vs SUMATRA_PATH fallback).
+    Enumerates installed Windows printers along with silent driver readiness,
+    Color/Duplex capability flags, and Zero-Spooler-Retention diagnostics.
     """
     sumatra_path = os.environ.get("SUMATRA_PATH", "").strip()
     sumatra_ready = bool(sumatra_path and os.path.isfile(sumatra_path))
@@ -1442,12 +1910,45 @@ def list_available_printers() -> Dict[str, Any]:
             flags = win32print.PRINTER_ENUM_LOCAL | win32print.PRINTER_ENUM_CONNECTIONS
             for p_info in win32print.EnumPrinters(flags, None, 2):
                 p_name = str(p_info.get("pPrinterName") or "").strip()
-                if p_name:
-                    printers.append({
-                        "name": p_name,
-                        "default": (p_name == default_printer),
-                        "port": str(p_info.get("pPortName") or ""),
-                    })
+                if not p_name:
+                    continue
+                port_name = str(p_info.get("pPortName") or "")
+                attrs = int(p_info.get("Attributes") or 0)
+                status_bits = int(p_info.get("Status") or 0)
+                usb_ok = _printer_health._probe_usb_printer_present(port_name, p_name)
+                net_ok = _printer_health._probe_network_printer_online(port_name)
+                work_offline = bool(attrs & 0x00000400)
+                is_virtual = p_name.lower() in _printer_health.VIRTUAL_PRINTER_NAMES
+                online = (
+                    not is_virtual
+                    and not work_offline
+                    and not bool(status_bits & _printer_health.PRINTER_STATUS_OFFLINE)
+                    and (usb_ok is not False)
+                    and (net_ok is not False)
+                )
+                color_cap = True
+                duplex_cap = True
+                try:
+                    color_cap = bool(win32print.DeviceCapabilities(p_name, port_name, 32) > 0)
+                except Exception:
+                    pass
+                try:
+                    duplex_cap = bool(win32print.DeviceCapabilities(p_name, port_name, 7) > 0)
+                except Exception:
+                    pass
+                printers.append({
+                    "name": p_name,
+                    "default": (p_name == default_printer),
+                    "port": port_name,
+                    "online": online,
+                    "usb_connected": usb_ok,
+                    "work_offline": work_offline,
+                    "spooler_queue_count": int(p_info.get("cJobs") or 0),
+                    "keep_printed_jobs_disabled": not bool(attrs & 0x00000100),
+                    "direct_mode": bool(attrs & 0x00000002),
+                    "color_capable": color_cap,
+                    "duplex_capable": duplex_cap,
+                })
         except Exception as enum_err:
             logger.warning("win32print EnumPrinters failed: %s", enum_err)
 
@@ -1519,10 +2020,20 @@ def print_pdf_ram_silently(
     pdf_buffer: bytearray,
     copies: int = 1,
     printer_name: Optional[str] = None,
+    paper_size: str = "A4",
+    color_mode: str = "mono",
+    duplex_mode: str = "simplex",
+    on_page_done: Optional[Callable[[int, int, int], None]] = None,
+    on_copy_done: Optional[Callable[[int], None]] = None,
+    abort_event: Optional[threading.Event] = None,
+    send_flush_page_after: bool = True,
+    start_copy_num: int = 1,
+    total_copies: Optional[int] = None,
+    on_watchdog_event: Optional[Callable[[str, Dict[str, Any]], None]] = None,
 ) -> Dict[str, Any]:
     """
     Silently dispatches an in-memory PDF bytearray to the selected (or default) Windows printer.
-    Primary path: PyMuPDF + win32print/win32ui GDI direct printing (zero disk writes).
+    Primary path: PyMuPDF + win32print/win32ui GDI direct streaming (zero disk writes).
     Fallback path: SumatraPDF.exe silent printing (SUMATRA_PATH) using a
     randomized %TEMP% file overwritten with 0x00 bytes and deleted immediately in finally:.
     Fails closed if neither print method is available/configured.
@@ -1546,6 +2057,16 @@ def print_pdf_ram_silently(
             bytearray(pdf_buffer) if isinstance(pdf_buffer, bytes) else pdf_buffer,
             copies_int,
             printer_name=printer_name,
+            paper_size=paper_size,
+            color_mode=color_mode,
+            duplex_mode=duplex_mode,
+            on_page_done=on_page_done,
+            on_copy_done=on_copy_done,
+            abort_event=abort_event,
+            send_flush_page_after=send_flush_page_after,
+            start_copy_num=start_copy_num,
+            total_copies=total_copies,
+            on_watchdog_event=on_watchdog_event,
         )
 
     # Fallback SumatraPDF Path

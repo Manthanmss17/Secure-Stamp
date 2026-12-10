@@ -49,6 +49,7 @@ import paper_builder
 import state
 import status
 import audit_emitter
+import printer_health
 
 logging.basicConfig(
     level=logging.INFO,
@@ -56,6 +57,11 @@ logging.basicConfig(
     datefmt="%H:%M:%S"
 )
 logger = logging.getLogger("edge_node.main")
+
+try:
+    printer_health.purge_printer_spooler()
+except Exception:
+    pass
 
 
 def run_pipeline(drive_info: Dict[str, Any], interactive_otp: bool = False) -> bool:

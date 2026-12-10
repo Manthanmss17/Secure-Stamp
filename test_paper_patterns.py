@@ -785,6 +785,71 @@ class TestPaperPatternsVPPCOE(unittest.TestCase):
                 doc2.close()
             pdf_buf2[:] = b"\x00" * len(pdf_buf2)
 
+    def test_12_post_admin_print_jobs_preserves_blueprint_and_operator(self):
+        import sqlite3
+        from fastapi.testclient import TestClient
+        import server
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            orig_db = server.VAULT_DB_PATH
+            orig_missing = dict(server._RBAC_SUPABASE_TABLES_MISSING)
+            orig_stock = server.validate_vault_stock_for_quota
+            orig_sb = server._create_supabase_client
+
+            server.VAULT_DB_PATH = os.path.join(tmpdir, "vault_dispatch.db")
+            server._RBAC_SUPABASE_TABLES_MISSING["print_operators"] = True
+            server._RBAC_SUPABASE_TABLES_MISSING["print_jobs"] = True
+            server._RBAC_SUPABASE_TABLES_MISSING["paper_patterns"] = True
+            server.validate_vault_stock_for_quota = lambda quota, topics=None: None
+            server._create_supabase_client = lambda: None
+
+            try:
+                client = TestClient(server.app)
+                coe_hdr = {"X-Admin-Password": os.environ.get("ADMIN_PASSWORD", "1234")}
+                r_op = client.post(
+                    "/admin/operators",
+                    headers=coe_hdr,
+                    json={"username": "op_dispatch", "full_name": "Dispatch Station", "password": "pw123"},
+                )
+                self.assertEqual(r_op.status_code, 200, r_op.text)
+
+                bp = copy.deepcopy({p["pattern_id"]: p for p in pattern_schema.get_system_presets()}["pat_ia_20m"])
+                r_job = client.post(
+                    "/admin/print-jobs",
+                    headers=coe_hdr,
+                    json={
+                        "subject": "CloudTestSubj",
+                        "pattern_id": bp["pattern_id"],
+                        "blueprint_json": bp,
+                        "copies": 7,
+                        "operator_id": "op_dispatch",
+                        "total_questions": 8,
+                        "difficulty_quota": {"easy": 2, "medium": 5, "hard": 1},
+                        "topics": ["CloudTestSubj"],
+                    },
+                )
+                self.assertEqual(r_job.status_code, 200, r_job.text)
+                body = r_job.json()
+                job = body.get("job") or {}
+                self.assertEqual(job.get("assigned_operator"), "op_dispatch")
+                self.assertEqual(job.get("copies"), 7)
+                self.assertEqual(job.get("pattern_id"), bp["pattern_id"])
+                self.assertEqual((job.get("pattern_blueprint") or {}).get("pattern_id"), bp["pattern_id"])
+
+                r_list = client.get("/admin/print-jobs", headers=coe_hdr)
+                self.assertEqual(r_list.status_code, 200, r_list.text)
+                stored = next(j for j in r_list.json()["jobs"] if j["job_id"] == body["job_id"])
+                self.assertEqual(stored["assigned_operator"], "op_dispatch")
+                self.assertEqual(stored["copies"], 7)
+                self.assertEqual(stored["pattern_id"], bp["pattern_id"])
+                self.assertEqual((stored.get("pattern_blueprint") or {}).get("pattern_id"), bp["pattern_id"])
+            finally:
+                server.VAULT_DB_PATH = orig_db
+                server._RBAC_SUPABASE_TABLES_MISSING.clear()
+                server._RBAC_SUPABASE_TABLES_MISSING.update(orig_missing)
+                server.validate_vault_stock_for_quota = orig_stock
+                server._create_supabase_client = orig_sb
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

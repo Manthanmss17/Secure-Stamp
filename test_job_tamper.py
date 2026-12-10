@@ -186,7 +186,7 @@ def test_queue_job_tamper_and_rbac():
             print("  [PASS] job_verify.load_and_verify_job rejected tampered operator_note")
 
     # 2. FastAPI RBAC & Queue API Tests (using temp SQLite DB + Supabase RBAC bypass to avoid mutating live DB)
-    with tempfile.TemporaryDirectory() as db_dir:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as db_dir:
         orig_vault_db = server.VAULT_DB_PATH
         orig_missing = dict(server._RBAC_SUPABASE_TABLES_MISSING)
         orig_preview_flag = os.environ.get("ALLOW_TEST_PAPER_PREVIEW")
@@ -195,13 +195,20 @@ def test_queue_job_tamper_and_rbac():
         server._RBAC_SUPABASE_TABLES_MISSING["print_operators"] = True
         server._RBAC_SUPABASE_TABLES_MISSING["print_jobs"] = True
 
-        # Seed sqlite vault fallback with minimal questions so quota validation passes even offline
+        # Seed sqlite vault fallback (both encrypted_questions and questions) so quota validation passes offline
         import sqlite3
         conn = sqlite3.connect(server.VAULT_DB_PATH)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS encrypted_questions (qid TEXT PRIMARY KEY, topic TEXT, subject TEXT, difficulty TEXT)"
+        )
         conn.execute(
             "CREATE TABLE IF NOT EXISTS questions (qid TEXT PRIMARY KEY, topic TEXT, difficulty TEXT, kem_ct BLOB, nonce BLOB, aes_ct BLOB)"
         )
         for i, diff in enumerate(["easy", "easy", "medium", "medium", "medium", "hard"], 1):
+            conn.execute(
+                "INSERT INTO encrypted_questions (qid, topic, subject, difficulty) VALUES (?, ?, ?, ?)",
+                (f"Q-RBAC-{i}", "General", "General", diff),
+            )
             conn.execute(
                 "INSERT INTO questions (qid, topic, difficulty, kem_ct, nonce, aes_ct) VALUES (?, ?, ?, ?, ?, ?)",
                 (f"Q-RBAC-{i}", "General", diff, b"k", b"n", b"c"),

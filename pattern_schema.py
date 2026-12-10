@@ -25,6 +25,46 @@ _DATA_URI_IMG_RE = re.compile(
 )
 
 
+DMPAPER_A4 = 9
+DMPAPER_LETTER = 1
+DMPAPER_LEGAL = 5
+
+
+def normalize_paper_size(raw: Optional[str]) -> str:
+    """Normalizes paper_layout_standard / paper_size into canonical 'A4', 'Letter', or 'Legal'."""
+    s = str(raw or "A4").strip().lower()
+    if "letter" in s:
+        return "Letter"
+    if "legal" in s:
+        return "Legal"
+    return "A4"
+
+
+def paper_size_to_devmode(raw: Optional[str]) -> int:
+    """Maps COE paper size to Windows DEVMODE dmPaperSize constant."""
+    norm = normalize_paper_size(raw)
+    if norm == "Letter":
+        return DMPAPER_LETTER
+    if norm == "Legal":
+        return DMPAPER_LEGAL
+    return DMPAPER_A4
+
+
+def paper_size_to_fpdf_format(raw: Optional[str]) -> str:
+    """Maps COE paper size to fpdf2 format string ('A4', 'Letter', 'Legal')."""
+    return normalize_paper_size(raw)
+
+
+def normalize_duplex_mode(raw: Optional[str]) -> str:
+    """Normalizes COE duplex setting into 'simplex', 'long', or 'short'."""
+    s = str(raw or "simplex").strip().lower()
+    if s in ("long", "vertical", "duplex_long", "double_long"):
+        return "long"
+    if s in ("short", "horizontal", "duplex_short", "double_short"):
+        return "short"
+    return "simplex"
+
+
 def normalize_bloom_short(raw: Optional[str], bl_format: str = "L_PREFIX") -> str:
     """
     Normalizes Bloom's tag to 'L1'..'L6' (L_PREFIX) or '1'..'6' (NUMERIC).
@@ -157,6 +197,7 @@ class QuestionBlockSpec(BaseModel):
 
 class ExamMetadataSpec(BaseModel):
     paper_layout_standard: str = "Official Autonomous Paper (A4 Standard)"
+    duplex_mode: Literal["simplex", "long", "short"] = "simplex"
     institute_name: Optional[str] = ""
     exam_title: Optional[str] = ""
     duration: str = "3 Hours (180 Mins)"
@@ -173,6 +214,11 @@ class ExamMetadataSpec(BaseModel):
     document_control_code: str = ""
     closing_text: Optional[str] = "-- ALL THE BEST --"
     center_watermark_base64: Optional[str] = None
+
+    @field_validator("duplex_mode", mode="before")
+    @classmethod
+    def _norm_duplex(cls, v: Any) -> str:
+        return normalize_duplex_mode(v)
 
     @field_validator("institute_name", "exam_title", "closing_text", mode="before")
     @classmethod

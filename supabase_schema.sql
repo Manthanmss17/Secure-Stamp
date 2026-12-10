@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS public.print_operators (
     kdf_salt TEXT,
     kdf_nonce TEXT,
     active BOOLEAN DEFAULT TRUE,
+    security_violations INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
@@ -190,6 +191,18 @@ CREATE TABLE IF NOT EXISTS public.paper_blueprints (
 
 ALTER TABLE public.print_jobs
     ADD COLUMN IF NOT EXISTS blueprint_json JSONB;
+
+ALTER TABLE public.print_jobs
+    ADD COLUMN IF NOT EXISTS selected_qids_lock JSONB;
+
+ALTER TABLE public.print_jobs
+    ADD COLUMN IF NOT EXISTS locked_batch_id TEXT;
+
+ALTER TABLE public.print_jobs
+    ADD COLUMN IF NOT EXISTS copies_confirmed INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE public.print_operators
+    ADD COLUMN IF NOT EXISTS security_violations INTEGER NOT NULL DEFAULT 0;
 
 CREATE INDEX IF NOT EXISTS idx_paper_blueprints_subject
     ON public.paper_blueprints (subject, updated_at DESC);
