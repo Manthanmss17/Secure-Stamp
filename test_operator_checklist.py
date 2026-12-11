@@ -347,9 +347,26 @@ class TestOperatorChecklist(unittest.TestCase):
                 # Disabled operator token is immediately rejected with HTTP 403
                 self.assertEqual(client.get("/api/v1/operator/jobs", headers=op_hdr).status_code, 403)
 
-                # COE reactivates operator -> strikes reset to 0 and access restored
-                r_react = client.post("/admin/operators/op_chk/reactivate", headers=coe_hdr)
-                self.assertEqual(r_react.status_code, 200)
+                # Exclusive Reactivation Rule: COE MUST get HTTP 403; only INSTITUTE_ADMIN may reactivate
+                r_coe_deny = client.post("/admin/operators/op_chk/reactivate", headers=coe_hdr, json={"reason": "COE bypass attempt"})
+                self.assertEqual(r_coe_deny.status_code, 403)
+
+                ia_login = client.post(
+                    "/api/v1/auth/institute-admin/login",
+                    json={
+                        "username": os.environ.get("INSTITUTE_ADMIN_USER", "institute_admin"),
+                        "password": os.environ.get("INSTITUTE_ADMIN_PASSWORD", "admin@2026"),
+                    },
+                )
+                self.assertEqual(ia_login.status_code, 200, ia_login.text)
+                ia_hdr = {"Authorization": f"Bearer {ia_login.json()['access_token']}"}
+
+                r_react = client.post(
+                    "/admin/operators/op_chk/reactivate",
+                    headers=ia_hdr,
+                    json={"reason": "Verified print room clearance by Institute Admin"},
+                )
+                self.assertEqual(r_react.status_code, 200, r_react.text)
                 self.assertEqual(r_react.json()["security_violations"], 0)
                 self.assertEqual(client.get("/api/v1/operator/jobs", headers=op_hdr).status_code, 200)
 
@@ -362,7 +379,7 @@ class TestOperatorChecklist(unittest.TestCase):
                 self.assertIn("BACKGROUND_APPS_AUTO_STOPPED", joined)
                 self.assertIn("OPERATOR_WORKSPACE_VIOLATION", joined)
                 self.assertIn("OPERATOR_AUTO_DISABLED_VIOLATION_LIMIT", joined)
-                self.assertIn("OPERATOR_REACTIVATED", joined)
+                self.assertIn("OPERATOR_REACTIVATED_BY_INSTITUTE_ADMIN", joined)
                 self.assertIn("PRE_PRINT_CHECKLIST_VERIFIED", joined)
                 self.assertIn("TEST_PAPER_PREVIEW_GENERATED", joined)
                 self.assertIn("PRINT_JOB_COMPLETED", joined)

@@ -112,17 +112,6 @@ export default function PrintOperatorsTab({
     }
   };
 
-  const handleReactivateOperator = async (uname) => {
-    try {
-      await api.reactivateOperator(uname, effectiveAdminPwd);
-      toast.success(`Operator '${uname}' reactivated (security strikes reset to 0)`);
-      addLog?.('RBAC', `Reactivated Print Operator '@${uname}' and reset strike counter.`);
-      await loadOperators();
-    } catch (err) {
-      toast.error(err.message || 'Failed to reactivate operator');
-    }
-  };
-
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <div style={{
@@ -342,14 +331,20 @@ export default function PrintOperatorsTab({
                         Deactivate
                       </button>
                     ) : (
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
-                        style={{ fontSize: 11, fontWeight: 800, color: '#1D4ED8', padding: '5px 9px', border: '1px solid #BFDBFE', borderRadius: 7, background: '#EFF6FF', cursor: 'pointer' }}
-                        onClick={() => handleReactivateOperator(op.username)}
+                      <span
+                        title="Exclusive Governance Rule: Only the Institute Admin may reactivate locked-out or deactivated Print Operators."
+                        style={{
+                          fontSize: 10.5,
+                          fontWeight: 800,
+                          color: '#991B1B',
+                          background: '#FEE2E2',
+                          border: '1px solid #FECACA',
+                          padding: '5px 9px',
+                          borderRadius: 7,
+                        }}
                       >
-                        Reactivate
-                      </button>
+                        🔒 Locked — Institute Admin Required to Reactivate
+                      </span>
                     )}
                   </div>
                 </div>

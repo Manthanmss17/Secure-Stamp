@@ -4,6 +4,8 @@
 
 const BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 const OPERATOR_TOKEN_KEY = 'securestamp_operator_token';
+const INSTITUTE_TOKEN_KEY = 'securestamp_institute_token';
+const TEACHER_TOKEN_KEY = 'securestamp_teacher_token';
 
 export const getOperatorToken = () => {
   try {
@@ -22,11 +24,62 @@ export const setOperatorToken = (token) => {
   }
 };
 
+export const getTeacherToken = () => {
+  try {
+    return localStorage.getItem(TEACHER_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+};
+
+export const setTeacherToken = (token) => {
+  try {
+    if (token) localStorage.setItem(TEACHER_TOKEN_KEY, token);
+    else localStorage.removeItem(TEACHER_TOKEN_KEY);
+  } catch {
+    // ignore storage errors
+  }
+};
+
+export const getInstituteAdminToken = () => {
+  try {
+    return localStorage.getItem(INSTITUTE_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+};
+
+export const setInstituteAdminToken = (token) => {
+  try {
+    if (token) localStorage.setItem(INSTITUTE_TOKEN_KEY, token);
+    else localStorage.removeItem(INSTITUTE_TOKEN_KEY);
+  } catch {
+    // ignore storage errors
+  }
+};
+
+const instReq = async (method, path, body = null) => {
+  const headers = { 'Content-Type': 'application/json' };
+  const tok = getInstituteAdminToken();
+  if (tok) headers['Authorization'] = `Bearer ${tok}`;
+  const opts = { method, headers };
+  if (body !== null && body !== undefined) opts.body = JSON.stringify(body);
+  const res = await fetch(`${BASE}${path}`, opts);
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: res.statusText }));
+    const msg = typeof err.detail === 'string'
+      ? err.detail
+      : (err.detail?.message || (err.detail ? JSON.stringify(err.detail) : 'Request failed'));
+    throw new Error(msg || 'Request failed');
+  }
+  return res.json();
+};
+
 const req = async (method, path, body = null, extraHeaders = {}) => {
   const headers = { 'Content-Type': 'application/json', ...extraHeaders };
-  const opToken = getOperatorToken();
-  if (opToken && !headers['X-Admin-Password'] && !headers['Authorization']) {
-    headers['Authorization'] = `Bearer ${opToken}`;
+  const roleToken = getOperatorToken() || getTeacherToken();
+  if (roleToken && !headers['X-Admin-Password'] && !headers['Authorization']) {
+    headers['Authorization'] = `Bearer ${roleToken}`;
   }
   const opts = {
     method,
@@ -81,8 +134,10 @@ export const api = {
     if (subject) formData.append('subject', subject);
     if (custom_cos) formData.append('custom_cos', JSON.stringify(custom_cos));
     if (paper_mode) formData.append('paper_mode', paper_mode);
+    const tok = getTeacherToken() || getOperatorToken();
     const res = await fetch(`${BASE}/api/v1/preview-upload`, {
       method: 'POST',
+      headers: tok ? { Authorization: `Bearer ${tok}` } : {},
       body: formData,
     });
     if (!res.ok) {
@@ -654,4 +709,97 @@ export const api = {
     }
     return res.blob();
   },
+
+  // ── INSTITUTE ADMIN GOVERNANCE, ACCESS CONTROL & WATCHTOWER APIS ──────────
+  instituteAdminLogin: async (username, password) => {
+    const res = await req('POST', '/api/v1/auth/institute-admin/login', {
+      username,
+      password,
+      expected_role: 'INSTITUTE_ADMIN',
+    });
+    if (res?.access_token) setInstituteAdminToken(res.access_token);
+    return res;
+  },
+  getInstituteWatchtower: () => instReq('GET', '/api/v1/institute-admin/watchtower'),
+  toggleEmergencyPrintFreeze: (enabled, password, reason) =>
+    instReq('POST', '/api/v1/institute-admin/emergency-freeze', { enabled, password, reason }),
+  listInstituteUsers: () => instReq('GET', '/api/v1/institute-admin/users'),
+  provisionInstituteUser: (payload) => instReq('POST', '/api/v1/institute-admin/users', payload),
+  updateInstituteUser: (username, payload) =>
+    instReq('PATCH', `/api/v1/institute-admin/users/${encodeURIComponent(username)}`, payload),
+  forceLogoutInstituteUser: (username) =>
+    instReq('POST', `/api/v1/institute-admin/users/${encodeURIComponent(username)}/force-logout`, {}),
+  instituteReactivateOperator: (username, reason) =>
+    instReq('POST', `/api/v1/institute-admin/operators/${encodeURIComponent(username)}/reactivate`, { reason }),
+  listInstituteDepartments: () => instReq('GET', '/api/v1/institute-admin/departments'),
+  upsertInstituteDepartment: (payload) => instReq('POST', '/api/v1/institute-admin/departments', payload),
+  deleteInstituteDepartment: (deptCode) =>
+    instReq('DELETE', `/api/v1/institute-admin/departments/${encodeURIComponent(deptCode)}`),
+  listTeacherSubjectAssignments: (username = '') =>
+    instReq('GET', `/api/v1/institute-admin/subject-assignments${username ? `?username=${encodeURIComponent(username)}` : ''}`),
+  createTeacherSubjectAssignment: (payload) =>
+    instReq('POST', '/api/v1/institute-admin/subject-assignments', payload),
+  deleteTeacherSubjectAssignment: (id) =>
+    instReq('DELETE', `/api/v1/institute-admin/subject-assignments/${encodeURIComponent(id)}`),
+  listCatalogSubjects: (deptCodes = [], semesters = []) => {
+    const params = new URLSearchParams();
+    if (Array.isArray(deptCodes) && deptCodes.length > 0) {
+      params.set('dept_codes', deptCodes.join(','));
+    } else if (typeof deptCodes === 'string' && deptCodes.trim()) {
+      params.set('dept_codes', deptCodes.trim());
+    }
+    if (Array.isArray(semesters) && semesters.length > 0) {
+      params.set('semesters', semesters.join(','));
+    } else if (typeof semesters === 'string' && semesters.trim()) {
+      params.set('semesters', semesters.trim());
+    }
+    const qs = params.toString();
+    return instReq('GET', `/api/v1/institute-admin/catalog-subjects${qs ? `?${qs}` : ''}`);
+  },
+  createCatalogSubject: (payload) =>
+    instReq('POST', '/api/v1/institute-admin/catalog-subjects', payload),
+  deleteCatalogSubject: (subjectId) =>
+    instReq('DELETE', `/api/v1/institute-admin/catalog-subjects/${encodeURIComponent(subjectId)}`),
+  teacherLogin: async (username, password) => {
+    const res = await req('POST', '/api/v1/auth/login', {
+      username,
+      password,
+      expected_role: 'TEACHER',
+    });
+    if (res?.access_token) {
+      setOperatorToken('');
+      setTeacherToken(res.access_token);
+    }
+    return res;
+  },
+  bulkSaveTeacherSubjectAssignments: (payload) =>
+    instReq('POST', '/api/v1/institute-admin/subject-assignments/bulk', payload),
+  getTeacherMySubjects: () =>
+    req('GET', '/api/v1/teacher/my-subjects'),
+  getInstituteAuditLogs: (filters = {}) => {
+    const params = new URLSearchParams();
+    Object.entries(filters || {}).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && String(v).trim() !== '') params.append(k, String(v).trim());
+    });
+    const qs = params.toString();
+    return instReq('GET', `/api/v1/institute-admin/audit-logs${qs ? `?${qs}` : ''}`);
+  },
+  verifyInstituteAuditChain: () => instReq('GET', '/api/v1/institute-admin/audit-logs/verify'),
+  exportInstituteAuditCsvBlob: async (filters = {}) => {
+    const params = new URLSearchParams();
+    Object.entries(filters || {}).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && String(v).trim() !== '') params.append(k, String(v).trim());
+    });
+    const qs = params.toString();
+    const tok = getInstituteAdminToken();
+    const res = await fetch(`${BASE}/api/v1/institute-admin/audit-logs/export${qs ? `?${qs}` : ''}`, {
+      headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'CSV export failed');
+    }
+    return res.blob();
+  },
+  getInstituteStationsForensics: () => instReq('GET', '/api/v1/institute-admin/stations-forensics'),
 };

@@ -254,5 +254,142 @@ BEGIN
     END IF;
 END $$;
 
+-- ============================================================================
+-- Institute Admin Portal: Zero-Trust Governance, Access Control & Watchtower
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS public.institute_users (
+    user_id TEXT PRIMARY KEY,
+    username TEXT UNIQUE NOT NULL,
+    full_name TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL,
+    department_code TEXT DEFAULT '',
+    password_hash TEXT NOT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    access_valid_from TIMESTAMPTZ,
+    access_valid_until TIMESTAMPTZ,
+    token_version INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT DEFAULT 'SYSTEM',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.departments (
+    dept_code TEXT PRIMARY KEY,
+    dept_name TEXT NOT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO public.departments (dept_code, dept_name, is_active) VALUES
+    ('FE', 'First Year Engineering', TRUE),
+    ('IT', 'Information Technology', TRUE),
+    ('COMPS', 'Computer Engineering', TRUE),
+    ('AIDS', 'Artificial Intelligence & Data Science', TRUE),
+    ('EXTC', 'Electronics & Telecommunication Engineering', TRUE)
+ON CONFLICT (dept_code) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS public.teacher_subject_assignments (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    dept_code TEXT NOT NULL,
+    subject_name TEXT NOT NULL,
+    semester TEXT DEFAULT '',
+    assigned_by TEXT DEFAULT 'INSTITUTE_ADMIN',
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.system_controls (
+    control_key TEXT PRIMARY KEY,
+    control_value TEXT NOT NULL,
+    updated_by TEXT DEFAULT 'SYSTEM',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+INSERT INTO public.system_controls (control_key, control_value, updated_by) VALUES
+    ('EMERGENCY_PRINT_FREEZE', 'false', 'SYSTEM')
+ON CONFLICT (control_key) DO NOTHING;
+
+CREATE INDEX IF NOT EXISTS idx_institute_users_role_active
+    ON public.institute_users (role, is_active);
+
+CREATE INDEX IF NOT EXISTS idx_teacher_assignments_user
+    ON public.teacher_subject_assignments (username, is_active);
+
+ALTER TABLE public.institute_users DISABLE ROW LEVEL SECURITY;
+ALTER TABLE public.departments DISABLE ROW LEVEL SECURITY;
+ALTER TABLE public.teacher_subject_assignments DISABLE ROW LEVEL SECURITY;
+ALTER TABLE public.system_controls DISABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS public.department_subjects (
+    id TEXT PRIMARY KEY,
+    dept_code TEXT NOT NULL,
+    year_label TEXT NOT NULL,
+    semester TEXT NOT NULL,
+    subject_code TEXT,
+    subject_name TEXT NOT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (dept_code, semester, subject_name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_dept_subjects_dept_sem
+    ON public.department_subjects (dept_code, semester, is_active);
+
+ALTER TABLE public.department_subjects DISABLE ROW LEVEL SECURITY;
+
+INSERT INTO public.department_subjects (id, dept_code, year_label, semester, subject_code, subject_name, is_active) VALUES
+    ('SUBJ-FE-S1-EM1', 'FE', 'FE', 'Sem I', 'FEC101', 'Engineering Mathematics I', TRUE),
+    ('SUBJ-FE-S1-EP1', 'FE', 'FE', 'Sem I', 'FEC102', 'Engineering Physics I', TRUE),
+    ('SUBJ-FE-S1-EC1', 'FE', 'FE', 'Sem I', 'FEC103', 'Engineering Chemistry I', TRUE),
+    ('SUBJ-FE-S1-EME', 'FE', 'FE', 'Sem I', 'FEC104', 'Engineering Mechanics', TRUE),
+    ('SUBJ-FE-S1-BEE', 'FE', 'FE', 'Sem I', 'FEC105', 'Basic Electrical Engineering', TRUE),
+    ('SUBJ-FE-S2-EM2', 'FE', 'FE', 'Sem II', 'FEC201', 'Engineering Mathematics II', TRUE),
+    ('SUBJ-FE-S2-EP2', 'FE', 'FE', 'Sem II', 'FEC202', 'Engineering Physics II', TRUE),
+    ('SUBJ-FE-S2-EC2', 'FE', 'FE', 'Sem II', 'FEC203', 'Engineering Chemistry II', TRUE),
+    ('SUBJ-FE-S2-CPR', 'FE', 'FE', 'Sem II', 'FEC204', 'C Programming', TRUE),
+    ('SUBJ-IT-S3-DSA', 'IT', 'SE', 'Sem III', 'ITC302', 'Data Structures & Analysis', TRUE),
+    ('SUBJ-IT-S3-DBM', 'IT', 'SE', 'Sem III', 'ITC303', 'Database Management System', TRUE),
+    ('SUBJ-IT-S4-OPS', 'IT', 'SE', 'Sem IV', 'ITC403', 'Operating Systems', TRUE),
+    ('SUBJ-IT-S4-CNT', 'IT', 'SE', 'Sem IV', 'ITC404', 'Computer Networks', TRUE),
+    ('SUBJ-IT-S5-SWE', 'IT', 'TE', 'Sem V', 'ITC502', 'Software Engineering', TRUE),
+    ('SUBJ-IT-S5-DMB', 'IT', 'TE', 'Sem V', 'ITC503', 'Data Mining & Business Intelligence', TRUE),
+    ('SUBJ-IT-S6-DSC', 'IT', 'TE', 'Sem VI', 'ITC601', 'Distributed Computing', TRUE),
+    ('SUBJ-IT-S6-CLC', 'IT', 'TE', 'Sem VI', 'ITC603', 'Cloud Computing', TRUE),
+    ('SUBJ-IT-S7-BDA', 'IT', 'BE', 'Sem VII', 'ITC701', 'Big Data Analytics', TRUE),
+    ('SUBJ-IT-S7-CYS', 'IT', 'BE', 'Sem VII', 'ITC702', 'Cyber Security', TRUE),
+    ('SUBJ-IT-S8-INR', 'IT', 'BE', 'Sem VIII', 'ITC801', 'Information Retrieval', TRUE),
+    ('SUBJ-IT-S8-BDS', 'IT', 'BE', 'Sem VIII', 'ITDO801', 'Blockchain & Distributed Systems', TRUE),
+    ('SUBJ-CM-S3-DST', 'COMPS', 'SE', 'Sem III', 'CSC302', 'Discrete Structures', TRUE),
+    ('SUBJ-CM-S3-DSC', 'COMPS', 'SE', 'Sem III', 'CSC303', 'Data Structures', TRUE),
+    ('SUBJ-CM-S4-AOA', 'COMPS', 'SE', 'Sem IV', 'CSC402', 'Analysis of Algorithms', TRUE),
+    ('SUBJ-CM-S4-OPS', 'COMPS', 'SE', 'Sem IV', 'CSC404', 'Operating Systems', TRUE),
+    ('SUBJ-CM-S5-CNT', 'COMPS', 'TE', 'Sem V', 'CSC502', 'Computer Networks', TRUE),
+    ('SUBJ-CM-S5-SPC', 'COMPS', 'TE', 'Sem V', 'CSC504', 'System Programming & Compiler Construction', TRUE),
+    ('SUBJ-CM-S6-MLN', 'COMPS', 'TE', 'Sem VI', 'CSC602', 'Machine Learning', TRUE),
+    ('SUBJ-CM-S6-AIN', 'COMPS', 'TE', 'Sem VI', 'CSC604', 'Artificial Intelligence', TRUE),
+    ('SUBJ-CM-S7-CSS', 'COMPS', 'BE', 'Sem VII', 'CSC702', 'Cryptography & System Security', TRUE),
+    ('SUBJ-CM-S8-DSC', 'COMPS', 'BE', 'Sem VIII', 'CSC801', 'Distributed Computing', TRUE),
+    ('SUBJ-AI-S3-DSC', 'AIDS', 'SE', 'Sem III', 'ADC302', 'Data Structures', TRUE),
+    ('SUBJ-AI-S3-PDS', 'AIDS', 'SE', 'Sem III', 'ADC303', 'Probability & Statistics for Data Science', TRUE),
+    ('SUBJ-AI-S4-OPS', 'AIDS', 'SE', 'Sem IV', 'ADC402', 'Operating Systems', TRUE),
+    ('SUBJ-AI-S4-MLN', 'AIDS', 'SE', 'Sem IV', 'ADC404', 'Machine Learning', TRUE),
+    ('SUBJ-AI-S5-DPL', 'AIDS', 'TE', 'Sem V', 'ADC502', 'Deep Learning', TRUE),
+    ('SUBJ-AI-S5-NLP', 'AIDS', 'TE', 'Sem V', 'ADC503', 'Natural Language Processing', TRUE),
+    ('SUBJ-AI-S6-BDA', 'AIDS', 'TE', 'Sem VI', 'ADC601', 'Big Data Analytics', TRUE),
+    ('SUBJ-AI-S6-CVN', 'AIDS', 'TE', 'Sem VI', 'ADC603', 'Computer Vision', TRUE),
+    ('SUBJ-AI-S7-MLO', 'AIDS', 'BE', 'Sem VII', 'ADC701', 'MLOps', TRUE),
+    ('SUBJ-AI-S8-GAI', 'AIDS', 'BE', 'Sem VIII', 'ADC801', 'Generative AI & Ethics', TRUE),
+    ('SUBJ-EX-S3-EDC', 'EXTC', 'SE', 'Sem III', 'ECC302', 'Electronic Devices & Circuits', TRUE),
+    ('SUBJ-EX-S3-DSD', 'EXTC', 'SE', 'Sem III', 'ECC303', 'Digital System Design', TRUE),
+    ('SUBJ-EX-S4-SNS', 'EXTC', 'SE', 'Sem IV', 'ECC402', 'Signals & Systems', TRUE),
+    ('SUBJ-EX-S4-MCR', 'EXTC', 'SE', 'Sem IV', 'ECC404', 'Microcontrollers', TRUE),
+    ('SUBJ-EX-S5-DCM', 'EXTC', 'TE', 'Sem V', 'ECC502', 'Digital Communication', TRUE),
+    ('SUBJ-EX-S5-EMB', 'EXTC', 'TE', 'Sem V', 'ECC504', 'Embedded Systems', TRUE),
+    ('SUBJ-EX-S6-VLS', 'EXTC', 'TE', 'Sem VI', 'ECC602', 'VLSI Design', TRUE),
+    ('SUBJ-EX-S7-WNW', 'EXTC', 'BE', 'Sem VII', 'ECC701', 'Wireless Networks', TRUE),
+    ('SUBJ-EX-S8-OPT', 'EXTC', 'BE', 'Sem VIII', 'ECC801', 'Optical Communication', TRUE)
+ON CONFLICT (dept_code, semester, subject_name) DO NOTHING;
+
 -- Refresh PostgREST schema cache immediately
 NOTIFY pgrst, 'reload schema';

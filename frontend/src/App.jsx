@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Toaster, toast } from 'react-hot-toast';
-import { api, setOperatorToken } from './lib/api';
+import { api, getTeacherToken, setTeacherToken, setOperatorToken, setInstituteAdminToken } from './lib/api';
 import CoePatternBuilder, { BUILTIN_PATTERN_PRESETS, formatPatternSummaryChip, getPatternMaxMarks, getPatternTotalSubquestions, getSectionQuestionCount, normalizePatternShape } from './components/CoePatternBuilder';
 import LivePrintConsole from './components/operator/LivePrintConsole';
 import EdgePrintDispatch from './components/coe/EdgePrintDispatch';
 import PrintOperatorsTab from './components/coe/PrintOperatorsTab';
+import InstituteAdminLayout from './components/institute_admin/InstituteAdminLayout';
 import './App.css';
 
 // ── ICON MAP ──────────────────────────────────────────────────────────────────
@@ -1211,7 +1212,84 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
   const [opUsername, setOpUsername] = useState('');
   const [opPassword, setOpPassword] = useState('');
   const [opLoading, setOpLoading] = useState(false);
+  const [iaUsername, setIaUsername] = useState('institute_admin');
+  const [iaPassword, setIaPassword] = useState('');
+  const [iaLoading, setIaLoading] = useState(false);
+  const [teacherAuthMode, setTeacherAuthMode] = useState('account'); // 'account' | 'preset'
+  const [teacherUsername, setTeacherUsername] = useState('');
+  const [teacherPassword, setTeacherPassword] = useState('');
+  const [teacherLoading, setTeacherLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  const handleTeacherAccountSubmit = async (e) => {
+    e.preventDefault();
+    setErrorMsg('');
+    if (!teacherUsername.trim() || !teacherPassword) {
+      setErrorMsg('Please enter your Institute Teacher username and password.');
+      return;
+    }
+    setTeacherLoading(true);
+    try {
+      const res = await api.teacherLogin(teacherUsername.trim(), teacherPassword);
+      let scopeRes = null;
+      try {
+        scopeRes = await api.getTeacherMySubjects();
+      } catch {
+        scopeRes = null;
+      }
+      const semToYear = {
+        'Sem I': 'FE (First Year)',
+        'Sem II': 'FE (First Year)',
+        'Sem III': 'SE (Second Year)',
+        'Sem IV': 'SE (Second Year)',
+        'Sem V': 'TE (Third Year)',
+        'Sem VI': 'TE (Third Year)',
+        'Sem VII': 'BE (Final Year)',
+        'Sem VIII': 'BE (Final Year)',
+      };
+      const scopedList = Array.isArray(scopeRes?.assignments) && scopeRes.assignments.length > 0
+        ? scopeRes.assignments.map(a => ({
+            id: a.id,
+            dept_code: a.dept_code,
+            subject: a.subject_name,
+            label: a.label,
+            year: semToYear[a.semester] || a.dept_code || 'BE',
+            semester: a.semester || 'Sem VII',
+            code: a.dept_code || res.department_code || 'GEN',
+          }))
+        : [
+            {
+              subject: 'Information Retrieval',
+              year: 'BE (Final Year)',
+              semester: 'Sem VII',
+              code: res.department_code || 'IT',
+              dept_code: res.department_code || 'IT',
+            },
+          ];
+
+      onLogin({
+        role: 'teacher',
+        id: res.username,
+        username: res.username,
+        name: res.full_name || res.username,
+        dept: res.department_code || 'Department Faculty',
+        college: "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts",
+        academicRole: 'Provisioned Faculty / Paper Setter',
+        isProvisioned: true,
+        restrictedScope: Boolean(scopeRes?.restricted),
+        assignedCourses: scopedList,
+        activeSubject: scopedList[0]?.subject || '',
+        classYear: scopedList[0]?.year || 'BE (Final Year)',
+        semester: scopedList[0]?.semester || 'Sem VII',
+        pin: '1234',
+      });
+    } catch (err) {
+      setTeacherToken('');
+      setErrorMsg(err.message || 'Teacher authentication failed.');
+    } finally {
+      setTeacherLoading(false);
+    }
+  };
 
   const handleTeacherSubmit = (e) => {
     e.preventDefault();
@@ -1224,6 +1302,9 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
       setErrorMsg('Faculty Name and ID cannot be blank');
       return;
     }
+
+    setTeacherToken('');
+    setOperatorToken('');
 
     const assigned = isCustom
       ? [
@@ -1244,6 +1325,7 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
       qualification: facultyData.qualification,
       college: facultyData.college,
       academicRole: facultyData.role,
+      isProvisioned: false,
       assignedCourses: assigned,
       activeSubject: assigned[0]?.subject || 'Information Retrieval',
       classYear: assigned[0]?.year || 'BE (Final Year)',
@@ -1259,6 +1341,7 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
       return;
     }
     setOperatorToken('');
+    setTeacherToken('');
     onLogin({
       role: 'admin',
       id: 'COE-CHIEF',
@@ -1278,6 +1361,7 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
     }
     setOpLoading(true);
     try {
+      setTeacherToken('');
       const res = await api.operatorLogin(opUsername.trim(), opPassword);
       onLogin({
         role: 'operator',
@@ -1294,6 +1378,33 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
     }
   };
 
+  const handleInstituteAdminSubmit = async (e) => {
+    e.preventDefault();
+    setErrorMsg('');
+    if (!iaUsername.trim() || !iaPassword) {
+      setErrorMsg('Please enter Institute Admin username and password.');
+      return;
+    }
+    setIaLoading(true);
+    try {
+      const res = await api.instituteAdminLogin(iaUsername.trim(), iaPassword);
+      setOperatorToken('');
+      setTeacherToken('');
+      onLogin({
+        role: 'institute_admin',
+        id: res.username,
+        username: res.username,
+        name: res.full_name || 'Institute Administrator',
+        dept: 'Institute Governance Cell',
+        academicRole: 'Institute Admin (Zero-Trust Oversight)',
+      });
+    } catch (err) {
+      setErrorMsg(err.message || 'Institute Admin authentication failed.');
+    } finally {
+      setIaLoading(false);
+    }
+  };
+
   return (
     <div className="login-page-container">
       <div style={{ position: 'absolute', top: 20, right: 24, display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -1306,7 +1417,7 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
       <div className="login-card">
         <div className="login-header">
           <div className="login-icon-badge">
-            {role === 'teacher' ? '👩‍🏫' : role === 'operator' ? '🖨️' : '🏛️'}
+            {role === 'teacher' ? '👩‍🏫' : role === 'operator' ? '🖨️' : role === 'institute_admin' ? '🛡️' : '🏛️'}
           </div>
           <h1 className="login-title">PROJECT SECURESTAMP</h1>
           <p className="login-subtitle">
@@ -1337,6 +1448,13 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
           >
             🖨️ Print Operator Login
           </button>
+          <button
+            type="button"
+            className={`login-role-tab ${role === 'institute_admin' ? 'active' : ''}`}
+            onClick={() => { setRole('institute_admin'); setErrorMsg(''); }}
+          >
+            🛡️ Institute Admin
+          </button>
         </div>
 
         {errorMsg && (
@@ -1346,7 +1464,88 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
         )}
 
         {role === 'teacher' ? (
-          <form onSubmit={handleTeacherSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div style={{ display: 'flex', gap: 8, background: 'var(--bg-glass)', padding: 4, borderRadius: 10, border: '1px solid var(--border)' }}>
+              <button
+                type="button"
+                onClick={() => { setTeacherAuthMode('account'); setErrorMsg(''); }}
+                style={{
+                  flex: 1,
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  border: 'none',
+                  cursor: 'pointer',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  background: teacherAuthMode === 'account' ? 'linear-gradient(135deg, #0F766E, #0D9488)' : 'transparent',
+                  color: teacherAuthMode === 'account' ? '#FFFFFF' : 'var(--text-secondary)',
+                }}
+              >
+                🔐 Institute Account Login
+              </button>
+              <button
+                type="button"
+                onClick={() => { setTeacherAuthMode('preset'); setErrorMsg(''); }}
+                style={{
+                  flex: 1,
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  border: 'none',
+                  cursor: 'pointer',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  background: teacherAuthMode === 'preset' ? 'linear-gradient(135deg, #2563EB, #1D4ED8)' : 'transparent',
+                  color: teacherAuthMode === 'preset' ? '#FFFFFF' : 'var(--text-secondary)',
+                }}
+              >
+                🎓 Demo / Preset Faculty
+              </button>
+            </div>
+
+            {teacherAuthMode === 'account' ? (
+              <form onSubmit={handleTeacherAccountSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                <div style={{ background: 'rgba(13, 148, 136, 0.08)', border: '1px solid rgba(13, 148, 136, 0.25)', borderRadius: 12, padding: 12, fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                  <div style={{ fontWeight: 700, color: '#0F766E', marginBottom: 4 }}>
+                    🏫 Institute-Scoped Faculty Session
+                  </div>
+                  Sign in with credentials provisioned by your Institute Admin. Your subject dropdown will automatically filter to your assigned branches and semesters.
+                </div>
+
+                <div className="form-group">
+                  <label className="input-label">Teacher Username</label>
+                  <input
+                    className="inp"
+                    type="text"
+                    value={teacherUsername}
+                    onChange={e => setTeacherUsername(e.target.value)}
+                    placeholder="e.g. prof_sharma"
+                    required
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label className="input-label">Password</label>
+                  <input
+                    className="inp"
+                    type="password"
+                    value={teacherPassword}
+                    onChange={e => setTeacherPassword(e.target.value)}
+                    placeholder="Enter your password"
+                    required
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={teacherLoading || !serverOnline}
+                  className="btn btn-primary"
+                  style={{ padding: '13px 20px', fontSize: 14, fontWeight: 700, justifyContent: 'center', background: 'linear-gradient(135deg, #0F766E, #0284C7)' }}
+                >
+                  <span>🔐</span> {teacherLoading ? 'Signing In...' : 'Sign In to Faculty Portal'}
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleTeacherSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                 <label className="input-label" style={{ marginBottom: 0 }}>Select Faculty Identity</label>
@@ -1482,6 +1681,8 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
               <span>📝</span> Enter Question Setting Portal
             </button>
           </form>
+            )}
+          </div>
         ) : role === 'operator' ? (
           <form onSubmit={handleOperatorSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
             <div style={{ background: 'rgba(16, 185, 129, 0.08)', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: 12, padding: 14, fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
@@ -1524,6 +1725,50 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
               style={{ padding: '13px 20px', fontSize: 14, fontWeight: 700, justifyContent: 'center', background: 'linear-gradient(135deg, #059669, #0D9488)' }}
             >
               <span>🖨️</span> {opLoading ? 'Authenticating...' : 'Sign In to Print Operator Queue'}
+            </button>
+          </form>
+        ) : role === 'institute_admin' ? (
+          <form onSubmit={handleInstituteAdminSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div style={{ background: 'rgba(30, 58, 138, 0.08)', border: '1px solid rgba(59, 130, 246, 0.3)', borderRadius: 12, padding: 14, fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+              <div style={{ fontWeight: 800, color: '#2563EB', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span>🛡️</span> Governance &amp; Oversight Only • Cryptographically Blind to Exam Papers
+              </div>
+              <div>
+                Manage role access, Separation of Duties, Print Operator strike reactivations, Emergency Print Freeze, and cryptographic audit integrity without access to questions or PDFs.
+              </div>
+            </div>
+
+            <div className="form-group">
+              <label className="input-label">Institute Admin Username</label>
+              <input
+                className="inp"
+                type="text"
+                value={iaUsername}
+                onChange={e => setIaUsername(e.target.value)}
+                placeholder="institute_admin"
+                required
+              />
+            </div>
+
+            <div className="form-group">
+              <label className="input-label">Institute Admin Password</label>
+              <input
+                className="inp"
+                type="password"
+                value={iaPassword}
+                onChange={e => setIaPassword(e.target.value)}
+                placeholder="Enter Institute Admin password"
+                required
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={iaLoading || !serverOnline}
+              className="btn btn-primary"
+              style={{ padding: '13px 20px', fontSize: 14, fontWeight: 700, justifyContent: 'center', background: 'linear-gradient(135deg, #0F172A, #1E3A8A)' }}
+            >
+              <span>🛡️</span> {iaLoading ? 'Verifying...' : 'Access Institute Admin Watchtower'}
             </button>
           </form>
         ) : (
@@ -1886,6 +2131,8 @@ export default function App() {
     setCurrentUser(null);
     localStorage.removeItem('securestamp_auth_user');
     setOperatorToken('');
+    setTeacherToken('');
+    setInstituteAdminToken('');
     toast('Logged out of session', { icon: '👋' });
     addLog('SYSTEM', 'User session terminated. Logged out.');
   };
@@ -1937,6 +2184,27 @@ export default function App() {
           }}
         />
         <PrintOperatorPortal
+          user={currentUser}
+          serverOnline={serverOnline}
+          onLogout={handleLogout}
+        />
+      </div>
+    );
+  }
+
+  // ── 2b. IF INSTITUTE ADMIN: SHOW BLIND GOVERNANCE & WATCHTOWER PORTAL ──
+  if (currentUser.role === 'institute_admin') {
+    return (
+      <div style={{ maxWidth: 1600, margin: '0 auto', padding: '16px 20px' }}>
+        <Toaster
+          position="top-right"
+          toastOptions={{
+            style: { background: '#FFFFFF', color: '#0F172A', border: '1px solid #CBD5E1', fontWeight: 600, fontSize: '13px' },
+            success: { iconTheme: { primary: '#059669', secondary: '#FFFFFF' } },
+            error: { iconTheme: { primary: '#DC2626', secondary: '#FFFFFF' } },
+          }}
+        />
+        <InstituteAdminLayout
           user={currentUser}
           serverOnline={serverOnline}
           onLogout={handleLogout}
@@ -2783,7 +3051,69 @@ function IngestionTab({
   const [paperFormatMode, setPaperFormatMode] = useState('theory'); // 'theory' (Descriptive) | 'mcq' (Objective)
   const [inputMode, setInputMode] = useState('files'); // 'files' (Multi-Page Upload) | 'text' (Quick Paste)
   // Logged-in Faculty's Institutional Course Allocation (Teaching Isolation)
+  const [scopedAssignments, setScopedAssignments] = useState(null);
+  const [scopeRestricted, setScopeRestricted] = useState(Boolean(teacherUser?.restrictedScope));
+  const [scopeLoading, setScopeLoading] = useState(false);
+  const [deptScopeFilter, setDeptScopeFilter] = useState('ALL');
+
+  useEffect(() => {
+    let active = true;
+    const tok = getTeacherToken();
+    if (!serverOnline || (!tok && !teacherUser?.isProvisioned)) {
+      return undefined;
+    }
+    setScopeLoading(true);
+    api.getTeacherMySubjects()
+      .then(res => {
+        if (!active || !res) return;
+        const semToYear = {
+          'Sem I': 'FE (First Year)',
+          'Sem II': 'FE (First Year)',
+          'Sem III': 'SE (Second Year)',
+          'Sem IV': 'SE (Second Year)',
+          'Sem V': 'TE (Third Year)',
+          'Sem VI': 'TE (Third Year)',
+          'Sem VII': 'BE (Final Year)',
+          'Sem VIII': 'BE (Final Year)',
+        };
+        if (res.restricted && Array.isArray(res.assignments) && res.assignments.length > 0) {
+          const mapped = res.assignments.map(a => ({
+            id: a.id,
+            dept_code: a.dept_code,
+            subject: a.subject_name,
+            label: a.label || `${a.dept_code} • ${a.semester} • ${a.subject_name}`,
+            year: semToYear[a.semester] || a.dept_code || 'BE',
+            semester: a.semester || 'Sem VII',
+            code: a.dept_code || 'GEN',
+          }));
+          setScopedAssignments(mapped);
+          setScopeRestricted(true);
+          setCustomSubjectActive(false);
+        } else {
+          setScopedAssignments(null);
+          setScopeRestricted(false);
+        }
+      })
+      .catch(() => {
+        // Keep existing local courses if offline or legacy preset login
+      })
+      .finally(() => {
+        if (active) setScopeLoading(false);
+      });
+    return () => { active = false; };
+  }, [serverOnline, teacherUser]);
+
+  const scopedDepartments = useMemo(() => {
+    if (!scopeRestricted || !Array.isArray(scopedAssignments)) return [];
+    return Array.from(new Set(scopedAssignments.map(a => a.dept_code).filter(Boolean))).sort();
+  }, [scopeRestricted, scopedAssignments]);
+
   const facultyAssignedCourses = useMemo(() => {
+    if (scopeRestricted && Array.isArray(scopedAssignments) && scopedAssignments.length > 0) {
+      if (deptScopeFilter === 'ALL') return scopedAssignments;
+      const filtered = scopedAssignments.filter(a => a.dept_code === deptScopeFilter);
+      return filtered.length > 0 ? filtered : scopedAssignments;
+    }
     if (teacherUser?.assignedCourses && teacherUser.assignedCourses.length > 0) {
       return teacherUser.assignedCourses;
     }
@@ -2796,11 +3126,18 @@ function IngestionTab({
       { subject: 'Data Mining & Business Intelligence', year: 'BE (Final Year)', semester: 'Semester VIII', code: 'ITC801' },
       { subject: 'Internet of Things (IoT)', year: 'TE (Third Year)', semester: 'Semester V', code: 'ITC502' }
     ];
-  }, [teacherUser]);
+  }, [scopeRestricted, scopedAssignments, deptScopeFilter, teacherUser]);
 
   const [selectedCourseIdx, setSelectedCourseIdx] = useState(0);
   const [customSubjectActive, setCustomSubjectActive] = useState(false);
   const activeCourse = facultyAssignedCourses[selectedCourseIdx] || facultyAssignedCourses[0];
+
+  useEffect(() => {
+    if (!facultyAssignedCourses.length) return;
+    if (selectedCourseIdx >= facultyAssignedCourses.length) {
+      setSelectedCourseIdx(0);
+    }
+  }, [facultyAssignedCourses, selectedCourseIdx]);
 
   const [typedSubject, setTypedSubject] = useState(activeCourse?.subject || controllerSubject || 'Information Retrieval');
   const [selectedFiles, setSelectedFiles] = useState([]);
@@ -3002,6 +3339,25 @@ function IngestionTab({
     'CO4: Design & Evaluate'
   ]);
   const [newCoText, setNewCoText] = useState('');
+
+  const handleAddCustomCo = () => {
+    const trimmed = String(newCoText || '').trim();
+    if (!trimmed) {
+      toast.error('Enter a Course Outcome description first.');
+      return;
+    }
+    if (customCos.some(c => c.trim().toLowerCase() === trimmed.toLowerCase())) {
+      toast.error('This Course Outcome is already in the list.');
+      return;
+    }
+    setCustomCos(prev => [...prev, trimmed]);
+    setNewCoText('');
+    toast.success('Added custom Course Outcome!');
+  };
+
+  const handleRemoveCustomCo = (idx) => {
+    setCustomCos(prev => prev.filter((_, i) => i !== idx));
+  };
   const [wizardStep, setWizardStep] = useState(1); // 1: Input | 2: Review & Verify | 3: Vaulted & Done
   const [reviewViewMode, setReviewViewMode] = useState('cards'); // 'cards' | 'table'
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
@@ -4178,17 +4534,61 @@ function IngestionTab({
                       border: '1px solid rgba(5, 150, 105, 0.25)',
                       whiteSpace: 'nowrap'
                     }}>
-                      🔒 FACULTY ISOLATION ACTIVE
+                      {scopeRestricted
+                        ? `🔒 SCOPED (${scopedAssignments?.length || 0} ASSIGNED)`
+                        : scopeLoading
+                          ? '⏳ SYNCING SCOPE...'
+                          : '🔒 FACULTY ISOLATION ACTIVE'}
                     </span>
                   </div>
 
-                  {!customSubjectActive ? (
+                  {scopeRestricted && scopedDepartments.length > 1 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 8 }}>
+                      <button
+                        type="button"
+                        onClick={() => { setDeptScopeFilter('ALL'); setSelectedCourseIdx(0); }}
+                        style={{
+                          padding: '3px 9px',
+                          borderRadius: 999,
+                          fontSize: 10.5,
+                          fontWeight: 700,
+                          border: `1px solid ${deptScopeFilter === 'ALL' ? '#1E3A8A' : '#CBD5E1'}`,
+                          background: deptScopeFilter === 'ALL' ? '#1E3A8A' : '#FFFFFF',
+                          color: deptScopeFilter === 'ALL' ? '#FFFFFF' : '#475569',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        All ({scopedAssignments.length})
+                      </button>
+                      {scopedDepartments.map(dc => (
+                        <button
+                          key={dc}
+                          type="button"
+                          onClick={() => { setDeptScopeFilter(dc); setSelectedCourseIdx(0); }}
+                          style={{
+                            padding: '3px 9px',
+                            borderRadius: 999,
+                            fontSize: 10.5,
+                            fontWeight: 700,
+                            border: `1px solid ${deptScopeFilter === dc ? '#0F766E' : '#CBD5E1'}`,
+                            background: deptScopeFilter === dc ? '#0F766E' : '#FFFFFF',
+                            color: deptScopeFilter === dc ? '#FFFFFF' : '#475569',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {dc}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {(!customSubjectActive || scopeRestricted) ? (
                     <select
                       className="inp"
                       value={typedSubject}
                       onChange={e => {
                         const val = e.target.value;
-                        if (val === '__ADD_CUSTOM__') {
+                        if (val === '__ADD_CUSTOM__' && !scopeRestricted) {
                           setCustomSubjectActive(true);
                           return;
                         }
@@ -4211,11 +4611,13 @@ function IngestionTab({
                       }}
                     >
                       {facultyAssignedCourses.map((c, i) => (
-                        <option key={i} value={c.subject}>
-                          📚 {c.subject} ({c.code || c.year?.split(' ')?.[0] || 'Core'})
+                        <option key={c.id || i} value={c.subject}>
+                          📚 {c.label || `${c.subject} (${c.code || c.year?.split(' ')?.[0] || 'Core'})`}
                         </option>
                       ))}
-                      <option value="__ADD_CUSTOM__">➕ Author for Another / Special Subject...</option>
+                      {!scopeRestricted && (
+                        <option value="__ADD_CUSTOM__">➕ Author for Another / Special Subject...</option>
+                      )}
                     </select>
                   ) : (
                     <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
@@ -5288,31 +5690,62 @@ function IngestionTab({
             <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <span style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 700 }}>Subject:</span>
-                <input
-                  type="text"
-                  className="inp"
-                  list="paper-subject-suggestions"
-                  style={{
-                    padding: '3px 8px',
-                    fontSize: 12,
-                    fontWeight: 800,
-                    color: 'var(--cyan)',
-                    width: 'auto',
-                    minWidth: 170,
-                    background: 'rgba(0,242,254,0.06)',
-                    borderColor: 'rgba(0,242,254,0.3)',
-                    height: 28
-                  }}
-                  value={typedSubject}
-                  onChange={e => {
-                    const newSubj = e.target.value;
-                    setTypedSubject(newSubj);
-                    if (setControllerSubject) setControllerSubject(newSubj);
-                    setReviewedQuestions(prev => prev.map(q => ({ ...q, subject: newSubj })));
-                  }}
-                  placeholder="Enter subject name..."
-                  title="Click to edit subject name before vaulting"
-                />
+                {scopeRestricted && Array.isArray(scopedAssignments) && scopedAssignments.length > 0 ? (
+                  <select
+                    className="inp"
+                    style={{
+                      padding: '2px 8px',
+                      fontSize: 12,
+                      fontWeight: 800,
+                      color: '#0F766E',
+                      width: 'auto',
+                      minWidth: 200,
+                      background: 'rgba(13, 148, 136, 0.08)',
+                      borderColor: 'rgba(13, 148, 136, 0.35)',
+                      height: 30,
+                    }}
+                    value={typedSubject}
+                    onChange={e => {
+                      const newSubj = e.target.value;
+                      setTypedSubject(newSubj);
+                      if (setControllerSubject) setControllerSubject(newSubj);
+                      setReviewedQuestions(prev => prev.map(q => ({ ...q, subject: newSubj })));
+                    }}
+                    title="Restricted to subjects assigned by Institute Admin"
+                  >
+                    {scopedAssignments.map((c, i) => (
+                      <option key={c.id || i} value={c.subject}>
+                        {c.label || c.subject}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    className="inp"
+                    list="paper-subject-suggestions"
+                    style={{
+                      padding: '3px 8px',
+                      fontSize: 12,
+                      fontWeight: 800,
+                      color: 'var(--cyan)',
+                      width: 'auto',
+                      minWidth: 170,
+                      background: 'rgba(0,242,254,0.06)',
+                      borderColor: 'rgba(0,242,254,0.3)',
+                      height: 28
+                    }}
+                    value={typedSubject}
+                    onChange={e => {
+                      const newSubj = e.target.value;
+                      setTypedSubject(newSubj);
+                      if (setControllerSubject) setControllerSubject(newSubj);
+                      setReviewedQuestions(prev => prev.map(q => ({ ...q, subject: newSubj })));
+                    }}
+                    placeholder="Enter subject name..."
+                    title="Click to edit subject name before vaulting"
+                  />
+                )}
               </div>
               <div>
                 <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Exam Target: </span>

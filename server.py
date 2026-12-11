@@ -30,7 +30,7 @@ from dotenv import load_dotenv
 # Load environment configuration (.env)
 load_dotenv()
 from typing import List, Optional, Dict, Any, Tuple
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Request, Header
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Request, Header, Body
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, Response, HTMLResponse, JSONResponse
@@ -452,14 +452,21 @@ def verify_operator_password(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(dk_hex, expected_hex)
 
 
-def create_operator_token(username: str, full_name: str = "", ttl_seconds: int = 43200) -> str:
-    """Issue HMAC-SHA256 signed session token with role='operator'."""
+def create_role_token(
+    username: str,
+    role: str,
+    full_name: str = "",
+    token_version: int = 1,
+    ttl_seconds: int = 43200,
+) -> str:
+    """Issue HMAC-SHA256 signed session token carrying canonical role and token_version."""
     now = int(time.time())
     payload = {
         "sub": username,
         "username": username,
         "full_name": full_name or username,
-        "role": "operator",
+        "role": role,
+        "token_version": int(token_version or 1),
         "iat": now,
         "exp": now + int(ttl_seconds),
     }
@@ -473,10 +480,10 @@ def create_operator_token(username: str, full_name: str = "", ttl_seconds: int =
     return f"{b64_payload}.{sig}"
 
 
-def decode_operator_token(token: str) -> Dict[str, Any]:
-    """Verify and decode a signed operator session token."""
+def decode_role_token(token: str, expected_roles: Optional[Tuple[str, ...]] = None) -> Dict[str, Any]:
+    """Verify and decode a signed role session token."""
     if not token or "." not in token:
-        raise HTTPException(status_code=401, detail="Invalid Print Operator session token format.")
+        raise HTTPException(status_code=401, detail="Invalid session token format.")
     b64_payload, sig = token.rsplit(".", 1)
     expected_sig = hmac.new(
         _get_operator_token_secret().encode("utf-8"),
@@ -484,17 +491,43 @@ def decode_operator_token(token: str) -> Dict[str, Any]:
         hashlib.sha256,
     ).hexdigest()
     if not hmac.compare_digest(sig, expected_sig):
-        raise HTTPException(status_code=401, detail="Invalid Print Operator session signature.")
+        raise HTTPException(status_code=401, detail="Invalid session signature.")
     pad = "=" * (-len(b64_payload) % 4)
     try:
         payload = json.loads(base64.urlsafe_b64decode(b64_payload + pad).decode("utf-8"))
     except Exception:
-        raise HTTPException(status_code=401, detail="Malformed Print Operator session payload.")
-    if payload.get("role") != "operator" or not payload.get("username"):
-        raise HTTPException(status_code=401, detail="Invalid operator role claim.")
+        raise HTTPException(status_code=401, detail="Malformed session payload.")
+    if not payload.get("role") or not payload.get("username"):
+        raise HTTPException(status_code=401, detail="Invalid session role claim.")
     if int(payload.get("exp", 0)) < int(time.time()):
-        raise HTTPException(status_code=401, detail="Print Operator session token expired.")
+        raise HTTPException(status_code=401, detail="Session token expired.")
+    if expected_roles is not None and payload.get("role") not in expected_roles:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Forbidden: Role '{payload.get('role')}' is not authorized for this resource.",
+        )
     return payload
+
+
+def create_operator_token(
+    username: str,
+    full_name: str = "",
+    ttl_seconds: int = 43200,
+    token_version: int = 1,
+) -> str:
+    """Issue HMAC-SHA256 signed session token with role='operator'."""
+    return create_role_token(
+        username=username,
+        role="operator",
+        full_name=full_name,
+        token_version=token_version,
+        ttl_seconds=ttl_seconds,
+    )
+
+
+def decode_operator_token(token: str) -> Dict[str, Any]:
+    """Verify and decode a signed operator session token (rejects non-operator roles with HTTP 403)."""
+    return decode_role_token(token, expected_roles=("operator",))
 
 
 def _extract_operator_token(authorization: Optional[str], x_operator_token: Optional[str]) -> Optional[str]:
@@ -505,13 +538,50 @@ def _extract_operator_token(authorization: Optional[str], x_operator_token: Opti
     return None
 
 
-def _ensure_not_operator_token(authorization: Optional[str], x_operator_token: Optional[str]) -> None:
+def _ensure_not_institute_admin_token(authorization: Optional[str], x_operator_token: Optional[str] = None) -> None:
+    """Cryptographic Blindness Guard: blocks INSTITUTE_ADMIN tokens with HTTP 403 on all vault/paper/print routes."""
     tok = _extract_operator_token(authorization, x_operator_token)
-    if tok is not None:
+    if tok is None:
+        return
+    try:
+        claims = decode_role_token(tok)
+    except HTTPException as exc:
+        if exc.status_code in (401, 403):
+            return
+        raise
+    if claims.get("role") == "INSTITUTE_ADMIN":
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: Institute Admin is cryptographically blind and cannot access vault content, previews, or print execution routes.",
+        )
+
+
+def _ensure_not_operator_token(authorization: Optional[str], x_operator_token: Optional[str]) -> None:
+    if x_operator_token and x_operator_token.strip():
         raise HTTPException(
             status_code=403,
             detail="Forbidden: Print Operators are strictly blocked from accessing COE/Teacher routes or exam content.",
         )
+    tok = _extract_operator_token(authorization, x_operator_token)
+    if tok is None:
+        return
+    claims = decode_role_token(tok)
+    role = str(claims.get("role") or "")
+    if role in ("operator", "PRINT_OPERATOR"):
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: Print Operators are strictly blocked from accessing COE/Teacher routes or exam content.",
+        )
+    if role == "INSTITUTE_ADMIN":
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: Institute Admin is cryptographically blind and cannot access COE/Teacher vault content, ingestion, or paper previews.",
+        )
+    if role in ("COE", "TEACHER"):
+        u_row = _db_get_institute_user(claims["username"])
+        if u_row is None:
+            raise HTTPException(status_code=401, detail="User account no longer exists.")
+        _validate_user_access_window(u_row, token_claims=claims)
 
 
 def _ensure_rbac_sqlite_tables() -> None:
@@ -635,6 +705,122 @@ def _ensure_rbac_sqlite_tables() -> None:
                     )
                 except Exception as mig_err:
                     logger.warning("Skipped migrating legacy paper_blueprints row '%s': %s", l_subj, mig_err)
+
+        # Institute Admin Governance & Access Control Tables
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS institute_users (
+                user_id TEXT PRIMARY KEY,
+                username TEXT UNIQUE NOT NULL,
+                full_name TEXT NOT NULL DEFAULT '',
+                role TEXT NOT NULL,
+                department_code TEXT DEFAULT '',
+                password_hash TEXT NOT NULL,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                access_valid_from TEXT,
+                access_valid_until TEXT,
+                token_version INTEGER NOT NULL DEFAULT 1,
+                created_by TEXT DEFAULT 'SYSTEM',
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS departments (
+                dept_code TEXT PRIMARY KEY,
+                dept_name TEXT NOT NULL,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        for d_code, d_name in (
+            ("FE", "First Year Engineering"),
+            ("IT", "Information Technology"),
+            ("COMPS", "Computer Engineering"),
+            ("AIDS", "Artificial Intelligence & Data Science"),
+            ("EXTC", "Electronics & Telecommunication Engineering"),
+        ):
+            conn.execute(
+                "INSERT OR IGNORE INTO departments (dept_code, dept_name, is_active, created_at) VALUES (?, ?, 1, ?)",
+                (d_code, d_name, now_iso),
+            )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS teacher_subject_assignments (
+                id TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                dept_code TEXT NOT NULL,
+                subject_name TEXT NOT NULL,
+                semester TEXT DEFAULT '',
+                assigned_by TEXT DEFAULT 'INSTITUTE_ADMIN',
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS system_controls (
+                control_key TEXT PRIMARY KEY,
+                control_value TEXT NOT NULL,
+                updated_by TEXT DEFAULT 'SYSTEM',
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS department_subjects (
+                id TEXT PRIMARY KEY,
+                dept_code TEXT NOT NULL,
+                year_label TEXT NOT NULL,
+                semester TEXT NOT NULL,
+                subject_code TEXT,
+                subject_name TEXT NOT NULL,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                UNIQUE(dept_code, semester, subject_name)
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_dept_subjects_dept_sem ON department_subjects(dept_code, semester)"
+        )
+        subj_cnt_row = conn.execute("SELECT COUNT(*) FROM department_subjects").fetchone()
+        if subj_cnt_row is not None and int(subj_cnt_row[0]) == 0:
+            for sid, dc, yl, sem, scode, sname in _DEFAULT_CURRICULUM_SUBJECTS:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO department_subjects (
+                        id, dept_code, year_label, semester, subject_code, subject_name, is_active, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+                    """,
+                    (sid, dc, yl, sem, scode, sname, now_iso),
+                )
+        conn.execute(
+            "INSERT OR IGNORE INTO system_controls (control_key, control_value, updated_by, updated_at) VALUES (?, ?, ?, ?)",
+            ("EMERGENCY_PRINT_FREEZE", "false", "SYSTEM", now_iso),
+        )
+        # Bootstrap default Institute Admin account if missing
+        ia_user = os.environ.get("INSTITUTE_ADMIN_USER", "institute_admin").strip().lower() or "institute_admin"
+        ia_pwd = os.environ.get("INSTITUTE_ADMIN_PASSWORD", "admin@2026")
+        existing_ia = conn.execute(
+            "SELECT user_id FROM institute_users WHERE username = ?",
+            (ia_user,),
+        ).fetchone()
+        if existing_ia is None:
+            conn.execute(
+                """
+                INSERT INTO institute_users (
+                    user_id, username, full_name, role, department_code, password_hash,
+                    is_active, access_valid_from, access_valid_until, token_version, created_by, created_at
+                ) VALUES (?, ?, ?, 'INSTITUTE_ADMIN', 'INSTITUTE', ?, 1, NULL, NULL, 1, 'SYSTEM', ?)
+                """,
+                (f"IA-{uuid.uuid4().hex[:8].upper()}", ia_user, "Institute Administrator", hash_operator_password(ia_pwd), now_iso),
+            )
         conn.commit()
     finally:
         conn.close()
@@ -1053,10 +1239,17 @@ def _db_reactivate_operator(username: str) -> bool:
                 "UPDATE print_operators SET active = 1, security_violations = 0 WHERE username = ?",
                 (uname,),
             )
+            conn.execute("UPDATE institute_users SET is_active = 1 WHERE username = ?", (uname,))
             conn.commit()
-            return updated_sb or (cur.rowcount > 0)
+            row_updated = updated_sb or (cur.rowcount > 0)
         finally:
             conn.close()
+        if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("institute_users", False):
+            try:
+                sb.table("institute_users").update({"is_active": True}).eq("username", uname).execute()
+            except Exception:
+                pass
+        return row_updated
 
 
 def _db_deactivate_operator(username: str) -> bool:
@@ -1071,15 +1264,852 @@ def _db_deactivate_operator(username: str) -> bool:
                 updated_sb = True
         except Exception as e:
             _record_supabase_err("print_operators", e)
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("institute_users", False):
+        try:
+            sb.table("institute_users").update({"is_active": False}).eq("username", uname).execute()
+        except Exception:
+            pass
 
     _ensure_rbac_sqlite_tables()
     conn = sqlite3.connect(VAULT_DB_PATH)
     try:
         cur = conn.execute("UPDATE print_operators SET active = 0 WHERE username = ?", (uname,))
+        conn.execute("UPDATE institute_users SET is_active = 0 WHERE username = ?", (uname,))
         conn.commit()
         return updated_sb or (cur.rowcount > 0)
     finally:
         conn.close()
+
+
+def _canonical_role(raw_role: Optional[str]) -> str:
+    r = str(raw_role or "").strip().upper()
+    if r in ("OPERATOR", "PRINT_OPERATOR"):
+        return "PRINT_OPERATOR"
+    if r in ("ADMIN", "COE"):
+        return "COE"
+    if r == "TEACHER":
+        return "TEACHER"
+    if r in ("INSTITUTE_ADMIN", "INSTITUTE-ADMIN"):
+        return "INSTITUTE_ADMIN"
+    return r
+
+
+def _parse_iso_dt(raw: Any) -> Optional[datetime.datetime]:
+    if not raw or not str(raw).strip():
+        return None
+    s = str(raw).strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt
+    except Exception:
+        return None
+
+
+def _validate_user_access_window(user_row: Dict[str, Any], token_claims: Optional[Dict[str, Any]] = None) -> None:
+    """Enforces active status, token_version (Force Logout), and access_valid_from/access_valid_until window."""
+    if not bool(user_row.get("is_active", True)):
+        raise HTTPException(status_code=403, detail="Account has been deactivated by Institute Admin.")
+    if token_claims is not None and "token_version" in token_claims:
+        expected_ver = int(user_row.get("token_version") or 1)
+        if int(token_claims.get("token_version") or 0) != expected_ver:
+            raise HTTPException(status_code=401, detail="Session invalidated by Force Logout. Please log in again.")
+    now_dt = datetime.datetime.now(datetime.timezone.utc)
+    v_from = _parse_iso_dt(user_row.get("access_valid_from"))
+    v_until = _parse_iso_dt(user_row.get("access_valid_until"))
+    if v_from is not None and now_dt < v_from:
+        raise HTTPException(status_code=403, detail=f"Account access window has not started yet (opens {v_from.isoformat()}).")
+    if v_until is not None and now_dt > v_until:
+        raise HTTPException(status_code=403, detail=f"Account access window has expired ({v_until.isoformat()}).")
+
+
+def _cache_institute_user_locally(row: Dict[str, Any]) -> None:
+    _ensure_rbac_sqlite_tables()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO institute_users (
+                user_id, username, full_name, role, department_code, password_hash,
+                is_active, access_valid_from, access_valid_until, token_version, created_by, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(row.get("user_id") or f"USR-{uuid.uuid4().hex[:8].upper()}"),
+                str(row["username"]).strip().lower(),
+                str(row.get("full_name") or row["username"]),
+                _canonical_role(row.get("role")),
+                str(row.get("department_code") or ""),
+                str(row.get("password_hash") or ""),
+                1 if bool(row.get("is_active", True)) else 0,
+                row.get("access_valid_from"),
+                row.get("access_valid_until"),
+                int(row.get("token_version") or 1),
+                str(row.get("created_by") or "SYSTEM"),
+                str(row.get("created_at") or datetime.datetime.now(datetime.timezone.utc).isoformat()),
+            ),
+        )
+        conn.commit()
+    except Exception:
+        pass
+    finally:
+        conn.close()
+
+
+def _db_get_institute_user(username: str) -> Optional[Dict[str, Any]]:
+    uname = (username or "").strip().lower()
+    if not uname:
+        return None
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("institute_users", False):
+        try:
+            res = sb.table("institute_users").select("*").eq("username", uname).limit(1).execute()
+            rows = res.data or []
+            if rows:
+                row = dict(rows[0])
+                row["is_active"] = bool(row.get("is_active", True))
+                row["token_version"] = int(row.get("token_version") or 1)
+                _cache_institute_user_locally(row)
+                return row
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["institute_users"] = True
+            else:
+                print(f"[SUPABASE SYNC WARN] institute_users: {e}")
+
+    _ensure_rbac_sqlite_tables()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        r = conn.execute("SELECT * FROM institute_users WHERE username = ?", (uname,)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        d["is_active"] = bool(d.get("is_active", 1))
+        d["token_version"] = int(d.get("token_version") or 1)
+        return d
+    finally:
+        conn.close()
+
+
+def _db_list_institute_users() -> List[Dict[str, Any]]:
+    _ensure_rbac_sqlite_tables()
+    by_uname: Dict[str, Dict[str, Any]] = {}
+
+    def _absorb(row: Dict[str, Any]) -> None:
+        u = str(row.get("username") or "").strip().lower()
+        if not u:
+            return
+        by_uname[u] = {
+            "user_id": row.get("user_id") or row.get("id") or "",
+            "username": u,
+            "full_name": str(row.get("full_name") or u),
+            "role": _canonical_role(row.get("role")),
+            "department_code": str(row.get("department_code") or ""),
+            "is_active": bool(row.get("is_active", True)),
+            "access_valid_from": row.get("access_valid_from"),
+            "access_valid_until": row.get("access_valid_until"),
+            "token_version": int(row.get("token_version") or 1),
+            "created_by": str(row.get("created_by") or "SYSTEM"),
+            "created_at": str(row.get("created_at") or ""),
+            "security_violations": int(row.get("security_violations") or 0),
+        }
+
+    # Load from SQLite first, then overlay Supabase if available
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        for r in conn.execute("SELECT * FROM institute_users ORDER BY created_at DESC").fetchall():
+            d = dict(r)
+            d["is_active"] = bool(d.get("is_active", 1))
+            _absorb(d)
+    finally:
+        conn.close()
+
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("institute_users", False):
+        try:
+            res = sb.table("institute_users").select(
+                "user_id,username,full_name,role,department_code,is_active,access_valid_from,access_valid_until,token_version,created_by,created_at"
+            ).order("created_at", desc=True).execute()
+            for r in (res.data or []):
+                _absorb(dict(r))
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["institute_users"] = True
+
+    # Merge print_operators so locked-out/strike telemetry & legacy operators appear cleanly
+    for op in _db_list_operators():
+        u = str(op.get("username") or "").strip().lower()
+        if not u:
+            continue
+        if u in by_uname:
+            by_uname[u]["security_violations"] = int(op.get("security_violations") or 0)
+            by_uname[u]["is_active"] = bool(op.get("active", True)) and bool(by_uname[u].get("is_active", True))
+        else:
+            _absorb({
+                "user_id": op.get("id"),
+                "username": u,
+                "full_name": op.get("full_name"),
+                "role": "PRINT_OPERATOR",
+                "department_code": "PRINT_ROOM",
+                "is_active": bool(op.get("active", True)),
+                "token_version": 1,
+                "created_by": "COE",
+                "created_at": op.get("created_at"),
+                "security_violations": int(op.get("security_violations") or 0),
+            })
+    return list(by_uname.values())
+
+
+def _db_upsert_institute_user(record: Dict[str, Any]) -> Dict[str, Any]:
+    _ensure_rbac_sqlite_tables()
+    uname = str(record["username"]).strip().lower()
+    row = {
+        "user_id": str(record.get("user_id") or f"USR-{uuid.uuid4().hex[:8].upper()}"),
+        "username": uname,
+        "full_name": str(record.get("full_name") or uname).strip(),
+        "role": _canonical_role(record["role"]),
+        "department_code": str(record.get("department_code") or "").strip(),
+        "password_hash": str(record.get("password_hash") or ""),
+        "is_active": bool(record.get("is_active", True)),
+        "access_valid_from": record.get("access_valid_from") or None,
+        "access_valid_until": record.get("access_valid_until") or None,
+        "token_version": int(record.get("token_version") or 1),
+        "created_by": str(record.get("created_by") or "INSTITUTE_ADMIN"),
+        "created_at": str(record.get("created_at") or datetime.datetime.now(datetime.timezone.utc).isoformat()),
+    }
+    _cache_institute_user_locally(row)
+
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("institute_users", False):
+        try:
+            sb.table("institute_users").upsert(row, on_conflict="username").execute()
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["institute_users"] = True
+            else:
+                print(f"[SUPABASE SYNC WARN] institute_users upsert: {e}")
+
+    out = dict(row)
+    out.pop("password_hash", None)
+    return out
+
+
+def _assert_no_conflicting_role(username: str, target_role: str) -> None:
+    """Separation of Duties: reject HTTP 409 if an active account exists under a different role."""
+    uname = (username or "").strip().lower()
+    norm_target = _canonical_role(target_role)
+    existing_usr = _db_get_institute_user(uname)
+    if existing_usr and bool(existing_usr.get("is_active", True)):
+        existing_role = _canonical_role(existing_usr.get("role"))
+        if existing_role and existing_role != norm_target:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Separation of Duties violation: username '{uname}' already holds an active '{existing_role}' role.",
+            )
+    existing_op = _db_get_operator(uname)
+    if existing_op and bool(existing_op.get("active", True)) and norm_target != "PRINT_OPERATOR":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Separation of Duties violation: username '{uname}' already holds an active 'PRINT_OPERATOR' role.",
+        )
+
+
+def _db_list_departments() -> List[Dict[str, Any]]:
+    _ensure_rbac_sqlite_tables()
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("departments", False):
+        try:
+            res = sb.table("departments").select("*").order("dept_code").execute()
+            rows = [dict(r) for r in (res.data or [])]
+            if rows:
+                conn = sqlite3.connect(VAULT_DB_PATH)
+                try:
+                    for r in rows:
+                        conn.execute(
+                            "INSERT OR REPLACE INTO departments (dept_code, dept_name, is_active, created_at) VALUES (?, ?, ?, ?)",
+                            (r["dept_code"], r["dept_name"], 1 if r.get("is_active", True) else 0, str(r.get("created_at") or "")),
+                        )
+                    conn.commit()
+                finally:
+                    conn.close()
+                return rows
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["departments"] = True
+
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        return [
+            {**dict(r), "is_active": bool(r["is_active"])}
+            for r in conn.execute("SELECT * FROM departments ORDER BY dept_code").fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def _db_upsert_department(dept_code: str, dept_name: str, is_active: bool = True) -> Dict[str, Any]:
+    _ensure_rbac_sqlite_tables()
+    code = dept_code.strip().upper()
+    row = {
+        "dept_code": code,
+        "dept_name": dept_name.strip(),
+        "is_active": bool(is_active),
+        "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO departments (dept_code, dept_name, is_active, created_at) VALUES (?, ?, ?, ?)",
+            (code, row["dept_name"], 1 if row["is_active"] else 0, row["created_at"]),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("departments", False):
+        try:
+            sb.table("departments").upsert(row, on_conflict="dept_code").execute()
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["departments"] = True
+    return row
+
+
+def _db_delete_department(dept_code: str) -> bool:
+    _ensure_rbac_sqlite_tables()
+    code = dept_code.strip().upper()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        cur = conn.execute("DELETE FROM departments WHERE dept_code = ?", (code,))
+        conn.commit()
+        deleted = cur.rowcount > 0
+    finally:
+        conn.close()
+
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("departments", False):
+        try:
+            sb.table("departments").delete().eq("dept_code", code).execute()
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["departments"] = True
+    return deleted
+
+
+def _db_list_subject_assignments(username: Optional[str] = None) -> List[Dict[str, Any]]:
+    _ensure_rbac_sqlite_tables()
+    uname = username.strip().lower() if username else None
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("teacher_subject_assignments", False):
+        try:
+            q = sb.table("teacher_subject_assignments").select("*").order("created_at", desc=True)
+            if uname:
+                q = q.eq("username", uname)
+            rows = [dict(r) for r in (q.execute().data or [])]
+            return rows
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["teacher_subject_assignments"] = True
+
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        if uname:
+            cur = conn.execute(
+                "SELECT * FROM teacher_subject_assignments WHERE lower(username) = ? ORDER BY created_at DESC",
+                (uname,),
+            )
+        else:
+            cur = conn.execute("SELECT * FROM teacher_subject_assignments ORDER BY created_at DESC")
+        return [{**dict(r), "is_active": bool(r["is_active"])} for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def _db_create_subject_assignment(
+    username: str,
+    dept_code: str,
+    subject_name: str,
+    semester: str = "",
+    assigned_by: str = "INSTITUTE_ADMIN",
+) -> Dict[str, Any]:
+    _ensure_rbac_sqlite_tables()
+    row = {
+        "id": f"TSA-{uuid.uuid4().hex[:8].upper()}",
+        "username": username.strip().lower(),
+        "dept_code": dept_code.strip().upper(),
+        "subject_name": subject_name.strip(),
+        "semester": (semester or "").strip(),
+        "assigned_by": assigned_by,
+        "is_active": True,
+        "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        conn.execute(
+            """
+            INSERT INTO teacher_subject_assignments (
+                id, username, dept_code, subject_name, semester, assigned_by, is_active, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+            """,
+            (row["id"], row["username"], row["dept_code"], row["subject_name"], row["semester"], row["assigned_by"], row["created_at"]),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("teacher_subject_assignments", False):
+        try:
+            sb.table("teacher_subject_assignments").insert(row).execute()
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["teacher_subject_assignments"] = True
+    return row
+
+
+def _db_delete_subject_assignment(assignment_id: str) -> bool:
+    _ensure_rbac_sqlite_tables()
+    aid = assignment_id.strip()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        cur = conn.execute("DELETE FROM teacher_subject_assignments WHERE id = ?", (aid,))
+        conn.commit()
+        deleted = cur.rowcount > 0
+    finally:
+        conn.close()
+
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("teacher_subject_assignments", False):
+        try:
+            sb.table("teacher_subject_assignments").delete().eq("id", aid).execute()
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["teacher_subject_assignments"] = True
+    return deleted
+
+
+_DEFAULT_CURRICULUM_SUBJECTS = [
+    ("SUBJ-FE-S1-EM1", "FE", "FE", "Sem I", "FEC101", "Engineering Mathematics I"),
+    ("SUBJ-FE-S1-EP1", "FE", "FE", "Sem I", "FEC102", "Engineering Physics I"),
+    ("SUBJ-FE-S1-EC1", "FE", "FE", "Sem I", "FEC103", "Engineering Chemistry I"),
+    ("SUBJ-FE-S1-EME", "FE", "FE", "Sem I", "FEC104", "Engineering Mechanics"),
+    ("SUBJ-FE-S1-BEE", "FE", "FE", "Sem I", "FEC105", "Basic Electrical Engineering"),
+    ("SUBJ-FE-S2-EM2", "FE", "FE", "Sem II", "FEC201", "Engineering Mathematics II"),
+    ("SUBJ-FE-S2-EP2", "FE", "FE", "Sem II", "FEC202", "Engineering Physics II"),
+    ("SUBJ-FE-S2-EC2", "FE", "FE", "Sem II", "FEC203", "Engineering Chemistry II"),
+    ("SUBJ-FE-S2-CPR", "FE", "FE", "Sem II", "FEC204", "C Programming"),
+    ("SUBJ-IT-S3-DSA", "IT", "SE", "Sem III", "ITC302", "Data Structures & Analysis"),
+    ("SUBJ-IT-S3-DBM", "IT", "SE", "Sem III", "ITC303", "Database Management System"),
+    ("SUBJ-IT-S4-OPS", "IT", "SE", "Sem IV", "ITC403", "Operating Systems"),
+    ("SUBJ-IT-S4-CNT", "IT", "SE", "Sem IV", "ITC404", "Computer Networks"),
+    ("SUBJ-IT-S5-SWE", "IT", "TE", "Sem V", "ITC502", "Software Engineering"),
+    ("SUBJ-IT-S5-DMB", "IT", "TE", "Sem V", "ITC503", "Data Mining & Business Intelligence"),
+    ("SUBJ-IT-S6-DSC", "IT", "TE", "Sem VI", "ITC601", "Distributed Computing"),
+    ("SUBJ-IT-S6-CLC", "IT", "TE", "Sem VI", "ITC603", "Cloud Computing"),
+    ("SUBJ-IT-S7-BDA", "IT", "BE", "Sem VII", "ITC701", "Big Data Analytics"),
+    ("SUBJ-IT-S7-CYS", "IT", "BE", "Sem VII", "ITC702", "Cyber Security"),
+    ("SUBJ-IT-S8-INR", "IT", "BE", "Sem VIII", "ITC801", "Information Retrieval"),
+    ("SUBJ-IT-S8-BDS", "IT", "BE", "Sem VIII", "ITDO801", "Blockchain & Distributed Systems"),
+    ("SUBJ-CM-S3-DST", "COMPS", "SE", "Sem III", "CSC302", "Discrete Structures"),
+    ("SUBJ-CM-S3-DSC", "COMPS", "SE", "Sem III", "CSC303", "Data Structures"),
+    ("SUBJ-CM-S4-AOA", "COMPS", "SE", "Sem IV", "CSC402", "Analysis of Algorithms"),
+    ("SUBJ-CM-S4-OPS", "COMPS", "SE", "Sem IV", "CSC404", "Operating Systems"),
+    ("SUBJ-CM-S5-CNT", "COMPS", "TE", "Sem V", "CSC502", "Computer Networks"),
+    ("SUBJ-CM-S5-SPC", "COMPS", "TE", "Sem V", "CSC504", "System Programming & Compiler Construction"),
+    ("SUBJ-CM-S6-MLN", "COMPS", "TE", "Sem VI", "CSC602", "Machine Learning"),
+    ("SUBJ-CM-S6-AIN", "COMPS", "TE", "Sem VI", "CSC604", "Artificial Intelligence"),
+    ("SUBJ-CM-S7-CSS", "COMPS", "BE", "Sem VII", "CSC702", "Cryptography & System Security"),
+    ("SUBJ-CM-S8-DSC", "COMPS", "BE", "Sem VIII", "CSC801", "Distributed Computing"),
+    ("SUBJ-AI-S3-DSC", "AIDS", "SE", "Sem III", "ADC302", "Data Structures"),
+    ("SUBJ-AI-S3-PDS", "AIDS", "SE", "Sem III", "ADC303", "Probability & Statistics for Data Science"),
+    ("SUBJ-AI-S4-OPS", "AIDS", "SE", "Sem IV", "ADC402", "Operating Systems"),
+    ("SUBJ-AI-S4-MLN", "AIDS", "SE", "Sem IV", "ADC404", "Machine Learning"),
+    ("SUBJ-AI-S5-DPL", "AIDS", "TE", "Sem V", "ADC502", "Deep Learning"),
+    ("SUBJ-AI-S5-NLP", "AIDS", "TE", "Sem V", "ADC503", "Natural Language Processing"),
+    ("SUBJ-AI-S6-BDA", "AIDS", "TE", "Sem VI", "ADC601", "Big Data Analytics"),
+    ("SUBJ-AI-S6-CVN", "AIDS", "TE", "Sem VI", "ADC603", "Computer Vision"),
+    ("SUBJ-AI-S7-MLO", "AIDS", "BE", "Sem VII", "ADC701", "MLOps"),
+    ("SUBJ-AI-S8-GAI", "AIDS", "BE", "Sem VIII", "ADC801", "Generative AI & Ethics"),
+    ("SUBJ-EX-S3-EDC", "EXTC", "SE", "Sem III", "ECC302", "Electronic Devices & Circuits"),
+    ("SUBJ-EX-S3-DSD", "EXTC", "SE", "Sem III", "ECC303", "Digital System Design"),
+    ("SUBJ-EX-S4-SNS", "EXTC", "SE", "Sem IV", "ECC402", "Signals & Systems"),
+    ("SUBJ-EX-S4-MCR", "EXTC", "SE", "Sem IV", "ECC404", "Microcontrollers"),
+    ("SUBJ-EX-S5-DCM", "EXTC", "TE", "Sem V", "ECC502", "Digital Communication"),
+    ("SUBJ-EX-S5-EMB", "EXTC", "TE", "Sem V", "ECC504", "Embedded Systems"),
+    ("SUBJ-EX-S6-VLS", "EXTC", "TE", "Sem VI", "ECC602", "VLSI Design"),
+    ("SUBJ-EX-S7-WNW", "EXTC", "BE", "Sem VII", "ECC701", "Wireless Networks"),
+    ("SUBJ-EX-S8-OPT", "EXTC", "BE", "Sem VIII", "ECC801", "Optical Communication"),
+]
+
+_SEMESTER_ORDER = {
+    "Sem I": 1,
+    "Sem II": 2,
+    "Sem III": 3,
+    "Sem IV": 4,
+    "Sem V": 5,
+    "Sem VI": 6,
+    "Sem VII": 7,
+    "Sem VIII": 8,
+}
+
+_SEMESTER_TO_YEAR = {
+    "Sem I": "FE",
+    "Sem II": "FE",
+    "Sem III": "SE",
+    "Sem IV": "SE",
+    "Sem V": "TE",
+    "Sem VI": "TE",
+    "Sem VII": "BE",
+    "Sem VIII": "BE",
+}
+
+_SEMESTER_ALIASES = {
+    "1": "Sem I", "i": "Sem I",
+    "2": "Sem II", "ii": "Sem II",
+    "3": "Sem III", "iii": "Sem III",
+    "4": "Sem IV", "iv": "Sem IV",
+    "5": "Sem V", "v": "Sem V",
+    "6": "Sem VI", "vi": "Sem VI",
+    "7": "Sem VII", "vii": "Sem VII",
+    "8": "Sem VIII", "viii": "Sem VIII",
+}
+
+
+def _normalize_semester_label(semester: Optional[str]) -> str:
+    raw = str(semester or "").strip()
+    if not raw:
+        return ""
+    m = re.match(r"^(?:sem(?:ester)?\s*[-:]?\s*)?(i{1,3}|iv|v|vi{0,3}|[1-8])$", raw, re.IGNORECASE)
+    if m:
+        key = m.group(1).lower()
+        if key in _SEMESTER_ALIASES:
+            return _SEMESTER_ALIASES[key]
+    return raw
+
+
+def _db_list_catalog_subjects(
+    dept_codes: Optional[List[str]] = None,
+    semesters: Optional[List[str]] = None,
+    include_inactive: bool = False,
+) -> List[Dict[str, Any]]:
+    _ensure_rbac_sqlite_tables()
+    dept_filter = {str(d).strip().upper() for d in (dept_codes or []) if str(d).strip()}
+    sem_filter = {_normalize_semester_label(s) for s in (semesters or []) if str(s).strip()}
+
+    rows: Optional[List[Dict[str, Any]]] = None
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("department_subjects", False):
+        try:
+            res = sb.table("department_subjects").select("*").execute()
+            rows = list(res.data or [])
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["department_subjects"] = True
+
+    if rows is None:
+        conn = sqlite3.connect(VAULT_DB_PATH)
+        conn.row_factory = sqlite3.Row
+        try:
+            cur = conn.execute("SELECT * FROM department_subjects")
+            rows = [dict(r) for r in cur.fetchall()]
+        finally:
+            conn.close()
+
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        item["dept_code"] = str(item.get("dept_code") or "").strip().upper()
+        item["semester"] = _normalize_semester_label(item.get("semester"))
+        item["year_label"] = str(item.get("year_label") or _SEMESTER_TO_YEAR.get(item["semester"], "FE")).strip().upper()
+        item["is_active"] = bool(item.get("is_active", True))
+        if not include_inactive and not item["is_active"]:
+            continue
+        if dept_filter and item["dept_code"] not in dept_filter:
+            continue
+        if sem_filter and item["semester"] not in sem_filter:
+            continue
+        out.append(item)
+
+    out.sort(key=lambda x: (x["dept_code"], _SEMESTER_ORDER.get(x["semester"], 99), str(x.get("subject_name") or "").lower()))
+    return out
+
+
+def _db_create_catalog_subject(
+    dept_code: str,
+    year_label: Optional[str],
+    semester: str,
+    subject_code: Optional[str],
+    subject_name: str,
+) -> Dict[str, Any]:
+    _ensure_rbac_sqlite_tables()
+    dc = dept_code.strip().upper()
+    sem = _normalize_semester_label(semester)
+    yl = (year_label or _SEMESTER_TO_YEAR.get(sem, "FE")).strip().upper()
+    if dc == "FE" and sem in ("Sem I", "Sem II"):
+        yl = "FE"
+    sname = subject_name.strip()
+    scode = (subject_code or "").strip().upper() or None
+    if not dc or not sem or not sname:
+        raise HTTPException(status_code=400, detail="dept_code, semester, and subject_name are required.")
+
+    existing = _db_list_catalog_subjects(dept_codes=[dc], semesters=[sem], include_inactive=True)
+    for ex in existing:
+        if str(ex.get("subject_name") or "").strip().lower() == sname.lower():
+            raise HTTPException(
+                status_code=409,
+                detail=f"Subject '{sname}' already exists in {dc} ({sem}).",
+            )
+
+    sid = f"SUBJ-{dc[:4]}-{uuid.uuid4().hex[:6].upper()}"
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    row = {
+        "id": sid,
+        "dept_code": dc,
+        "year_label": yl,
+        "semester": sem,
+        "subject_code": scode,
+        "subject_name": sname,
+        "is_active": True,
+        "created_at": now_iso,
+    }
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        conn.execute(
+            """
+            INSERT INTO department_subjects (
+                id, dept_code, year_label, semester, subject_code, subject_name, is_active, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+            """,
+            (sid, dc, yl, sem, scode, sname, now_iso),
+        )
+        conn.commit()
+    except sqlite3.IntegrityError:
+        raise HTTPException(status_code=409, detail=f"Subject '{sname}' already exists in {dc} ({sem}).")
+    finally:
+        conn.close()
+
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("department_subjects", False):
+        try:
+            sb.table("department_subjects").insert(row).execute()
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["department_subjects"] = True
+            elif "duplicate" in str(e).lower() or "23505" in str(e):
+                raise HTTPException(status_code=409, detail=f"Subject '{sname}' already exists in {dc} ({sem}).")
+    return row
+
+
+def _db_delete_catalog_subject(subject_id: str) -> bool:
+    _ensure_rbac_sqlite_tables()
+    sid = subject_id.strip()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        cur = conn.execute("DELETE FROM department_subjects WHERE id = ?", (sid,))
+        conn.commit()
+        deleted = cur.rowcount > 0
+    finally:
+        conn.close()
+
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("department_subjects", False):
+        try:
+            sb.table("department_subjects").delete().eq("id", sid).execute()
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["department_subjects"] = True
+    return deleted
+
+
+def _db_bulk_replace_subject_assignments(
+    username: str,
+    assignments: List[Dict[str, Any]],
+    replace_for_selected_scopes: bool,
+    selected_scopes: List[Dict[str, Any]],
+    assigned_by: str,
+) -> Dict[str, Any]:
+    _ensure_rbac_sqlite_tables()
+    uname = username.strip().lower()
+    user = _db_get_institute_user(uname)
+    if not user or user.get("role") != "TEACHER" or not bool(user.get("is_active", True)):
+        raise HTTPException(
+            status_code=404,
+            detail=f"Active TEACHER account '{uname}' not found.",
+        )
+
+    scope_set = set()
+    for sc in selected_scopes or []:
+        dc = str(sc.get("dept_code") or "").strip().upper()
+        sem = _normalize_semester_label(sc.get("semester"))
+        if dc and sem:
+            scope_set.add((dc, sem))
+
+    existing_rows = _db_list_subject_assignments(uname)
+    removed_count = 0
+    if replace_for_selected_scopes and scope_set:
+        for row in existing_rows:
+            row_key = (
+                str(row.get("dept_code") or "").strip().upper(),
+                _normalize_semester_label(row.get("semester")),
+            )
+            if row_key in scope_set:
+                if _db_delete_subject_assignment(str(row["id"])):
+                    removed_count += 1
+
+    remaining_rows = _db_list_subject_assignments(uname)
+    seen_tuples = {
+        (
+            str(r.get("dept_code") or "").strip().upper(),
+            _normalize_semester_label(r.get("semester")),
+            str(r.get("subject_name") or "").strip().lower(),
+        )
+        for r in remaining_rows
+        if bool(r.get("is_active", True))
+    }
+
+    created_items: List[Dict[str, Any]] = []
+    for item in assignments or []:
+        dc = str(item.get("dept_code") or "").strip().upper()
+        sem = _normalize_semester_label(item.get("semester"))
+        sname = str(item.get("subject_name") or "").strip()
+        if not dc or not sem or not sname:
+            continue
+        tup = (dc, sem, sname.lower())
+        if tup in seen_tuples:
+            continue
+        seen_tuples.add(tup)
+        created = _db_create_subject_assignment(
+            username=uname,
+            dept_code=dc,
+            subject_name=sname,
+            semester=sem,
+            assigned_by=assigned_by,
+        )
+        created_items.append(created)
+
+    final_assignments = _db_list_subject_assignments(uname)
+    return {
+        "username": uname,
+        "created_count": len(created_items),
+        "removed_count": removed_count,
+        "total_active_assignments": len([a for a in final_assignments if bool(a.get("is_active", True))]),
+        "assignments": final_assignments,
+    }
+
+
+def _db_get_system_control(control_key: str, default: str = "false") -> Dict[str, Any]:
+    _ensure_rbac_sqlite_tables()
+    key = control_key.strip().upper()
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("system_controls", False):
+        try:
+            res = sb.table("system_controls").select("*").eq("control_key", key).limit(1).execute()
+            rows = res.data or []
+            if rows:
+                r = dict(rows[0])
+                conn = sqlite3.connect(VAULT_DB_PATH)
+                try:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO system_controls (control_key, control_value, updated_by, updated_at) VALUES (?, ?, ?, ?)",
+                        (key, str(r["control_value"]), str(r.get("updated_by") or "SYSTEM"), str(r.get("updated_at") or "")),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+                return r
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["system_controls"] = True
+
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        r = conn.execute("SELECT * FROM system_controls WHERE control_key = ?", (key,)).fetchone()
+        if r:
+            return dict(r)
+        return {"control_key": key, "control_value": default, "updated_by": "SYSTEM", "updated_at": ""}
+    finally:
+        conn.close()
+
+
+def _db_set_system_control(control_key: str, control_value: str, updated_by: str) -> Dict[str, Any]:
+    _ensure_rbac_sqlite_tables()
+    key = control_key.strip().upper()
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    row = {"control_key": key, "control_value": str(control_value), "updated_by": updated_by, "updated_at": now_iso}
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO system_controls (control_key, control_value, updated_by, updated_at) VALUES (?, ?, ?, ?)",
+            (key, row["control_value"], updated_by, now_iso),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    sb = _create_supabase_client()
+    if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("system_controls", False):
+        try:
+            sb.table("system_controls").upsert(row, on_conflict="control_key").execute()
+        except Exception as e:
+            if _is_missing_table_error(e):
+                _RBAC_SUPABASE_TABLES_MISSING["system_controls"] = True
+    return row
+
+
+def _assert_no_emergency_print_freeze() -> None:
+    ctrl = _db_get_system_control("EMERGENCY_PRINT_FREEZE", "false")
+    if str(ctrl.get("control_value") or "false").strip().lower() == "true":
+        raise HTTPException(
+            status_code=423,
+            detail="Emergency Institute Print Freeze is active. Printing is suspended by the Institute Admin.",
+        )
+
+
+def _enforce_teacher_subject_scope(
+    authorization: Optional[str],
+    subject: Optional[str],
+    teacher_identifier: Optional[str] = None,
+) -> None:
+    """
+    Blocks a TEACHER from uploading/confirming to an unassigned subject (HTTP 403)
+    if they have active teacher_subject_assignments configured.
+    """
+    subj_clean = str(subject or "").strip()
+    if not subj_clean:
+        return
+    uname: Optional[str] = None
+    tok = _extract_operator_token(authorization, None)
+    if tok:
+        try:
+            claims = decode_role_token(tok)
+            if claims.get("role") == "TEACHER":
+                uname = str(claims.get("username") or "").strip().lower()
+        except HTTPException:
+            pass
+    if not uname and teacher_identifier:
+        cand = str(teacher_identifier).strip().lower()
+        if cand:
+            uname = cand
+    if not uname:
+        return
+    assignments = [a for a in _db_list_subject_assignments(uname) if bool(a.get("is_active", True))]
+    if not assignments:
+        return
+    allowed = {str(a.get("subject_name") or "").strip().lower() for a in assignments}
+    if subj_clean.lower() not in allowed:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Forbidden: Teacher '{uname}' is not assigned to subject '{subj_clean}'.",
+        )
 
 
 def _attach_job_blueprint_fallback(job_dict: Dict[str, Any]) -> Dict[str, Any]:
@@ -1782,6 +2812,8 @@ def sync_local_state_to_supabase(force_probe: bool = False) -> Dict[str, Any]:
     synced_operators = 0
     synced_jobs = 0
     synced_blueprints = 0
+    synced_governance = 0
+    synced_catalog_subjects = 0
 
     sb = _create_supabase_client()
     if sb is None:
@@ -1811,6 +2843,11 @@ def sync_local_state_to_supabase(force_probe: bool = False) -> Dict[str, Any]:
         local_ops = [dict(r) for r in conn.execute("SELECT * FROM print_operators").fetchall()]
         local_jobs = [dict(r) for r in conn.execute("SELECT * FROM print_jobs").fetchall()]
         local_bps = [dict(r) for r in conn.execute("SELECT * FROM paper_blueprints").fetchall()]
+        local_iusers = [dict(r) for r in conn.execute("SELECT * FROM institute_users").fetchall()]
+        local_depts = [dict(r) for r in conn.execute("SELECT * FROM departments").fetchall()]
+        local_assigns = [dict(r) for r in conn.execute("SELECT * FROM teacher_subject_assignments").fetchall()]
+        local_controls = [dict(r) for r in conn.execute("SELECT * FROM system_controls").fetchall()]
+        local_dept_subjs = [dict(r) for r in conn.execute("SELECT * FROM department_subjects").fetchall()]
     finally:
         conn.close()
 
@@ -1922,6 +2959,120 @@ def sync_local_state_to_supabase(force_probe: bool = False) -> Dict[str, Any]:
         except Exception as bp_sync_err:
             print(f"[SUPABASE SYNC WARN] paper_blueprints: {bp_sync_err}")
 
+        # Sync governance tables (institute_users, departments, teacher_subject_assignments, system_controls)
+        try:
+            if not _RBAC_SUPABASE_TABLES_MISSING.get("institute_users", False):
+                sb_iu = {str(r.get("username") or "").strip().lower() for r in (sb.table("institute_users").select("username").execute().data or [])}
+                for u in local_iusers:
+                    un = str(u.get("username") or "").strip().lower()
+                    if not un or un in sb_iu:
+                        continue
+                    sb.table("institute_users").upsert({
+                        "user_id": u["user_id"],
+                        "username": un,
+                        "full_name": u.get("full_name") or un,
+                        "role": u["role"],
+                        "department_code": u.get("department_code") or "",
+                        "password_hash": u["password_hash"],
+                        "is_active": bool(u.get("is_active", 1)),
+                        "access_valid_from": u.get("access_valid_from"),
+                        "access_valid_until": u.get("access_valid_until"),
+                        "token_version": int(u.get("token_version") or 1),
+                        "created_by": u.get("created_by") or "SYSTEM",
+                        "created_at": u.get("created_at"),
+                    }, on_conflict="username").execute()
+                    synced_governance += 1
+        except Exception as iu_err:
+            print(f"[SUPABASE SYNC WARN] institute_users: {iu_err}")
+
+        try:
+            if not _RBAC_SUPABASE_TABLES_MISSING.get("departments", False):
+                sb_dp = {str(r.get("dept_code") or "").strip().upper() for r in (sb.table("departments").select("dept_code").execute().data or [])}
+                for d in local_depts:
+                    dc = str(d.get("dept_code") or "").strip().upper()
+                    if not dc or dc in sb_dp:
+                        continue
+                    sb.table("departments").upsert({
+                        "dept_code": dc,
+                        "dept_name": d.get("dept_name") or dc,
+                        "is_active": bool(d.get("is_active", 1)),
+                        "created_at": d.get("created_at"),
+                    }, on_conflict="dept_code").execute()
+                    synced_governance += 1
+        except Exception as dp_err:
+            print(f"[SUPABASE SYNC WARN] departments: {dp_err}")
+
+        try:
+            if not _RBAC_SUPABASE_TABLES_MISSING.get("teacher_subject_assignments", False):
+                sb_ta = {str(r.get("id") or "") for r in (sb.table("teacher_subject_assignments").select("id").execute().data or [])}
+                for a in local_assigns:
+                    aid = str(a.get("id") or "")
+                    if not aid or aid in sb_ta:
+                        continue
+                    sb.table("teacher_subject_assignments").upsert({
+                        "id": aid,
+                        "username": str(a.get("username") or "").strip().lower(),
+                        "dept_code": str(a.get("dept_code") or "").strip().upper(),
+                        "subject_name": a.get("subject_name") or "",
+                        "semester": a.get("semester") or "",
+                        "assigned_by": a.get("assigned_by") or "INSTITUTE_ADMIN",
+                        "is_active": bool(a.get("is_active", 1)),
+                        "created_at": a.get("created_at"),
+                    }, on_conflict="id").execute()
+                    synced_governance += 1
+        except Exception as ta_err:
+            print(f"[SUPABASE SYNC WARN] teacher_subject_assignments: {ta_err}")
+
+        try:
+            if not _RBAC_SUPABASE_TABLES_MISSING.get("system_controls", False):
+                sb_sc = {str(r.get("control_key") or "") for r in (sb.table("system_controls").select("control_key").execute().data or [])}
+                for c in local_controls:
+                    ck = str(c.get("control_key") or "")
+                    if not ck or ck in sb_sc:
+                        continue
+                    sb.table("system_controls").upsert({
+                        "control_key": ck,
+                        "control_value": str(c.get("control_value") or "false"),
+                        "updated_by": c.get("updated_by") or "SYSTEM",
+                        "updated_at": c.get("updated_at"),
+                    }, on_conflict="control_key").execute()
+                    synced_governance += 1
+        except Exception as sc_err:
+            print(f"[SUPABASE SYNC WARN] system_controls: {sc_err}")
+
+        try:
+            if not _RBAC_SUPABASE_TABLES_MISSING.get("department_subjects", False):
+                sb_ds_res = sb.table("department_subjects").select("id,dept_code,semester,subject_name").execute()
+                sb_ds_ids = {str(r.get("id") or "") for r in (sb_ds_res.data or [])}
+                sb_ds_keys = {
+                    (
+                        str(r.get("dept_code") or "").strip().upper(),
+                        _normalize_semester_label(r.get("semester")),
+                        str(r.get("subject_name") or "").strip().lower(),
+                    )
+                    for r in (sb_ds_res.data or [])
+                }
+                for ds in local_dept_subjs:
+                    ds_id = str(ds.get("id") or "")
+                    dc = str(ds.get("dept_code") or "").strip().upper()
+                    sem = _normalize_semester_label(ds.get("semester"))
+                    sname = str(ds.get("subject_name") or "").strip()
+                    if not ds_id or ds_id in sb_ds_ids or (dc, sem, sname.lower()) in sb_ds_keys:
+                        continue
+                    sb.table("department_subjects").upsert({
+                        "id": ds_id,
+                        "dept_code": dc,
+                        "year_label": str(ds.get("year_label") or _SEMESTER_TO_YEAR.get(sem, "FE")).strip().upper(),
+                        "semester": sem,
+                        "subject_code": ds.get("subject_code"),
+                        "subject_name": sname,
+                        "is_active": bool(ds.get("is_active", 1)),
+                        "created_at": ds.get("created_at"),
+                    }, on_conflict="id").execute()
+                    synced_catalog_subjects += 1
+        except Exception as ds_err:
+            print(f"[SUPABASE SYNC WARN] department_subjects: {ds_err}")
+
         _record_supabase_ok()
     except Exception as e:
         _record_supabase_err("print_operators/print_jobs", e)
@@ -1930,6 +3081,8 @@ def sync_local_state_to_supabase(force_probe: bool = False) -> Dict[str, Any]:
         "synced_operators": synced_operators,
         "synced_jobs": synced_jobs,
         "synced_blueprints": synced_blueprints,
+        "synced_governance": synced_governance,
+        "synced_catalog_subjects": synced_catalog_subjects,
         **_get_cloud_sync_status(),
     }
 
@@ -2025,8 +3178,21 @@ def require_coe(
     authorization: Optional[str] = Header(None, alias="Authorization"),
     x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
 ) -> Dict[str, Any]:
-    """Strict COE Admin dependency: blocks operator tokens (403) and enforces X-Admin-Password + localhost."""
+    """Strict COE Admin dependency: blocks operator/INSTITUTE_ADMIN tokens (403) and enforces COE auth + localhost."""
     _ensure_not_operator_token(authorization, x_operator_token)
+    tok = _extract_operator_token(authorization, None)
+    if tok and x_admin_password is None:
+        claims = decode_role_token(tok)
+        if claims.get("role") != "COE":
+            raise HTTPException(status_code=403, detail="Forbidden: COE role required.")
+        client_host = request.client.host if request.client else ""
+        if client_host not in ["127.0.0.1", "::1", "localhost", "testclient"]:
+            raise HTTPException(status_code=403, detail="Forbidden: COE workstation access restricted to localhost.")
+        u_row = _db_get_institute_user(claims["username"])
+        if u_row is None:
+            raise HTTPException(status_code=401, detail="COE account no longer exists.")
+        _validate_user_access_window(u_row, token_claims=claims)
+        return {"role": "admin", "username": u_row["username"]}
     verify_admin_localhost(request, x_admin_password)
     return {"role": "admin"}
 
@@ -2037,7 +3203,7 @@ def require_coe_or_teacher(
     authorization: Optional[str] = Header(None, alias="Authorization"),
     x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
 ) -> Dict[str, Any]:
-    """Shared COE/Teacher dependency: strictly rejects Print Operator tokens with HTTP 403 Forbidden."""
+    """Shared COE/Teacher dependency: rejects Print Operator and INSTITUTE_ADMIN tokens with HTTP 403."""
     _ensure_not_operator_token(authorization, x_operator_token)
     if x_admin_password is not None:
         expected_pwd = os.environ.get("ADMIN_PASSWORD", "1234")
@@ -2054,7 +3220,7 @@ def require_operator(
     authorization: Optional[str] = Header(None, alias="Authorization"),
     x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
 ) -> Dict[str, Any]:
-    """Print Operator dependency: validates signed role='operator' session token and active DB status."""
+    """Print Operator dependency: validates signed role='operator' session token, active DB status, and time window."""
     tok = _extract_operator_token(authorization, x_operator_token)
     if not tok:
         raise HTTPException(status_code=401, detail="Print Operator authentication required.")
@@ -2062,10 +3228,50 @@ def require_operator(
     op = _db_get_operator(claims["username"])
     if not op or not op.get("active", False):
         raise HTTPException(status_code=403, detail="Print Operator account is deactivated or missing.")
+    u_row = _db_get_institute_user(op["username"])
+    if u_row is not None:
+        _validate_user_access_window(u_row, token_claims=claims)
     return {
         "username": op["username"],
         "full_name": op.get("full_name", op["username"]),
         "role": "operator",
+    }
+
+
+def require_institute_admin(
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password"),
+    x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
+) -> Dict[str, Any]:
+    """Strict Institute Admin governance dependency: rejects non-INSTITUTE_ADMIN callers cleanly."""
+    if x_operator_token and x_operator_token.strip():
+        raise HTTPException(
+            status_code=403,
+            detail="Only the Institute Admin is authorized to reactivate locked-out or deactivated Print Operators.",
+        )
+    tok = _extract_operator_token(authorization, None)
+    if not tok:
+        if x_admin_password is not None:
+            raise HTTPException(
+                status_code=403,
+                detail="Only the Institute Admin is authorized to reactivate locked-out or deactivated Print Operators.",
+            )
+        raise HTTPException(status_code=401, detail="Institute Admin authentication required.")
+    claims = decode_role_token(tok)
+    if claims.get("role") != "INSTITUTE_ADMIN":
+        raise HTTPException(
+            status_code=403,
+            detail="Only the Institute Admin is authorized to reactivate locked-out or deactivated Print Operators.",
+        )
+    u_row = _db_get_institute_user(claims["username"])
+    if not u_row:
+        raise HTTPException(status_code=401, detail="Institute Admin account missing.")
+    _validate_user_access_window(u_row, token_claims=claims)
+    return {
+        "user_id": u_row.get("user_id"),
+        "username": u_row["username"],
+        "full_name": u_row.get("full_name", u_row["username"]),
+        "role": "INSTITUTE_ADMIN",
     }
 
 
@@ -2869,12 +4075,18 @@ class IngestTextRequest(BaseModel):
     content: str
     subject: Optional[str] = "Computer Science"
     pin: str = "1234"
+    teacher_username: Optional[str] = None
 
 
 @app.post("/api/v1/ingest-text")
-def ingest_text_endpoint(req: IngestTextRequest, _rbac: Any = Depends(require_coe_or_teacher)):
+def ingest_text_endpoint(
+    req: IngestTextRequest,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    _rbac: Any = Depends(require_coe_or_teacher),
+):
     """Direct Ingestion for written / pasted exam questions from the system."""
     import ingestion as ing
+    _enforce_teacher_subject_scope(authorization, req.subject, req.teacher_username)
     if not req.content or len(req.content.strip()) < 5:
         raise HTTPException(status_code=400, detail="Question content is too short.")
     
@@ -2917,11 +4129,13 @@ class PreviewQuestionsRequest(BaseModel):
     subject: Optional[str] = "Computer Science"
     custom_cos: Optional[List[str]] = None
     paper_mode: Optional[str] = "theory"
+    teacher_username: Optional[str] = None
 
 
 @app.post("/api/v1/preview-questions")
 async def preview_questions_endpoint(
     req: PreviewQuestionsRequest,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
     _rbac: Any = Depends(require_coe_or_teacher),
 ):
     """
@@ -2931,6 +4145,7 @@ async def preview_questions_endpoint(
     Returns preview JSON WITHOUT committing to the vault.
     """
     import ingestion as ing
+    _enforce_teacher_subject_scope(authorization, req.subject, req.teacher_username)
     if not req.content or len(req.content.strip()) < 5:
         raise HTTPException(status_code=400, detail="Question content is too short to preview.")
 
@@ -3020,6 +4235,8 @@ async def preview_upload_endpoint(
     subject: Optional[str] = Form(None),
     custom_cos: Optional[str] = Form(None),
     paper_mode: Optional[str] = Form("theory"),
+    teacher_username: Optional[str] = Form(None),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
     _rbac: Any = Depends(require_coe_or_teacher),
 ):
     """
@@ -3028,6 +4245,7 @@ async def preview_upload_endpoint(
     Performs OCR, text auto-correction, and classification without locking into vault.
     Runs extraction in a threadpool so the main asyncio event loop stays 100% responsive for health checks.
     """
+    _enforce_teacher_subject_scope(authorization, subject, teacher_username)
     upload_list = []
     if files:
         upload_list.extend(files)
@@ -3180,8 +4398,13 @@ class ConfirmVaultRequest(BaseModel):
 
 
 @app.get("/api/v1/teacher/my-submissions")
-def get_teacher_submissions_endpoint(teacher_id: str = "TR-101"):
+def get_teacher_submissions_endpoint(
+    teacher_id: str = "TR-101",
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
+):
     """Fetches ONLY the questions/papers submitted by the specified teacher. Isolated from other teachers."""
+    _ensure_not_operator_token(authorization, x_operator_token)
     import ingestion as ing
     submissions = ing.get_teacher_submissions(teacher_id)
     return {"status": "SUCCESS", "teacher_id": teacher_id, "submissions": submissions}
@@ -3201,6 +4424,7 @@ def get_controller_all_submissions_endpoint(_rbac: Any = Depends(require_coe_or_
 @app.post("/api/v1/confirm-vault")
 def confirm_vault_endpoint(
     req: ConfirmVaultRequest,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
     _rbac: Any = Depends(require_coe_or_teacher),
 ):
     """
@@ -3208,6 +4432,8 @@ def confirm_vault_endpoint(
     Validates questions list, encrypts with AES-256-GCM + RSA-OAEP, stores into vault.db, and purges RAM.
     """
     import ingestion as ing
+
+    _enforce_teacher_subject_scope(authorization, req.subject, req.author_id)
 
     if not req.verified:
         raise HTTPException(
@@ -3409,12 +4635,17 @@ def get_edge_node_module():
 
 
 @app.post("/api/v1/simulate-edge-print")
-def simulate_edge_print(req: EdgePrintRequest):
+def simulate_edge_print(
+    req: EdgePrintRequest,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
+):
     """
     Full Edge Node simulation via API:
     USB token auth → Time-Lock check → RAM sandbox decrypt → Thermal print → os.urandom shred.
     Includes College Header Banner, Section Divisions, and Academic CO Matrix.
     """
+    _ensure_not_operator_token(authorization, x_operator_token)
     en = get_edge_node_module()
     import ingestion as ing
     import gc
@@ -3666,6 +4897,8 @@ def create_print_operator(
     if not req.password or len(req.password) < 4:
         raise HTTPException(status_code=400, detail="Password must be at least 4 characters.")
 
+    _assert_no_conflicting_role(uname, "PRINT_OPERATOR")
+
     pwd_hash = hash_operator_password(req.password)
     sk_buf = _load_active_mlkem_secret_key()
     try:
@@ -3676,6 +4909,18 @@ def create_print_operator(
         gc.collect()
 
     created = _db_create_operator(uname, req.full_name, pwd_hash, wrapped_key_bundle=wrapped_bundle)
+    try:
+        _db_upsert_institute_user({
+            "username": uname,
+            "full_name": req.full_name or uname,
+            "role": "PRINT_OPERATOR",
+            "department_code": "PRINT_ROOM",
+            "password_hash": pwd_hash,
+            "is_active": True,
+            "created_by": "COE",
+        })
+    except Exception:
+        pass
     return {"status": "SUCCESS", "operator": created, **_get_cloud_sync_status()}
 
 
@@ -3698,26 +4943,58 @@ def deactivate_print_operator(
     return {"status": "SUCCESS", "username": username.strip().lower(), "active": False, **_get_cloud_sync_status()}
 
 
+class ReactivateOperatorRequest(BaseModel):
+    reason: str = ""
+
+
 @app.post("/admin/operators/{username}/reactivate")
+@app.post("/api/v1/institute-admin/operators/{username}/reactivate")
 def reactivate_print_operator(
     username: str,
-    _coe: Dict[str, Any] = Depends(require_coe),
+    req: Optional[ReactivateOperatorRequest] = Body(default=None),
+    admin_actor: Dict[str, Any] = Depends(require_institute_admin),
 ):
-    """COE-only route: Reactivate a locked-out Print Operator and reset their security strike counter."""
+    """Institute Admin-ONLY route: Reactivate a locked-out Print Operator, reset strikes, and record reason."""
     import audit_log as _al
 
+    clean_reason = str((req.reason if req else "") or "").strip()
+    if len(clean_reason) < 5:
+        raise HTTPException(
+            status_code=400,
+            detail="A reactivation audit reason (minimum 5 characters) is required.",
+        )
+
     uname = username.strip().lower()
+    existing_op = _db_get_operator(uname)
+    if not existing_op:
+        raise HTTPException(status_code=404, detail=f"Operator '{username}' not found.")
+    previous_strikes = int(existing_op.get("security_violations") or 0)
+
     ok = _db_reactivate_operator(uname)
     if not ok:
         raise HTTPException(status_code=404, detail=f"Operator '{username}' not found.")
     try:
         _al.append_audit_event(
-            "OPERATOR_REACTIVATED",
-            {"operator": uname, "reactivated_by": "COE", "security_violations_reset": 0},
+            "OPERATOR_REACTIVATED_BY_INSTITUTE_ADMIN",
+            {
+                "actor": admin_actor["username"],
+                "target_operator": uname,
+                "previous_strikes": previous_strikes,
+                "reason": clean_reason,
+                "security_violations_reset": 0,
+            },
         )
     except Exception:
         pass
-    return {"status": "SUCCESS", "username": uname, "active": True, "security_violations": 0, **_get_cloud_sync_status()}
+    return {
+        "status": "SUCCESS",
+        "username": uname,
+        "active": True,
+        "security_violations": 0,
+        "previous_strikes": previous_strikes,
+        "reason": clean_reason,
+        **_get_cloud_sync_status(),
+    }
 
 
 class AssignPrintJobRequest(BaseModel):
@@ -3840,10 +5117,15 @@ def operator_login(req: OperatorLoginRequest):
     if not op:
         raise HTTPException(status_code=401, detail="Invalid operator username or password.")
     if not op.get("active", False):
-        raise HTTPException(status_code=403, detail="Print Operator account has been deactivated by COE.")
+        raise HTTPException(status_code=403, detail="Print Operator account is locked/deactivated. Institute Admin reactivation required.")
     if not verify_operator_password(req.password or "", op.get("password_hash", "")):
         raise HTTPException(status_code=401, detail="Invalid operator username or password.")
-    token = create_operator_token(op["username"], op.get("full_name", op["username"]))
+    u_row = _db_get_institute_user(uname)
+    tok_ver = 1
+    if u_row is not None:
+        _validate_user_access_window(u_row, token_claims=None)
+        tok_ver = int(u_row.get("token_version") or 1)
+    token = create_operator_token(op["username"], op.get("full_name", op["username"]), token_version=tok_ver)
     return {
         "status": "SUCCESS",
         "access_token": token,
@@ -4862,6 +6144,7 @@ def execute_operator_print_job(
     from fingerprinting import fingerprint_registry as _fp_reg
     from fingerprinting import pdf_embedder as _fp_emb
 
+    _assert_no_emergency_print_freeze()
     job, sk_buf = _validate_and_unwrap_operator_job(job_id, req.password, operator, allow_statuses=("pending",))
 
     decrypted_text_buffers: List[bytearray] = []
@@ -5227,6 +6510,7 @@ def resume_operator_print_job(
     from fingerprinting import pdf_embedder as _fp_emb
     import audit_log as _al
 
+    _assert_no_emergency_print_freeze()
     job, sk_buf = _validate_and_unwrap_operator_job(
         job_id,
         req.password,
@@ -5432,6 +6716,7 @@ def reprint_jammed_copy(
     from fingerprinting import pdf_embedder as _fp_emb
     import audit_log as _al
 
+    _assert_no_emergency_print_freeze()
     reprint_count = int(req.count or 1)
     if reprint_count < 1 or reprint_count > 3:
         raise HTTPException(status_code=400, detail="Jammed copy reprint count must be between 1 and 3.")
@@ -6081,7 +7366,8 @@ def _authorize_test_paper_preview(
     authorization: Optional[str] = Header(None, alias="Authorization"),
     x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
 ) -> None:
-    """Allows COE admin or the assigned Print Operator (strictly when ALLOW_TEST_PAPER_PREVIEW=1)."""
+    """Allows COE admin or the assigned Print Operator (strictly when ALLOW_TEST_PAPER_PREVIEW=1). Blocks INSTITUTE_ADMIN (403)."""
+    _ensure_not_institute_admin_token(authorization, x_operator_token)
     if not _is_test_paper_preview_enabled():
         raise HTTPException(
             status_code=403,
@@ -6653,6 +7939,1055 @@ def get_security_logs(limit: int = 50, _rbac: Any = Depends(require_coe_or_teach
         "total": len(logs),
         "storage_backend": backend,
         "sync_error": sync_err,
+    }
+
+
+# ── INSTITUTE ADMIN GOVERNANCE, ACCESS CONTROL & WATCHTOWER APIS ──────────────
+
+class InstituteAuthLoginRequest(BaseModel):
+    username: str
+    password: str
+    expected_role: Optional[str] = None
+
+
+class EmergencyFreezeRequest(BaseModel):
+    enabled: bool
+    password: str
+    reason: str = ""
+
+
+class ProvisionUserRequest(BaseModel):
+    username: str
+    full_name: str = ""
+    role: str
+    department_code: str = ""
+    password: str
+    access_valid_from: Optional[str] = None
+    access_valid_until: Optional[str] = None
+
+
+class UpdateUserRequest(BaseModel):
+    full_name: Optional[str] = None
+    department_code: Optional[str] = None
+    is_active: Optional[bool] = None
+    access_valid_from: Optional[str] = None
+    access_valid_until: Optional[str] = None
+
+
+class DepartmentCreateRequest(BaseModel):
+    dept_code: str
+    dept_name: str
+    is_active: bool = True
+
+
+class SubjectAssignmentCreateRequest(BaseModel):
+    username: str
+    dept_code: str
+    subject_name: str
+    semester: str = ""
+
+
+def _blind_vault_counts_summary() -> Dict[str, Any]:
+    """Counts encrypted vault rows grouped by subject/branch WITHOUT decrypting any question text."""
+    by_subject: Dict[str, Dict[str, int]] = {}
+    total_questions = 0
+    seen_qids: set = set()
+
+    if os.path.exists(VAULT_DB_PATH):
+        conn = sqlite3.connect(VAULT_DB_PATH)
+        try:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "encrypted_questions" in tables:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(encrypted_questions)").fetchall()}
+                dept_expr = "COALESCE(department, '')" if "department" in cols else "''"
+                for qid, subj, diff, dept in conn.execute(
+                    f"SELECT question_id, subject, difficulty, {dept_expr} FROM encrypted_questions"
+                ).fetchall():
+                    seen_qids.add(str(qid))
+                    s_name = str(subj or "General").strip() or "General"
+                    d_norm = normalize_difficulty_tier(diff)
+                    bucket = by_subject.setdefault(s_name, {"subject": s_name, "department": str(dept or ""), "total": 0, "easy": 0, "medium": 0, "hard": 0})
+                    bucket["total"] += 1
+                    bucket[d_norm] = bucket.get(d_norm, 0) + 1
+                    total_questions += 1
+            if "questions" in tables:
+                for qid, topic, diff in conn.execute("SELECT qid, topic, difficulty FROM questions").fetchall():
+                    if str(qid) in seen_qids:
+                        continue
+                    seen_qids.add(str(qid))
+                    s_name = str(topic or "General").strip() or "General"
+                    d_norm = normalize_difficulty_tier(diff)
+                    bucket = by_subject.setdefault(s_name, {"subject": s_name, "department": "", "total": 0, "easy": 0, "medium": 0, "hard": 0})
+                    bucket["total"] += 1
+                    bucket[d_norm] = bucket.get(d_norm, 0) + 1
+                    total_questions += 1
+        except Exception as vc_err:
+            logger.warning("Watchtower SQLite blind count error: %s", vc_err)
+        finally:
+            conn.close()
+
+    sb = _create_supabase_client()
+    if sb is not None:
+        try:
+            sb_rows = _fetch_all_supabase_questions(sb, columns="qid, topic, difficulty")
+            for r in sb_rows:
+                qid_s = str(r.get("qid") or "")
+                if qid_s in seen_qids:
+                    continue
+                seen_qids.add(qid_s)
+                s_name = str(r.get("topic") or "General").strip() or "General"
+                d_norm = normalize_difficulty_tier(r.get("difficulty"))
+                bucket = by_subject.setdefault(s_name, {"subject": s_name, "department": "", "total": 0, "easy": 0, "medium": 0, "hard": 0})
+                bucket["total"] += 1
+                bucket[d_norm] = bucket.get(d_norm, 0) + 1
+                total_questions += 1
+        except Exception as sb_vc_err:
+            logger.warning("Watchtower Supabase blind count error: %s", sb_vc_err)
+
+    return {
+        "total_questions": total_questions,
+        "subjects": sorted(by_subject.values(), key=lambda x: x["subject"].lower()),
+    }
+
+
+def _read_all_audit_entries_for_admin(limit: int = 500) -> List[Dict[str, Any]]:
+    import audit_log as _al
+
+    entries, _backend, _err = _al.fetch_cloud_audit_logs(limit=limit)
+    out: List[Dict[str, Any]] = []
+    for e in entries:
+        details = e.get("details") if isinstance(e.get("details"), dict) else {}
+        event_name = str(e.get("event") or e.get("event_type") or "EVENT")
+        actor = str(
+            e.get("actor")
+            or details.get("actor")
+            or details.get("operator")
+            or details.get("reactivated_by")
+            or details.get("author_id")
+            or "SYSTEM"
+        )
+        job_id = str(e.get("job_id") or details.get("job_id") or "")
+        role_hint = str(details.get("role") or "")
+        if not role_hint:
+            if "INSTITUTE" in event_name or "FREEZE" in event_name or "USER_" in event_name or "DEPARTMENT_" in event_name:
+                role_hint = "INSTITUTE_ADMIN"
+            elif "OPERATOR" in event_name or "PRINT_" in event_name or "PRE_PRINT" in event_name:
+                role_hint = "PRINT_OPERATOR"
+            elif "VAULT" in event_name:
+                role_hint = "TEACHER"
+            else:
+                role_hint = "COE"
+        out.append({
+            "id": e.get("id") or e.get("entry_hash"),
+            "timestamp": str(e.get("timestamp") or e.get("created_at") or ""),
+            "event_type": event_name,
+            "actor": actor,
+            "role": role_hint,
+            "job_id": job_id,
+            "details": details,
+            "entry_hash": str(e.get("entry_hash") or ""),
+            "prev_hash": str(e.get("prev_hash") or ""),
+        })
+    return list(reversed(out))
+
+
+@app.post("/api/v1/auth/institute-admin/login")
+@app.post("/api/v1/auth/login")
+def governance_portal_login(req: InstituteAuthLoginRequest):
+    """Authenticates INSTITUTE_ADMIN or provisioned COE/TEACHER/PRINT_OPERATOR accounts against institute_users."""
+    import audit_log as _al
+
+    _ensure_rbac_sqlite_tables()
+    uname = (req.username or "").strip().lower()
+    if not uname or not req.password:
+        raise HTTPException(status_code=400, detail="Username and password are required.")
+
+    u_row = _db_get_institute_user(uname)
+    if not u_row:
+        # Fallback for print_operators created strictly via COE legacy path
+        op = _db_get_operator(uname)
+        if op and verify_operator_password(req.password, op.get("password_hash", "")):
+            if not op.get("active", False):
+                raise HTTPException(status_code=403, detail="Account is deactivated. Institute Admin reactivation required.")
+            if req.expected_role and _canonical_role(req.expected_role) != "PRINT_OPERATOR":
+                raise HTTPException(status_code=403, detail="Role mismatch for this portal.")
+            tok = create_operator_token(uname, op.get("full_name", uname), token_version=1)
+            return {
+                "status": "SUCCESS",
+                "access_token": tok,
+                "token_type": "bearer",
+                "role": "PRINT_OPERATOR",
+                "username": uname,
+                "full_name": op.get("full_name", uname),
+                "department_code": "PRINT_ROOM",
+            }
+        raise HTTPException(status_code=401, detail="Invalid username or password.")
+
+    if not verify_operator_password(req.password, u_row.get("password_hash", "")):
+        raise HTTPException(status_code=401, detail="Invalid username or password.")
+
+    canon_role = _canonical_role(u_row.get("role"))
+    if req.expected_role and _canonical_role(req.expected_role) != canon_role:
+        raise HTTPException(status_code=403, detail=f"Account role '{canon_role}' cannot sign in as '{req.expected_role}'.")
+
+    _validate_user_access_window(u_row, token_claims=None)
+
+    token_role = "operator" if canon_role == "PRINT_OPERATOR" else canon_role
+    if canon_role == "PRINT_OPERATOR":
+        op = _db_get_operator(uname)
+        if op is not None and not op.get("active", False):
+            raise HTTPException(status_code=403, detail="Print Operator account is locked/deactivated. Institute Admin reactivation required.")
+
+    token = create_role_token(
+        username=uname,
+        role=token_role,
+        full_name=u_row.get("full_name", uname),
+        token_version=int(u_row.get("token_version") or 1),
+    )
+    try:
+        _al.append_audit_event(
+            "INSTITUTE_PORTAL_LOGIN" if canon_role == "INSTITUTE_ADMIN" else "USER_LOGIN_SUCCESS",
+            {"actor": uname, "role": canon_role},
+        )
+    except Exception:
+        pass
+
+    return {
+        "status": "SUCCESS",
+        "access_token": token,
+        "token_type": "bearer",
+        "role": canon_role,
+        "username": uname,
+        "full_name": u_row.get("full_name", uname),
+        "department_code": u_row.get("department_code", ""),
+        "token_version": int(u_row.get("token_version") or 1),
+    }
+
+
+@app.get("/api/v1/institute-admin/watchtower")
+def get_institute_watchtower(_admin: Dict[str, Any] = Depends(require_institute_admin)):
+    """Institute Admin Watchtower: live role counts, locked operators, active jobs, blind vault stock, freeze state."""
+    users = _db_list_institute_users()
+    operators = _db_list_operators()
+    jobs = _db_list_all_print_jobs()
+    freeze_ctrl = _db_get_system_control("EMERGENCY_PRINT_FREEZE", "false")
+    freeze_enabled = str(freeze_ctrl.get("control_value") or "false").strip().lower() == "true"
+
+    role_counts: Dict[str, Dict[str, int]] = {
+        "INSTITUTE_ADMIN": {"active": 0, "inactive": 0},
+        "COE": {"active": 0, "inactive": 0},
+        "TEACHER": {"active": 0, "inactive": 0},
+        "PRINT_OPERATOR": {"active": 0, "inactive": 0},
+    }
+    for u in users:
+        r = _canonical_role(u.get("role"))
+        bucket = role_counts.setdefault(r, {"active": 0, "inactive": 0})
+        if u.get("is_active", True):
+            bucket["active"] += 1
+        else:
+            bucket["inactive"] += 1
+
+    locked_operators = [
+        {
+            "username": op["username"],
+            "full_name": op.get("full_name") or op["username"],
+            "active": bool(op.get("active", False)),
+            "security_violations": int(op.get("security_violations") or 0),
+            "created_at": op.get("created_at"),
+        }
+        for op in operators
+        if (not op.get("active", True)) or int(op.get("security_violations") or 0) >= 3
+    ]
+
+    with _LIVE_PRINT_LOCK:
+        live_snap = {k: dict(v) for k, v in _LIVE_PRINT_PROGRESS.items()}
+
+    job_counts = {"pending": 0, "printing": 0, "waiting_for_ram": 0, "completed": 0}
+    for j in jobs:
+        jid = j["job_id"]
+        live_st = str((live_snap.get(jid) or {}).get("status") or j.get("status") or "pending").upper()
+        if live_st == "WAITING_FOR_RAM":
+            job_counts["waiting_for_ram"] += 1
+        elif live_st in ("PRINTING_IN_PROGRESS", "PAUSED"):
+            job_counts["printing"] += 1
+        elif live_st in ("COMPLETED", "PRINTED"):
+            job_counts["completed"] += 1
+        else:
+            job_counts["pending"] += 1
+
+    audit_entries = _read_all_audit_entries_for_admin(limit=120)
+    recent_violations = [
+        e for e in audit_entries
+        if e["event_type"] in (
+            "OPERATOR_WORKSPACE_VIOLATION",
+            "OPERATOR_AUTO_DISABLED_VIOLATION_LIMIT",
+            "INSTITUTE_EMERGENCY_FREEZE_ENABLED",
+            "INSTITUTE_EMERGENCY_FREEZE_DISABLED",
+            "OPERATOR_REACTIVATED_BY_INSTITUTE_ADMIN",
+        )
+    ][:20]
+
+    return {
+        "status": "SUCCESS",
+        "role_counts": role_counts,
+        "locked_operators": locked_operators,
+        "job_counts": job_counts,
+        "vault_stock": _blind_vault_counts_summary(),
+        "recent_violations": recent_violations,
+        "emergency_print_freeze": {
+            "enabled": freeze_enabled,
+            "updated_by": freeze_ctrl.get("updated_by") or "SYSTEM",
+            "updated_at": freeze_ctrl.get("updated_at") or "",
+        },
+        **_get_cloud_sync_status(refresh=False),
+    }
+
+
+@app.post("/api/v1/institute-admin/emergency-freeze")
+def toggle_emergency_print_freeze(
+    req: EmergencyFreezeRequest,
+    admin_actor: Dict[str, Any] = Depends(require_institute_admin),
+):
+    """Toggles EMERGENCY_PRINT_FREEZE after verifying Institute Admin password and audit reason."""
+    import audit_log as _al
+    from edge_node import printer_health as _ph
+
+    u_row = _db_get_institute_user(admin_actor["username"])
+    if not u_row or not verify_operator_password(req.password or "", u_row.get("password_hash", "")):
+        raise HTTPException(status_code=403, detail="Invalid Institute Admin password. Emergency freeze change rejected.")
+
+    clean_reason = str(req.reason or "").strip()
+    if len(clean_reason) < 3:
+        raise HTTPException(status_code=400, detail="A clear reason (minimum 3 characters) is required for emergency freeze changes.")
+
+    val_str = "true" if req.enabled else "false"
+    ctrl = _db_set_system_control("EMERGENCY_PRINT_FREEZE", val_str, admin_actor["username"])
+
+    if req.enabled:
+        with _LIVE_PRINT_LOCK:
+            for ev in _LIVE_ABORT_EVENTS.values():
+                ev.set()
+        try:
+            _ph.purge_printer_spooler(None)
+        except Exception:
+            pass
+
+    event_name = "INSTITUTE_EMERGENCY_FREEZE_ENABLED" if req.enabled else "INSTITUTE_EMERGENCY_FREEZE_DISABLED"
+    try:
+        _al.append_audit_event(
+            event_name,
+            {
+                "actor": admin_actor["username"],
+                "enabled": bool(req.enabled),
+                "reason": clean_reason,
+            },
+        )
+    except Exception:
+        pass
+
+    return {
+        "status": "SUCCESS",
+        "emergency_print_freeze": {
+            "enabled": bool(req.enabled),
+            "updated_by": ctrl.get("updated_by"),
+            "updated_at": ctrl.get("updated_at"),
+            "reason": clean_reason,
+        },
+    }
+
+
+@app.get("/api/v1/institute-admin/users")
+def list_governance_users(_admin: Dict[str, Any] = Depends(require_institute_admin)):
+    users = _db_list_institute_users()
+    return {"status": "SUCCESS", "users": users, "total": len(users), **_get_cloud_sync_status()}
+
+
+@app.post("/api/v1/institute-admin/users")
+def provision_governance_user(
+    req: ProvisionUserRequest,
+    admin_actor: Dict[str, Any] = Depends(require_institute_admin),
+):
+    import audit_log as _al
+    from encryption_engine import crypto_core as _cc
+
+    uname = (req.username or "").strip().lower()
+    if len(uname) < 2 or " " in uname:
+        raise HTTPException(status_code=400, detail="Username must be at least 2 characters with no spaces.")
+    if not req.password or len(req.password) < 4:
+        raise HTTPException(status_code=400, detail="Password must be at least 4 characters.")
+
+    canon_role = _canonical_role(req.role)
+    if canon_role not in ("COE", "TEACHER", "PRINT_OPERATOR"):
+        raise HTTPException(status_code=400, detail="Role must be COE, TEACHER, or PRINT_OPERATOR.")
+
+    _assert_no_conflicting_role(uname, canon_role)
+    if _db_get_institute_user(uname) is not None or (canon_role == "PRINT_OPERATOR" and _db_get_operator(uname) is not None):
+        raise HTTPException(status_code=409, detail=f"Username '{uname}' already exists.")
+
+    pwd_hash = hash_operator_password(req.password)
+    if canon_role == "PRINT_OPERATOR":
+        sk_buf = _load_active_mlkem_secret_key()
+        try:
+            wrapped_bundle = _cc.wrap_private_key(sk_buf, req.password)
+        finally:
+            _cc.scrub_bytearray(sk_buf)
+            del sk_buf
+            gc.collect()
+        _db_create_operator(uname, req.full_name or uname, pwd_hash, wrapped_key_bundle=wrapped_bundle)
+
+    created = _db_upsert_institute_user({
+        "username": uname,
+        "full_name": req.full_name or uname,
+        "role": canon_role,
+        "department_code": req.department_code or "",
+        "password_hash": pwd_hash,
+        "is_active": True,
+        "access_valid_from": req.access_valid_from or None,
+        "access_valid_until": req.access_valid_until or None,
+        "token_version": 1,
+        "created_by": admin_actor["username"],
+    })
+    try:
+        _al.append_audit_event(
+            "USER_PROVISIONED_BY_INSTITUTE_ADMIN",
+            {
+                "actor": admin_actor["username"],
+                "target_user": uname,
+                "role": canon_role,
+                "department_code": req.department_code or "",
+                "access_valid_from": req.access_valid_from,
+                "access_valid_until": req.access_valid_until,
+            },
+        )
+    except Exception:
+        pass
+    return {"status": "SUCCESS", "user": created}
+
+
+@app.patch("/api/v1/institute-admin/users/{username}")
+def update_governance_user(
+    username: str,
+    req: UpdateUserRequest,
+    admin_actor: Dict[str, Any] = Depends(require_institute_admin),
+):
+    import audit_log as _al
+
+    uname = username.strip().lower()
+    existing = _db_get_institute_user(uname)
+    op_row = _db_get_operator(uname)
+    if existing is None and op_row is None:
+        raise HTTPException(status_code=404, detail=f"User '{uname}' not found.")
+
+    if existing is None and op_row is not None:
+        existing = {
+            "user_id": op_row.get("id") or f"USR-{uuid.uuid4().hex[:8].upper()}",
+            "username": uname,
+            "full_name": op_row.get("full_name") or uname,
+            "role": "PRINT_OPERATOR",
+            "department_code": "PRINT_ROOM",
+            "password_hash": op_row.get("password_hash") or "",
+            "is_active": bool(op_row.get("active", True)),
+            "access_valid_from": None,
+            "access_valid_until": None,
+            "token_version": 1,
+            "created_by": "COE",
+            "created_at": op_row.get("created_at"),
+        }
+
+    canon_role = _canonical_role(existing.get("role"))
+    if req.is_active is False and uname == admin_actor["username"].strip().lower():
+        raise HTTPException(status_code=400, detail="Institute Admin cannot deactivate their own active session.")
+
+    if req.is_active is True and canon_role == "PRINT_OPERATOR" and not bool(existing.get("is_active", True)):
+        raise HTTPException(
+            status_code=400,
+            detail="Use POST /api/v1/institute-admin/operators/{username}/reactivate with an audit reason to reactivate Print Operators.",
+        )
+
+    if req.is_active is True:
+        _assert_no_conflicting_role(uname, canon_role)
+
+    updated_payload = dict(existing)
+    if req.full_name is not None:
+        updated_payload["full_name"] = req.full_name.strip() or uname
+    if req.department_code is not None:
+        updated_payload["department_code"] = req.department_code.strip()
+    if req.is_active is not None:
+        updated_payload["is_active"] = bool(req.is_active)
+        if canon_role == "PRINT_OPERATOR" and req.is_active is False:
+            _db_deactivate_operator(uname)
+    if req.access_valid_from is not None:
+        updated_payload["access_valid_from"] = req.access_valid_from or None
+    if req.access_valid_until is not None:
+        updated_payload["access_valid_until"] = req.access_valid_until or None
+
+    saved = _db_upsert_institute_user(updated_payload)
+    try:
+        _al.append_audit_event(
+            "USER_UPDATED_BY_INSTITUTE_ADMIN",
+            {
+                "actor": admin_actor["username"],
+                "target_user": uname,
+                "role": canon_role,
+                "is_active": saved["is_active"],
+                "access_valid_from": saved.get("access_valid_from"),
+                "access_valid_until": saved.get("access_valid_until"),
+            },
+        )
+    except Exception:
+        pass
+    return {"status": "SUCCESS", "user": saved}
+
+
+@app.post("/api/v1/institute-admin/users/{username}/force-logout")
+def force_logout_governance_user(
+    username: str,
+    admin_actor: Dict[str, Any] = Depends(require_institute_admin),
+):
+    import audit_log as _al
+
+    uname = username.strip().lower()
+    existing = _db_get_institute_user(uname)
+    if existing is None:
+        op_row = _db_get_operator(uname)
+        if op_row is None:
+            raise HTTPException(status_code=404, detail=f"User '{uname}' not found.")
+        existing = {
+            "user_id": op_row.get("id") or f"USR-{uuid.uuid4().hex[:8].upper()}",
+            "username": uname,
+            "full_name": op_row.get("full_name") or uname,
+            "role": "PRINT_OPERATOR",
+            "department_code": "PRINT_ROOM",
+            "password_hash": op_row.get("password_hash") or "",
+            "is_active": bool(op_row.get("active", True)),
+            "token_version": 1,
+            "created_by": "COE",
+            "created_at": op_row.get("created_at"),
+        }
+    new_ver = int(existing.get("token_version") or 1) + 1
+    existing["token_version"] = new_ver
+    saved = _db_upsert_institute_user(existing)
+    try:
+        _al.append_audit_event(
+            "USER_FORCE_LOGGED_OUT",
+            {"actor": admin_actor["username"], "target_user": uname, "new_token_version": new_ver},
+        )
+    except Exception:
+        pass
+    return {"status": "SUCCESS", "username": uname, "token_version": new_ver, "user": saved}
+
+
+@app.get("/api/v1/institute-admin/departments")
+def list_governance_departments(_admin: Dict[str, Any] = Depends(require_institute_admin)):
+    depts = _db_list_departments()
+    return {"status": "SUCCESS", "departments": depts}
+
+
+@app.post("/api/v1/institute-admin/departments")
+def upsert_governance_department(
+    req: DepartmentCreateRequest,
+    admin_actor: Dict[str, Any] = Depends(require_institute_admin),
+):
+    import audit_log as _al
+
+    if not req.dept_code.strip() or not req.dept_name.strip():
+        raise HTTPException(status_code=400, detail="dept_code and dept_name are required.")
+    dept = _db_upsert_department(req.dept_code, req.dept_name, is_active=req.is_active)
+    try:
+        _al.append_audit_event(
+            "DEPARTMENT_UPDATED",
+            {"actor": admin_actor["username"], "dept_code": dept["dept_code"], "dept_name": dept["dept_name"]},
+        )
+    except Exception:
+        pass
+    return {"status": "SUCCESS", "department": dept}
+
+
+@app.delete("/api/v1/institute-admin/departments/{dept_code}")
+def delete_governance_department(
+    dept_code: str,
+    admin_actor: Dict[str, Any] = Depends(require_institute_admin),
+):
+    import audit_log as _al
+
+    code = dept_code.strip().upper()
+    ok = _db_delete_department(code)
+    if not ok:
+        raise HTTPException(status_code=404, detail=f"Department '{code}' not found.")
+    try:
+        _al.append_audit_event("DEPARTMENT_DELETED", {"actor": admin_actor["username"], "dept_code": code})
+    except Exception:
+        pass
+    return {"status": "SUCCESS", "dept_code": code, "deleted": True}
+
+
+@app.get("/api/v1/institute-admin/subject-assignments")
+def list_teacher_subject_assignments(
+    username: Optional[str] = None,
+    _admin: Dict[str, Any] = Depends(require_institute_admin),
+):
+    items = _db_list_subject_assignments(username=username)
+    return {"status": "SUCCESS", "assignments": items}
+
+
+@app.post("/api/v1/institute-admin/subject-assignments")
+def create_teacher_subject_assignment(
+    req: SubjectAssignmentCreateRequest,
+    admin_actor: Dict[str, Any] = Depends(require_institute_admin),
+):
+    import audit_log as _al
+
+    if not req.username.strip() or not req.dept_code.strip() or not req.subject_name.strip():
+        raise HTTPException(status_code=400, detail="username, dept_code, and subject_name are required.")
+    row = _db_create_subject_assignment(
+        username=req.username,
+        dept_code=req.dept_code,
+        subject_name=req.subject_name,
+        semester=req.semester,
+        assigned_by=admin_actor["username"],
+    )
+    try:
+        _al.append_audit_event(
+            "TEACHER_SUBJECT_ASSIGNED",
+            {
+                "actor": admin_actor["username"],
+                "teacher": row["username"],
+                "dept_code": row["dept_code"],
+                "subject_name": row["subject_name"],
+                "semester": row["semester"],
+            },
+        )
+    except Exception:
+        pass
+    return {"status": "SUCCESS", "assignment": row}
+
+
+@app.delete("/api/v1/institute-admin/subject-assignments/{assignment_id}")
+def delete_teacher_subject_assignment(
+    assignment_id: str,
+    admin_actor: Dict[str, Any] = Depends(require_institute_admin),
+):
+    import audit_log as _al
+
+    ok = _db_delete_subject_assignment(assignment_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail=f"Assignment '{assignment_id}' not found.")
+    try:
+        _al.append_audit_event("TEACHER_SUBJECT_UNASSIGNED", {"actor": admin_actor["username"], "assignment_id": assignment_id})
+    except Exception:
+        pass
+    return {"status": "SUCCESS", "assignment_id": assignment_id, "deleted": True}
+
+
+class CatalogSubjectCreateRequest(BaseModel):
+    dept_code: str = Field(..., min_length=1, max_length=24)
+    year_label: Optional[str] = Field(default=None, max_length=16)
+    semester: str = Field(..., min_length=1, max_length=32)
+    subject_code: Optional[str] = Field(default=None, max_length=32)
+    subject_name: str = Field(..., min_length=2, max_length=160)
+
+
+class BulkAssignmentItem(BaseModel):
+    dept_code: str = Field(..., min_length=1, max_length=24)
+    semester: str = Field(..., min_length=1, max_length=32)
+    subject_name: str = Field(..., min_length=1, max_length=160)
+
+
+class BulkScopeItem(BaseModel):
+    dept_code: str = Field(..., min_length=1, max_length=24)
+    semester: str = Field(..., min_length=1, max_length=32)
+
+
+class BulkSubjectAssignmentsRequest(BaseModel):
+    username: str = Field(..., min_length=2, max_length=64)
+    assignments: List[BulkAssignmentItem] = Field(default_factory=list)
+    replace_for_selected_scopes: bool = True
+    selected_scopes: List[BulkScopeItem] = Field(default_factory=list)
+
+
+@app.get("/api/v1/institute-admin/catalog-subjects")
+def list_catalog_subjects(
+    dept_codes: Optional[str] = None,
+    semesters: Optional[str] = None,
+    admin_actor: Dict[str, Any] = Depends(require_institute_admin),
+):
+    dept_list = [d.strip() for d in str(dept_codes or "").split(",") if d.strip()] if dept_codes else None
+    sem_list = [s.strip() for s in str(semesters or "").split(",") if s.strip()] if semesters else None
+    items = _db_list_catalog_subjects(dept_codes=dept_list, semesters=sem_list)
+    return {"subjects": items, "count": len(items)}
+
+
+@app.post("/api/v1/institute-admin/catalog-subjects")
+def create_catalog_subject(
+    req: CatalogSubjectCreateRequest,
+    admin_actor: Dict[str, Any] = Depends(require_institute_admin),
+):
+    import audit_log as _al
+
+    created = _db_create_catalog_subject(
+        dept_code=req.dept_code,
+        year_label=req.year_label,
+        semester=req.semester,
+        subject_code=req.subject_code,
+        subject_name=req.subject_name,
+    )
+    try:
+        _al.append_audit_event(
+            "CATALOG_SUBJECT_ADDED",
+            {
+                "actor": admin_actor["username"],
+                "subject_id": created["id"],
+                "dept_code": created["dept_code"],
+                "semester": created["semester"],
+                "subject_name": created["subject_name"],
+            },
+        )
+    except Exception:
+        pass
+    return {"status": "SUCCESS", "subject": created}
+
+
+@app.delete("/api/v1/institute-admin/catalog-subjects/{subject_id}")
+def delete_catalog_subject(
+    subject_id: str,
+    admin_actor: Dict[str, Any] = Depends(require_institute_admin),
+):
+    import audit_log as _al
+
+    ok = _db_delete_catalog_subject(subject_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail=f"Catalog subject '{subject_id}' not found.")
+    try:
+        _al.append_audit_event(
+            "CATALOG_SUBJECT_DELETED",
+            {"actor": admin_actor["username"], "subject_id": subject_id},
+        )
+    except Exception:
+        pass
+    return {"status": "SUCCESS", "id": subject_id, "deleted": True}
+
+
+@app.post("/api/v1/institute-admin/subject-assignments/bulk")
+def bulk_save_teacher_subject_assignments(
+    req: BulkSubjectAssignmentsRequest,
+    admin_actor: Dict[str, Any] = Depends(require_institute_admin),
+):
+    import audit_log as _al
+
+    res = _db_bulk_replace_subject_assignments(
+        username=req.username,
+        assignments=[a.model_dump() for a in req.assignments],
+        replace_for_selected_scopes=req.replace_for_selected_scopes,
+        selected_scopes=[s.model_dump() for s in req.selected_scopes],
+        assigned_by=admin_actor["username"],
+    )
+    try:
+        _al.append_audit_event(
+            "TEACHER_SUBJECT_SCOPE_UPDATED",
+            {
+                "actor": admin_actor["username"],
+                "target_teacher": res["username"],
+                "created_count": res["created_count"],
+                "removed_count": res["removed_count"],
+                "total_active_assignments": res["total_active_assignments"],
+                "selected_scopes": [f"{s.dept_code}:{_normalize_semester_label(s.semester)}" for s in req.selected_scopes],
+            },
+        )
+    except Exception:
+        pass
+    return {"status": "SUCCESS", **res}
+
+
+@app.get("/api/v1/teacher/my-subjects")
+def get_my_teacher_subjects(
+    username: Optional[str] = None,
+    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password"),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    actor: Dict[str, Any] = Depends(require_coe_or_teacher),
+):
+    uname = ""
+    role_out = actor.get("role")
+    full_name = ""
+    tok = _extract_operator_token(authorization, None)
+    if tok:
+        claims = decode_role_token(tok)
+        tok_role = str(claims.get("role") or "")
+        if tok_role not in ("TEACHER", "COE"):
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: Only authenticated TEACHER or COE accounts may query assigned teacher subjects.",
+            )
+        uname = str(claims.get("username") or "").strip().lower()
+        role_out = tok_role
+        full_name = str(claims.get("full_name") or "")
+    elif x_admin_password is not None:
+        role_out = "COE"
+        if username:
+            uname = str(username).strip().lower()
+    else:
+        raise HTTPException(status_code=401, detail="Teacher authentication token required.")
+
+    if uname:
+        u_row = _db_get_institute_user(uname)
+        if u_row and u_row.get("full_name"):
+            full_name = str(u_row.get("full_name"))
+    if not full_name:
+        full_name = uname
+
+    raw_assignments = (
+        [
+            a for a in _db_list_subject_assignments(uname)
+            if bool(a.get("is_active", True))
+        ]
+        if uname
+        else []
+    )
+    raw_assignments.sort(
+        key=lambda a: (
+            str(a.get("dept_code") or "").strip().upper(),
+            _SEMESTER_ORDER.get(_normalize_semester_label(a.get("semester")), 99),
+            str(a.get("subject_name") or "").strip().lower(),
+        )
+    )
+
+    formatted_assignments: List[Dict[str, Any]] = []
+    grouped: Dict[str, Dict[str, Any]] = {}
+    subject_names: List[str] = []
+    seen_names = set()
+    depts_set = set()
+    sems_set = set()
+
+    for a in raw_assignments:
+        dc = str(a.get("dept_code") or "").strip().upper()
+        sem = _normalize_semester_label(a.get("semester"))
+        sname = str(a.get("subject_name") or "").strip()
+        if not sname:
+            continue
+        if dc:
+            depts_set.add(dc)
+        if sem:
+            sems_set.add(sem)
+        label = f"{dc} • {sem} • {sname}" if dc and sem else (f"{dc} • {sname}" if dc else sname)
+        formatted_assignments.append({
+            "id": a.get("id"),
+            "username": a.get("username", uname),
+            "dept_code": dc,
+            "semester": sem,
+            "subject_name": sname,
+            "label": label,
+            "assigned_by": a.get("assigned_by"),
+            "is_active": bool(a.get("is_active", True)),
+            "created_at": a.get("created_at"),
+        })
+        if sname.lower() not in seen_names:
+            seen_names.add(sname.lower())
+            subject_names.append(sname)
+        gkey = f"{dc}|{sem}"
+        if gkey not in grouped:
+            grouped[gkey] = {"dept_code": dc, "semester": sem, "subjects": []}
+        grouped[gkey]["subjects"].append(sname)
+
+    sorted_depts = sorted(depts_set)
+    sorted_sems = sorted(sems_set, key=lambda s: (_SEMESTER_ORDER.get(s, 99), s))
+
+    return {
+        "username": uname or None,
+        "full_name": full_name or None,
+        "role": role_out,
+        "restricted": len(formatted_assignments) > 0,
+        "assignments": formatted_assignments,
+        "departments": sorted_depts,
+        "semesters": sorted_sems,
+        "groups": list(grouped.values()),
+        "subject_names": subject_names,
+    }
+
+
+def _filter_audit_entries(
+    entries: List[Dict[str, Any]],
+    role: Optional[str] = None,
+    actor: Optional[str] = None,
+    event_type: Optional[str] = None,
+    job_id: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    q: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    r_f = (role or "").strip().upper()
+    a_f = (actor or "").strip().lower()
+    e_f = (event_type or "").strip().upper()
+    j_f = (job_id or "").strip().lower()
+    q_f = (q or "").strip().lower()
+    dt_from = _parse_iso_dt(date_from)
+    dt_to = _parse_iso_dt(date_to)
+
+    filtered: List[Dict[str, Any]] = []
+    for item in entries:
+        if r_f and _canonical_role(item.get("role")) != _canonical_role(r_f):
+            continue
+        if a_f and a_f not in str(item.get("actor") or "").lower():
+            continue
+        if e_f and e_f not in str(item.get("event_type") or "").upper():
+            continue
+        if j_f and j_f not in str(item.get("job_id") or "").lower():
+            continue
+        if dt_from or dt_to:
+            ts_dt = _parse_iso_dt(item.get("timestamp"))
+            if ts_dt is None:
+                continue
+            if dt_from and ts_dt < dt_from:
+                continue
+            if dt_to and ts_dt > dt_to:
+                continue
+        if q_f:
+            blob = json.dumps(item, default=str).lower()
+            if q_f not in blob:
+                continue
+        filtered.append(item)
+    return filtered
+
+
+@app.get("/api/v1/institute-admin/audit-logs")
+def get_institute_audit_logs(
+    role: Optional[str] = None,
+    actor: Optional[str] = None,
+    event_type: Optional[str] = None,
+    job_id: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    q: Optional[str] = None,
+    page: int = 1,
+    page_size: int = 25,
+    _admin: Dict[str, Any] = Depends(require_institute_admin),
+):
+    entries = _read_all_audit_entries_for_admin(limit=500)
+    filtered = _filter_audit_entries(entries, role=role, actor=actor, event_type=event_type, job_id=job_id, date_from=date_from, date_to=date_to, q=q)
+    eff_page = max(1, int(page or 1))
+    eff_size = max(1, min(200, int(page_size or 25)))
+    start = (eff_page - 1) * eff_size
+    return {
+        "status": "SUCCESS",
+        "logs": filtered[start:start + eff_size],
+        "total": len(filtered),
+        "page": eff_page,
+        "page_size": eff_size,
+        **_get_cloud_sync_status(),
+    }
+
+
+@app.get("/api/v1/institute-admin/audit-logs/verify")
+def verify_institute_audit_chain(_admin: Dict[str, Any] = Depends(require_institute_admin)):
+    """Executes audit_log.verify_audit_log() across stored local hash-chain entries."""
+    import audit_log as _al
+
+    log_path = _al.DEFAULT_AUDIT_LOG_PATH
+    total_entries = 0
+    if os.path.exists(log_path):
+        with open(log_path, "r", encoding="utf-8") as fh:
+            total_entries = sum(1 for ln in fh if ln.strip())
+
+    try:
+        _al.verify_audit_log(log_path)
+        return {
+            "valid": True,
+            "total_entries": total_entries,
+            "broken_index": None,
+            "detail": f"Chain Verified ({total_entries} Entries, 0 Tampered)",
+        }
+    except ValueError as err:
+        m = re.search(r"at line (\d+)", str(err))
+        broken_idx = int(m.group(1)) if m else 1
+        return {
+            "valid": False,
+            "total_entries": total_entries,
+            "broken_index": broken_idx,
+            "detail": str(err),
+        }
+
+
+@app.get("/api/v1/institute-admin/audit-logs/export")
+def export_institute_audit_logs_csv(
+    role: Optional[str] = None,
+    actor: Optional[str] = None,
+    event_type: Optional[str] = None,
+    job_id: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    q: Optional[str] = None,
+    _admin: Dict[str, Any] = Depends(require_institute_admin),
+):
+    import csv as _csv
+
+    entries = _read_all_audit_entries_for_admin(limit=500)
+    filtered = _filter_audit_entries(entries, role=role, actor=actor, event_type=event_type, job_id=job_id, date_from=date_from, date_to=date_to, q=q)
+    buf = io.StringIO()
+    writer = _csv.writer(buf)
+    writer.writerow(["timestamp", "event_type", "role", "actor", "job_id", "entry_hash", "prev_hash", "details"])
+    for item in filtered:
+        writer.writerow([
+            item.get("timestamp", ""),
+            item.get("event_type", ""),
+            item.get("role", ""),
+            item.get("actor", ""),
+            item.get("job_id", ""),
+            item.get("entry_hash", ""),
+            item.get("prev_hash", ""),
+            json.dumps(item.get("details") or {}, sort_keys=True),
+        ])
+    return Response(
+        content=buf.getvalue().encode("utf-8"),
+        media_type="text/csv",
+        headers={"Content-Disposition": 'attachment; filename="securestamp_audit_compliance.csv"'},
+    )
+
+
+@app.get("/api/v1/institute-admin/stations-forensics")
+def get_institute_stations_and_forensics(_admin: Dict[str, Any] = Depends(require_institute_admin)):
+    """Read-only Print Station job telemetry and Forensic Backtracking summary (zero question text)."""
+    from fingerprinting import fingerprint_registry as _fp_reg
+
+    jobs = _db_list_all_print_jobs()
+    with _LIVE_PRINT_LOCK:
+        live_snap = {k: dict(v) for k, v in _LIVE_PRINT_PROGRESS.items()}
+
+    station_jobs: List[Dict[str, Any]] = []
+    for j in jobs:
+        jid = j["job_id"]
+        live = live_snap.get(jid) or {}
+        station_jobs.append({
+            "job_id": jid,
+            "exam_title": j.get("exam_title") or "",
+            "assigned_operator": j.get("assigned_operator") or "",
+            "status": str(live.get("status") or j.get("status") or "pending"),
+            "copies_completed": int(live.get("copies_completed") if live else j.get("copies_confirmed") or 0),
+            "copies_requested": int(j.get("copies") or 1),
+            "printer_name": str(live.get("printer_name") or ""),
+            "batch_id": str(live.get("batch_id") or j.get("locked_batch_id") or ""),
+            "attempt_number": int(live.get("attempt_number") or 1),
+            "ram_watchdog": live.get("ram_watchdog"),
+            "created_at": j.get("created_at"),
+            "completed_at": j.get("completed_at"),
+        })
+
+    investigations_raw = _fp_reg.list_forensic_investigations(limit=50, db_path=VAULT_DB_PATH)
+    investigations = [
+        {
+            "investigation_id": inv.get("investigation_id"),
+            "original_filename": inv.get("original_filename"),
+            "file_type": inv.get("file_type"),
+            "verification_status": inv.get("verification_status"),
+            "confidence_score": float(inv.get("confidence_score") or 0.0),
+            "matched_batch_id": inv.get("matched_batch_id"),
+            "matched_fingerprint_id": inv.get("matched_fingerprint_id"),
+            "investigator_id": inv.get("investigator_id"),
+            "created_at": inv.get("created_at"),
+        }
+        for inv in investigations_raw
+    ]
+    return {
+        "status": "SUCCESS",
+        "station_jobs": station_jobs,
+        "investigations": investigations,
     }
 
 
