@@ -113,6 +113,7 @@ class ExamPaperPDF(FPDF):
         show_qp_code_label: bool = False,
         document_control_code: str = "",
         center_watermark_b64: Optional[str] = None,
+        page_border_style: str = "NO_BORDER",
         *args,
         **kwargs,
     ):
@@ -125,6 +126,7 @@ class ExamPaperPDF(FPDF):
         self.show_qp_code_label = bool(show_qp_code_label)
         self.document_control_code = _sanitize_text(str(document_control_code or "").strip())
         self.center_watermark_b64 = center_watermark_b64
+        self.page_border_style = str(page_border_style or "NO_BORDER").upper()
         self.set_left_margin(15)
         self.set_right_margin(15)
         self.set_top_margin(25 if reserve_fingerprint_zones else 15)
@@ -133,6 +135,22 @@ class ExamPaperPDF(FPDF):
         self.set_auto_page_break(auto=True, margin=bottom_margin)
 
     def header(self):
+        if self.page_border_style == "COMPLETE_BORDER":
+            orig_x, orig_y = self.get_x(), self.get_y()
+            self.set_line_width(0.45)
+            self.set_draw_color(30, 41, 59)
+            # Clean outer A4 page frame inset cleanly inside fiducials (9mm / 200mm) and margin watermarks
+            self.rect(12.0, 2.0, 185.5, 282.0)
+            self.set_xy(orig_x, orig_y)
+        elif self.page_border_style == "PARTIAL_BORDER":
+            orig_x, orig_y = self.get_x(), self.get_y()
+            self.set_line_width(0.45)
+            self.set_draw_color(51, 65, 85)
+            self.line(11.5, 24.5, 198.5, 24.5)
+            self.line(11.5, 275.0, 198.5, 275.0)
+            self.line(11.5, 24.5, 11.5, 155.0)
+            self.line(198.5, 145.0, 198.5, 275.0)
+            self.set_xy(orig_x, orig_y)
         if self.center_watermark_b64:
             orig_x, orig_y = self.get_x(), self.get_y()
             _render_ram_center_watermark(self, self.center_watermark_b64)
@@ -202,6 +220,95 @@ def block_h(pdf: FPDF, text: str, w: float, lh: float) -> float:
     except Exception:
         lines = max(1, math.ceil(pdf.get_string_width(text) / max(1.0, w)))
         return float(lines * lh)
+
+
+def _draw_modulated_wrapped_text(
+    pdf: FPDF,
+    x: float,
+    y: float,
+    w: float,
+    lh: float,
+    text: str,
+    word_bits: Optional[List[int]] = None,
+    slot_cursor: Optional[List[int]] = None,
+) -> float:
+    """
+    Renders wrapped text at (x, y) using fpdf2's line breaker. When word_bits is
+    supplied, applies zero-net-width Left-Half vs Right-Half word-spacing
+    modulation (+d left / -d right, or inverse) per line while keeping all
+    wrapped lines right-justified to x + w, preserving layout & line breaks.
+    """
+    if not word_bits:
+        pdf.set_xy(x, y)
+        pdf.multi_cell(w, lh, text)
+        return float(pdf.get_y())
+
+    wrap_w = max(22.0, float(w))
+    cm = float(getattr(pdf, "c_margin", 0.0) or 0.0)
+    try:
+        lines = list(pdf.multi_cell(wrap_w, lh, text, dry_run=True, output="LINES"))
+    except Exception:
+        lines = []
+    if not lines:
+        pdf.set_xy(x, y)
+        pdf.multi_cell(w, lh, text)
+        return float(pdf.get_y())
+
+    inner_x = float(x) + cm
+    inner_w = max(18.0, wrap_w - 2.0 * cm)
+    cur_y = float(y)
+    cursor = slot_cursor if slot_cursor is not None else [0]
+    space_w = float(pdf.get_string_width(" "))
+    n_lines = len(lines)
+    try:
+        pdf.c_margin = 0.0
+        for li, line_str in enumerate(lines):
+            words = line_str.split(" ")
+            n_gaps = len(words) - 1
+            if n_gaps < 1:
+                pdf.set_xy(inner_x, cur_y)
+                pdf.cell(max(1.0, inner_w), lh, line_str)
+                cur_y += float(lh)
+                continue
+
+            is_last = (li == n_lines - 1)
+            words_w = sum(float(pdf.get_string_width(wd)) for wd in words)
+            base_gap = space_w
+            if not is_last:
+                j_gap = (inner_w - words_w) / float(n_gaps)
+                if 0.72 <= j_gap <= 4.50:
+                    base_gap = j_gap
+
+            cur_x = inner_x
+            if n_gaps >= 2:
+                line_bit = int(word_bits[cursor[0] % len(word_bits)])
+                cursor[0] += 1
+                sign = 1.0 if line_bit == 1 else -1.0
+                d = min(0.28, max(0.16, (base_gap - 0.56) * 0.92))
+                half = n_gaps // 2
+            else:
+                sign = 0.0
+                d = 0.0
+                half = 0
+
+            for wi, wd in enumerate(words):
+                ww = float(pdf.get_string_width(wd))
+                if wd:
+                    pdf.set_xy(cur_x, cur_y)
+                    pdf.cell(ww + 0.12, lh, wd)
+                if wi < n_gaps:
+                    if wi < half:
+                        gap_w = base_gap + sign * d
+                    elif wi >= n_gaps - half:
+                        gap_w = base_gap - sign * d
+                    else:
+                        gap_w = base_gap
+                    cur_x += ww + max(0.42, gap_w)
+            cur_y += float(lh)
+    finally:
+        pdf.c_margin = cm
+    pdf.set_xy(x, cur_y)
+    return cur_y
 
 
 def _render_shrink_or_wrap_header(
@@ -452,7 +559,10 @@ def _render_exam_pdf_obj(
     reserve_fingerprint_zones: bool = True,
     question_gap_deltas: Optional[List[float]] = None,
     question_indent_deltas: Optional[List[float]] = None,
+    question_line_height_deltas: Optional[List[float]] = None,
+    question_word_spacing_bits: Optional[List[int]] = None,
     pattern_blueprint: Optional[Dict[str, Any]] = None,
+    rendered_regions_out: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[ExamPaperPDF, str, int]:
     """
     Shared internal renderer producing an ExamPaperPDF object in RAM.
@@ -515,8 +625,11 @@ def _render_exam_pdf_obj(
     use_pattern_layout = bool(blueprint or job.get("layout_options") or header_photo_b64 or has_pattern_sections)
     instr_heading = str(meta.get("instructions_heading") or ("Note :-" if use_pattern_layout else "Instructions:")).strip()
     border_style = str(layout_opts.get("border_style") or ("TABLE_GRID" if use_pattern_layout else "NO_BORDER")).strip().upper()
-    if border_style not in ("TABLE_GRID", "NO_BORDER"):
-        border_style = "TABLE_GRID"
+    if border_style in ("FULL_BORDER", "PAGE_BORDER"):
+        border_style = "COMPLETE_BORDER"
+    if border_style not in ("TABLE_GRID", "NO_BORDER", "COMPLETE_BORDER", "PARTIAL_BORDER"):
+        border_style = "TABLE_GRID" if use_pattern_layout else "NO_BORDER"
+    num_columns = 2 if int(layout_opts.get("columns") or job.get("columns") or 1) == 2 else 1
     show_blooms = bool(layout_opts.get("show_blooms_column", False))
     show_co = bool(layout_opts.get("show_co_column", False))
     label_style = str(layout_opts.get("sub_question_label_style") or "LOWER_PAREN").strip().upper()
@@ -564,6 +677,7 @@ def _render_exam_pdf_obj(
         show_qp_code_label=show_qp_code_label,
         document_control_code=document_control_code,
         center_watermark_b64=center_watermark_b64,
+        page_border_style=border_style,
         orientation="P",
         unit="mm",
         format=pdf_paper_format,
@@ -575,9 +689,50 @@ def _render_exam_pdf_obj(
 
     rendered_question_count = 0
 
+    def _record_region(
+        q_obj: Dict[str, Any],
+        q_lbl: str,
+        pg: int,
+        y0: float,
+        y1: float,
+        mode_name: str,
+        x_l_override: Optional[float] = None,
+        x_r_override: Optional[float] = None,
+        col_index: int = 0,
+    ) -> None:
+        if rendered_regions_out is None:
+            return
+        seq = len(rendered_regions_out) + 1
+        qid = str(q_obj.get("question_id") or q_obj.get("qid") or f"Q-{seq}").strip()
+        rendered_regions_out.append({
+            "q_seq": seq,
+            "question_id": qid,
+            "question_label": str(q_lbl).strip(),
+            "page": int(pg),
+            "y_row_mm": round(float(y0), 3),
+            "y_bot_mm": round(float(y1), 3),
+            "y_mid_mm": round(float(y0) + 2.6, 3),
+            "x_l_mm": round(float(pdf.l_margin if x_l_override is None else x_l_override), 3),
+            "x_r_mm": round(float((pdf.w - pdf.r_margin) if x_r_override is None else x_r_override), 3),
+            "col_index": int(col_index),
+            "layout_mode": mode_name,
+        })
+
     for copy_idx in range(copies):
         pdf.add_page()
         epw = pdf.epw
+        word_slot_cursor = [0]
+
+        def _q_lh(q_num_idx: int) -> float:
+            if not question_line_height_deltas:
+                return LH
+            d = float(question_line_height_deltas[(max(1, q_num_idx) - 1) % len(question_line_height_deltas)])
+            return max(4.6, LH + d)
+
+        def _q_gap_delta(q_num_idx: int) -> float:
+            if not question_gap_deltas:
+                return 0.0
+            return float(question_gap_deltas[(max(1, q_num_idx) - 1) % len(question_gap_deltas)])
 
         # Optional custom RAM-only header photo (side-by-side left of top-right QR box [y=3..24mm])
         if header_photo_b64:
@@ -730,8 +885,9 @@ def _render_exam_pdf_obj(
                     pdf.set_font(body_font, "", 10.0)
                     q_area_w = (col_widths.get("sub", 0.0) + col_widths["questions"]) if split_sub_col else col_widths["questions"]
                     body_w = q_area_w - (4.0 if border_style == "TABLE_GRID" else 2.0)
-                    text_h = block_h(pdf, q_text_sanitized, body_w, LH)
-                    row_h = max(LH + 3.0, text_h + 3.0)
+                    eff_lh_s = _q_lh(q_global_idx)
+                    text_h = block_h(pdf, q_text_sanitized, body_w, eff_lh_s)
+                    row_h = max(eff_lh_s + 3.0, text_h + 3.0)
 
                     if pdf.get_y() + row_h > pdf.page_break_trigger:
                         pdf.add_page()
@@ -743,11 +899,19 @@ def _render_exam_pdf_obj(
                         pdf.set_font(body_font, "B", 10.0)
                         pdf.set_text_color(15, 23, 42)
                         pdf.set_xy(pdf.l_margin, y_row + 1.5)
-                        pdf.cell(col_widths["qno"], LH, q_no, align="C")
+                        pdf.cell(col_widths["qno"], eff_lh_s, q_no, align="C")
 
                         pdf.set_font(body_font, "", 10.0)
-                        pdf.set_xy(pdf.l_margin + col_widths["qno"] + 2.0, y_row + 1.5)
-                        pdf.multi_cell(body_w, LH, q_text_sanitized)
+                        _draw_modulated_wrapped_text(
+                            pdf,
+                            pdf.l_margin + col_widths["qno"] + 2.0,
+                            y_row + 1.5,
+                            body_w,
+                            eff_lh_s,
+                            q_text_sanitized,
+                            word_bits=question_word_spacing_bits,
+                            slot_cursor=word_slot_cursor,
+                        )
                         y_bot = max(y_row + row_h, pdf.get_y() + 1.5)
 
                         pdf.set_font(body_font, "B", 9.5)
@@ -775,6 +939,8 @@ def _render_exam_pdf_obj(
                             split_sub_col=split_sub_col,
                             skip_vertical_after={"sub"} if split_sub_col else None,
                         )
+                        if copy_idx == 0:
+                            _record_region(q, q_no, pdf.page_no(), y_row + 1.5, y_bot, "TABLE_GRID")
                         pdf.set_xy(pdf.l_margin, y_bot)
                     else:
                         pdf.ln(2.0)
@@ -788,9 +954,21 @@ def _render_exam_pdf_obj(
                         pdf.set_xy(pdf.l_margin + epw - right_meta_w, y_row + 2.0)
                         pdf.cell(right_meta_w, LH, right_lbl, align="R")
                         pdf.set_font(body_font, "", 10.0)
-                        pdf.set_xy(pdf.l_margin + 16.0, y_row + 2.0)
-                        pdf.multi_cell(epw - 16.0 - right_meta_w - 2.0, LH, q_text_sanitized)
-                        pdf.set_xy(pdf.l_margin, max(pdf.get_y(), y_row + LH + 2.0) + 2.5)
+                        nb_w = epw - 16.0 - right_meta_w - 2.0
+                        _draw_modulated_wrapped_text(
+                            pdf,
+                            pdf.l_margin + 16.0,
+                            y_row + 2.0,
+                            nb_w,
+                            eff_lh_s,
+                            q_text_sanitized,
+                            word_bits=question_word_spacing_bits,
+                            slot_cursor=word_slot_cursor,
+                        )
+                        y_end_nb = max(pdf.get_y(), y_row + eff_lh_s + 2.0)
+                        if copy_idx == 0:
+                            _record_region(q, q_no, pdf.page_no(), y_row + 2.0, y_end_nb, "NO_BORDER")
+                        pdf.set_xy(pdf.l_margin, y_end_nb + max(2.1, 2.5 + _q_gap_delta(q_global_idx)))
 
                     q_global_idx += 1
                     rendered_question_count += 1
@@ -873,6 +1051,8 @@ def _render_exam_pdf_obj(
                                 skip_vertical_after={"sub"} if split_sub_col else None,
                             )
                             pdf.set_xy(pdf.l_margin, y_bot)
+                            if copy_idx == 0:
+                                _record_region(q, f"{q_no}({idx_n + 1})", pdf.page_no(), y_row + 1.5, y_bot, "TABLE_GRID")
                             q_global_idx += 1
                             rendered_question_count += 1
 
@@ -903,7 +1083,7 @@ def _render_exam_pdf_obj(
                         pdf.cell(epw - 34.0, 5.5, f"{q_no}  {note_header_txt}", align="L", new_x="RIGHT", new_y="TOP")
                         pdf.cell(34.0, 5.5, f"[{marks_lbl}M{bl_suffix}]", align="R", new_x="LMARGIN", new_y="NEXT")
                         pdf.ln(1.0)
-                        for q, n_txt in zip(sec_qs, item_texts):
+                        for sn_i, (q, n_txt) in enumerate(zip(sec_qs, item_texts), 1):
                             co_tag = _sanitize_text(str(q.get("co_mapping") or q.get("co") or f"CO{((q_global_idx - 1) % 4) + 1}").strip().upper())
                             y_row = pdf.get_y()
                             if show_co:
@@ -913,7 +1093,10 @@ def _render_exam_pdf_obj(
                             pdf.set_font(body_font, "", 10.0)
                             pdf.set_xy(pdf.l_margin + 10.0, y_row)
                             pdf.multi_cell(epw - (34.0 if show_co else 12.0), LH, n_txt)
-                            pdf.set_xy(pdf.l_margin, max(pdf.get_y(), y_row + LH) + 2.0)
+                            y_end_sn = max(pdf.get_y(), y_row + LH)
+                            if copy_idx == 0:
+                                _record_region(q, f"{q_no}({sn_i})", pdf.page_no(), y_row, y_end_sn, "NO_BORDER")
+                            pdf.set_xy(pdf.l_margin, y_end_sn + 2.0)
                             q_global_idx += 1
                             rendered_question_count += 1
                     continue
@@ -1008,8 +1191,9 @@ def _render_exam_pdf_obj(
 
                     pdf.set_font(body_font, "", 10.0)
                     body_w = col_widths["questions"] - (4.0 if border_style == "TABLE_GRID" else 2.0)
-                    text_h = block_h(pdf, q_text_sanitized, body_w, LH)
-                    row_h = max(LH + 3.0, text_h + 3.0)
+                    eff_lh_sub = _q_lh(q_global_idx)
+                    text_h = block_h(pdf, q_text_sanitized, body_w, eff_lh_sub)
+                    row_h = max(eff_lh_sub + 3.0, text_h + 3.0)
 
                     if pdf.get_y() + row_h > pdf.page_break_trigger:
                         if merged_qno_top is not None:
@@ -1040,8 +1224,16 @@ def _render_exam_pdf_obj(
                             q_x = pdf.l_margin + col_widths["qno"]
 
                         pdf.set_font(body_font, "", 10.0)
-                        pdf.set_xy(q_x + 2.0, y_row + 1.5)
-                        pdf.multi_cell(body_w, LH, q_text_sanitized)
+                        _draw_modulated_wrapped_text(
+                            pdf,
+                            q_x + 2.0,
+                            y_row + 1.5,
+                            body_w,
+                            eff_lh_sub,
+                            q_text_sanitized,
+                            word_bits=question_word_spacing_bits,
+                            slot_cursor=word_slot_cursor,
+                        )
                         y_bot = max(y_row + row_h, pdf.get_y() + 1.5)
 
                         pdf.set_font(body_font, "B", 9.5)
@@ -1070,6 +1262,8 @@ def _render_exam_pdf_obj(
                             split_sub_col=split_sub_col,
                             skip_bottom_cols=skip_b,
                         )
+                        if copy_idx == 0:
+                            _record_region(q, f"{q_no}({raw_sp_lbl})", pdf.page_no(), y_row + 1.5, y_bot, "TABLE_GRID")
                         pdf.set_xy(pdf.l_margin, y_bot)
                     else:
                         pdf.set_font(body_font, "B", 10.0)
@@ -1088,9 +1282,21 @@ def _render_exam_pdf_obj(
                         pdf.cell(right_meta_w, LH, right_lbl, align="R")
 
                         pdf.set_font(body_font, "", 10.0)
-                        pdf.set_xy(pdf.l_margin + 16.0, y_row)
-                        pdf.multi_cell(epw - 16.0 - right_meta_w - 2.0, LH, q_text_sanitized)
-                        pdf.set_xy(pdf.l_margin, max(pdf.get_y(), y_row + LH) + 2.5)
+                        sub_nb_w = epw - 16.0 - right_meta_w - 2.0
+                        _draw_modulated_wrapped_text(
+                            pdf,
+                            pdf.l_margin + 16.0,
+                            y_row,
+                            sub_nb_w,
+                            eff_lh_sub,
+                            q_text_sanitized,
+                            word_bits=question_word_spacing_bits,
+                            slot_cursor=word_slot_cursor,
+                        )
+                        y_end_sub = max(pdf.get_y(), y_row + eff_lh_sub)
+                        if copy_idx == 0:
+                            _record_region(q, f"{q_no}({raw_sp_lbl})", pdf.page_no(), y_row, y_end_sub, "NO_BORDER")
+                        pdf.set_xy(pdf.l_margin, y_end_sub + 2.5 + max(0.0, _q_gap_delta(q_global_idx) * 0.5))
 
                     q_global_idx += 1
                     rendered_question_count += 1
@@ -1169,6 +1375,67 @@ def _render_exam_pdf_obj(
             pdf.line(pdf.l_margin, pdf.get_y(), pdf.l_margin + epw, pdf.get_y())
             pdf.ln(3)
 
+            if num_columns == 2:
+                # Two-column layout: Left [15..100mm], Right [110..195mm], paired vertically with clean 10mm gutter
+                col_w = (epw - 10.0) / 2.0  # 85.0mm each
+                lbl_w = 10.0
+                mk_w = 14.0
+                body_w2 = col_w - lbl_w - mk_w - 1.5
+                for pair_start in range(0, len(sec_questions), 2):
+                    pair_qs = sec_questions[pair_start : pair_start + 2]
+                    col_heights: List[float] = []
+                    col_texts: List[str] = []
+                    for q in pair_qs:
+                        qt = _sanitize_text(str(q.get("text", "")).strip())
+                        col_texts.append(qt)
+                        pdf.set_font(body_font, "", 9.5)
+                        col_heights.append(max(LH, block_h(pdf, qt, body_w2, LH)))
+                    row_need = max(col_heights) + GAP + 1.5
+                    if pdf.get_y() + row_need > pdf.page_break_trigger:
+                        pdf.add_page()
+                    y_row = pdf.get_y()
+                    pg_cur = pdf.page_no()
+                    y_end_pair = y_row + max(col_heights)
+                    for c_idx, (q, qt, ch) in enumerate(zip(pair_qs, col_texts, col_heights)):
+                        col_x0 = pdf.l_margin + (c_idx * (col_w + 10.0))
+                        col_x1 = col_x0 + col_w
+                        q_lbl = f"Q{q_idx_global}."
+                        q_marks = q.get("marks", 5)
+                        pdf.set_font(body_font, "B", 9.5)
+                        pdf.set_text_color(10, 10, 10)
+                        pdf.set_xy(col_x0, y_row)
+                        pdf.cell(lbl_w, LH, q_lbl, align="L")
+                        pdf.set_xy(col_x1 - mk_w, y_row)
+                        pdf.cell(mk_w, LH, f"[{q_marks:02d}M]", align="R")
+                        pdf.set_font(body_font, "", 9.5)
+                        _draw_modulated_wrapped_text(
+                            pdf,
+                            col_x0 + lbl_w,
+                            y_row,
+                            body_w2,
+                            _q_lh(q_idx_global),
+                            qt,
+                            word_bits=question_word_spacing_bits,
+                            slot_cursor=word_slot_cursor,
+                        )
+                        y_item_bot = max(y_row + _q_lh(q_idx_global), pdf.get_y())
+                        if copy_idx == 0:
+                            _record_region(
+                                q,
+                                f"Q{q_idx_global}",
+                                pg_cur,
+                                y_row,
+                                y_item_bot,
+                                "TWO_COLUMN",
+                                x_l_override=col_x0,
+                                x_r_override=col_x1,
+                                col_index=c_idx,
+                            )
+                        q_idx_global += 1
+                        rendered_question_count += 1
+                    pdf.set_xy(pdf.l_margin, y_end_pair + GAP)
+                continue
+
             for q in sec_questions:
                 q_marks = q.get("marks", 5)
                 q_text = str(q.get("text", "")).strip()
@@ -1185,11 +1452,12 @@ def _render_exam_pdf_obj(
                     else 0.0
                 )
                 eff_indent = max(9.0, 12.0 + indent_delta)
+                eff_lh = _q_lh(q_idx_global)
                 eff_gap = max(2.5, GAP + gap_delta)
                 body_col_w = epw - eff_indent - MARKS_COL_W
                 pdf.set_font(body_font, "", 10.5)
-                text_h = block_h(pdf, q_text_sanitized, body_col_w, LH)
-                need = max(LH, text_h) + eff_gap
+                text_h = block_h(pdf, q_text_sanitized, body_col_w, eff_lh)
+                need = max(eff_lh, text_h) + eff_gap
 
                 if pdf.get_y() + need > pdf.page_break_trigger:
                     pdf.add_page()
@@ -1209,11 +1477,21 @@ def _render_exam_pdf_obj(
                 pdf.cell(MARKS_COL_W, LH, marks_label, align="R")
 
                 pdf.set_font(body_font, "", 10.5)
-                pdf.set_xy(pdf.l_margin + eff_indent, y_row)
-                pdf.multi_cell(body_col_w, LH, q_text_sanitized)
+                _draw_modulated_wrapped_text(
+                    pdf,
+                    pdf.l_margin + eff_indent,
+                    y_row,
+                    body_col_w,
+                    eff_lh,
+                    q_text_sanitized,
+                    word_bits=question_word_spacing_bits,
+                    slot_cursor=word_slot_cursor,
+                )
                 page_end_text = pdf.page_no()
 
-                y_after_body = max(pdf.get_y(), y_row + LH)
+                y_after_body = max(pdf.get_y(), y_row + eff_lh)
+                if copy_idx == 0:
+                    _record_region(q, f"Q{q_idx_global}", page_end_text, y_row, y_after_body, "STANDARD")
                 pdf.set_xy(pdf.l_margin, y_after_body)
                 pdf.ln(eff_gap)
                 pdf.set_x(pdf.l_margin)
@@ -1247,7 +1525,10 @@ def build_exam_pdf_in_memory(
     reserve_fingerprint_zones: bool = True,
     question_gap_deltas: Optional[List[float]] = None,
     question_indent_deltas: Optional[List[float]] = None,
+    question_line_height_deltas: Optional[List[float]] = None,
+    question_word_spacing_bits: Optional[List[int]] = None,
     pattern_blueprint: Optional[Dict[str, Any]] = None,
+    rendered_regions_out: Optional[List[Dict[str, Any]]] = None,
 ) -> bytearray:
     """
     Renders the formatted exam paper via fpdf2 directly into a mutable bytearray
@@ -1261,7 +1542,10 @@ def build_exam_pdf_in_memory(
         reserve_fingerprint_zones=reserve_fingerprint_zones,
         question_gap_deltas=question_gap_deltas,
         question_indent_deltas=question_indent_deltas,
+        question_line_height_deltas=question_line_height_deltas,
+        question_word_spacing_bits=question_word_spacing_bits,
         pattern_blueprint=pattern_blueprint,
+        rendered_regions_out=rendered_regions_out,
     )
     raw_out = pdf.output()
     buf = bytearray(raw_out)

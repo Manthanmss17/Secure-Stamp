@@ -132,7 +132,7 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
   const [printerCaps, setPrinterCaps] = useState({
     gdi_ready: true,
     sumatra_ready: false,
-    experimental_text_watermark_enabled: true,
+    experimental_text_watermark_enabled: false,
     test_preview_enabled: false,
   });
   const [opPreviewJobId, setOpPreviewJobId] = useState('');
@@ -414,7 +414,7 @@ function PrintOperatorPortal({ user, serverOnline, onLogout }) {
         pwd,
         targetPrinter,
         null,
-        true,
+        Boolean(printerCaps?.experimental_text_watermark_enabled ?? true),
         Boolean(usePreviewOnly),
         attestation
       );
@@ -11521,11 +11521,77 @@ function QueuedPrintJobsTab({ serverOnline, addLog, onGoToEdge }) {
 // ── FORENSIC BACKTRACKING ENGINE TAB (DOCUMENT FINGERPRINTING & TRACE) ────────
 const FORENSIC_STATUS_STYLE = {
   VERIFIED: { bg: '#ECFDF5', color: '#047857', border: '#6EE7B7', label: 'VERIFIED' },
-  PROBABLE_MATCH: { bg: '#EFF6FF', color: '#1D4ED8', border: '#93C5FD', label: 'PROBABLE_MATCH' },
-  MULTIPLE_CANDIDATES: { bg: '#FEF3C7', color: '#B45309', border: '#FCD34D', label: 'MULTIPLE_CANDIDATES' },
-  INVALID_OR_TAMPERED: { bg: '#FFF1F2', color: '#BE123C', border: '#FDA4AF', label: 'INVALID_OR_TAMPERED' },
-  UNIDENTIFIED: { bg: '#F1F5F9', color: '#475569', border: '#CBD5E1', label: 'UNIDENTIFIED' },
+  UNIDENTIFIED: { bg: '#F8FAFC', color: '#475569', border: '#CBD5E1', label: 'UNIDENTIFIED' },
 };
+
+function formatStoredPrintDateTime(rawTs) {
+  if (!rawTs || typeof rawTs !== 'string' || !rawTs.trim()) {
+    return { print_date: 'Not Available', print_time: 'Not Available' };
+  }
+  let s = rawTs.trim();
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(s)) {
+    s = `${s.replace(' ', 'T')}Z`;
+  } else if (/^\d{4}-\d{2}-\d{2} /.test(s)) {
+    s = s.replace(' ', 'T');
+  }
+  const parsed = new Date(s);
+  if (Number.isNaN(parsed.getTime())) {
+    return { print_date: 'Not Available', print_time: 'Not Available' };
+  }
+  const printDate = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }).format(parsed);
+  const printTime = `${new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kolkata',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).format(parsed)} IST`;
+  return { print_date: printDate, print_time: printTime };
+}
+
+function resolveFinalAttribution(report) {
+  if (!report) return null;
+  if (report.final_attribution && typeof report.final_attribution === 'object') {
+    const fa = report.final_attribution;
+    if (fa.attributed && (!fa.print_date || !fa.print_time)) {
+      const fb = formatStoredPrintDateTime(fa.print_timestamp || report.original_batch?.completed_at || report.original_batch?.original_batch_timestamp);
+      return { ...fa, print_date: fa.print_date || fb.print_date, print_time: fa.print_time || fb.print_time };
+    }
+    return fa;
+  }
+  const attributed = (report.verification_status === 'VERIFIED' || report.verification_status === 'PROBABLE_MATCH') && Boolean(report.original_batch);
+  if (!attributed) {
+    return {
+      attributed: false,
+      status: 'UNIDENTIFIED',
+      message: 'Unable to establish reliable attribution.',
+      print_date: 'Not Available',
+      print_time: 'Not Available',
+    };
+  }
+  const batch = report.original_batch || {};
+  const ext = report.fingerprint_extraction || {};
+  const completedAtt = Array.isArray(batch.attempts) ? [...batch.attempts].reverse().find(a => a?.completed_at)?.completed_at : null;
+  const dt = formatStoredPrintDateTime(batch.completed_at || completedAtt || batch.original_batch_timestamp);
+  return {
+    attributed: true,
+    status: 'VERIFIED',
+    message: 'VERIFIED',
+    exam_id: batch.job_id || undefined,
+    exam_title: batch.exam_title && batch.exam_title !== 'Unknown' ? batch.exam_title : undefined,
+    subject: batch.subject && batch.subject !== 'Unknown' ? batch.subject : undefined,
+    batch_id: batch.batch_id || ext.batch_id || undefined,
+    printer_id: batch.printer_id || undefined,
+    fingerprint_id: batch.fingerprint_id || ext.fingerprint_id || undefined,
+    print_date: dt.print_date,
+    print_time: dt.print_time,
+  };
+}
 
 function ForensicBacktrackingTab({ serverOnline, addLog, currentUser }) {
   const [adminPassword, setAdminPassword] = useState('1234');
@@ -11595,7 +11661,7 @@ function ForensicBacktrackingTab({ serverOnline, addLog, currentUser }) {
     setTracing(true);
     setErrorMsg('');
     setTraceProgress(12);
-    setTraceStage('Uploading artifact & enhancing image quality (brightness, shadow removal, deblur)...');
+    setTraceStage('Uploading document for analysis...');
     let progressTimer = null;
     try {
       progressTimer = setInterval(() => {
@@ -11603,9 +11669,9 @@ function ForensicBacktrackingTab({ serverOnline, addLog, currentUser }) {
           if (prev >= 92) return prev;
           const next = prev < 45 ? prev + 11 : prev < 75 ? prev + 6 : prev + 2;
           if (next >= 72) {
-            setTraceStage('Decoding hidden geometric RS-ECC payload & verifying HMAC against print batches...');
+            setTraceStage('Authenticating recovered fingerprint against registered print batches...');
           } else if (next >= 38) {
-            setTraceStage('Running Stage A (QR detection), perspective deskew & geometric watermark scan...');
+            setTraceStage('Scanning uploaded document for embedded batch & question fingerprints...');
           }
           return Math.min(92, next);
         });
@@ -11623,13 +11689,18 @@ function ForensicBacktrackingTab({ serverOnline, addLog, currentUser }) {
       progressTimer = null;
       setTraceProgress(100);
       const report = res.report;
+      const finalAttr = resolveFinalAttribution(report);
       setActiveReport(report);
       setSelectedFile(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
       setTraceStage('');
       setTraceProgress(0);
-      toast.success(`Forensic trace complete: ${report.verification_status}${persistToHistory ? '' : ' (not saved to history)'}`);
-      addLog?.('AUDIT', `Forensic trace ${report.investigation_id}: ${report.verification_status} (Score ${report.confidence_score})`);
+      if (finalAttr?.attributed) {
+        toast.success(`Attribution VERIFIED${persistToHistory ? '' : ' (view-only)'}`);
+      } else {
+        toast.info('Unable to establish reliable attribution.');
+      }
+      addLog?.('AUDIT', `Forensic trace ${report.investigation_id}: ${finalAttr?.attributed ? 'VERIFIED' : 'Unable to establish reliable attribution.'}`);
       if (persistToHistory) {
         await loadForensicData();
       }
@@ -11718,7 +11789,8 @@ function ForensicBacktrackingTab({ serverOnline, addLog, currentUser }) {
     }
   };
 
-  const statusMeta = FORENSIC_STATUS_STYLE[activeReport?.verification_status] || FORENSIC_STATUS_STYLE.UNIDENTIFIED;
+  const finalAttribution = resolveFinalAttribution(activeReport);
+  const statusMeta = finalAttribution?.attributed ? FORENSIC_STATUS_STYLE.VERIFIED : FORENSIC_STATUS_STYLE.UNIDENTIFIED;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -11730,7 +11802,7 @@ function ForensicBacktrackingTab({ serverOnline, addLog, currentUser }) {
               🔍 Digital Document Forensic Backtracking Engine
             </h3>
             <p style={{ margin: '3px 0 0', fontSize: 12.5, color: '#64748B' }}>
-              Upload a leaked photograph, scanned image, photocopy, or multipage PDF to extract and authenticate Layer 1 (QR), Layer 2 (Geometric RS-ECC), and optional Layer 3 (Text) batch fingerprints.
+              Upload a leaked photograph, scanned image, photocopy, or PDF to identify and verify the original registered print batch.
             </p>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -11843,145 +11915,75 @@ function ForensicBacktrackingTab({ serverOnline, addLog, currentUser }) {
         )}
       </div>
 
-      {/* ── ACTIVE FORENSIC INVESTIGATION REPORT ── */}
-      {activeReport && (
+      {/* ── ACTIVE FORENSIC ATTRIBUTION RESULT ── */}
+      {activeReport && finalAttribution && (
         <div style={{ background: '#FFFFFF', borderRadius: 16, border: `1.5px solid ${statusMeta.border}`, padding: '22px 24px', boxShadow: '0 6px 20px -4px rgba(15, 23, 42, 0.08)', display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, paddingBottom: 12, borderBottom: '1px solid #F1F5F9' }}>
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                 <span className="mono" style={{ fontSize: 13, fontWeight: 800, color: '#0F172A' }}>{activeReport.investigation_id}</span>
                 <span style={{ background: statusMeta.bg, color: statusMeta.color, border: `1px solid ${statusMeta.border}`, padding: '4px 12px', borderRadius: 999, fontSize: 12, fontWeight: 800 }}>
-                  {statusMeta.label}
-                </span>
-                <span style={{ background: '#F8FAFC', border: '1px solid #CBD5E1', color: '#334155', padding: '4px 10px', borderRadius: 999, fontSize: 12, fontWeight: 800 }}>
-                  Evidence Score: {(Number(activeReport.confidence_score || 0) * 100).toFixed(0)}%
+                  {finalAttribution.attributed ? 'Attribution status: VERIFIED' : 'Unable to establish reliable attribution.'}
                 </span>
               </div>
               <div style={{ fontSize: 12, color: '#64748B', marginTop: 4 }}>
-                Uploaded: <strong>{activeReport.uploaded_document?.filename}</strong> ({activeReport.uploaded_document?.file_type?.toUpperCase()}, {activeReport.uploaded_document?.page_count} page(s)) · {activeReport.uploaded_document?.upload_timestamp ? new Date(activeReport.uploaded_document.upload_timestamp).toLocaleString() : ''}
+                Uploaded: <strong>{activeReport.uploaded_document?.filename}</strong> ({activeReport.uploaded_document?.page_count || 1} page(s)){activeReport.uploaded_document?.upload_timestamp ? ` · ${new Date(activeReport.uploaded_document.upload_timestamp).toLocaleString()}` : ''}
               </div>
             </div>
 
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button
-                type="button"
-                className="btn btn-ghost"
-                style={{ fontSize: 12, fontWeight: 700, padding: '7px 12px', border: '1px solid #CBD5E1', borderRadius: 8 }}
-                onClick={() => handleDownloadReport(activeReport.investigation_id, 'html')}
-              >
-                ⬇ Download HTML Report
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost"
-                style={{ fontSize: 12, fontWeight: 700, padding: '7px 12px', border: '1px solid #CBD5E1', borderRadius: 8 }}
-                onClick={() => handleDownloadReport(activeReport.investigation_id, 'json')}
-              >
-                ⬇ Download JSON
-              </button>
-            </div>
-          </div>
-
-          {/* Layer Extraction Results Grid */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
-            <div style={{ padding: '12px 14px', borderRadius: 12, background: '#F8FAFC', border: '1px solid #E2E8F0' }}>
-              <div style={{ fontSize: 11, fontWeight: 800, color: '#64748B' }}>LAYER 1: VISIBLE QR CODE</div>
-              <div style={{ fontSize: 14, fontWeight: 800, marginTop: 4, color: activeReport.fingerprint_extraction?.qr_status === 'SUCCESS' ? '#047857' : '#B45309' }}>
-                {activeReport.fingerprint_extraction?.qr_status || 'FAILED'}
-              </div>
-              <div style={{ fontSize: 11.5, color: '#475569', marginTop: 4 }}>
-                HMAC Verified: <strong>{activeReport.fingerprint_extraction?.qr_hmac_verified ? 'YES ✓' : 'NO'}</strong>
-              </div>
-              {activeReport.fingerprint_extraction?.qr_method && (
-                <div className="mono" style={{ fontSize: 10.5, color: '#64748B', marginTop: 2 }}>
-                  {activeReport.fingerprint_extraction.qr_method}
-                </div>
-              )}
-            </div>
-
-            <div style={{ padding: '12px 14px', borderRadius: 12, background: '#F8FAFC', border: '1px solid #E2E8F0' }}>
-              <div style={{ fontSize: 11, fontWeight: 800, color: '#64748B' }}>LAYER 2: GEOMETRIC WATERMARK</div>
-              <div style={{ fontSize: 14, fontWeight: 800, marginTop: 4, color: activeReport.fingerprint_extraction?.geometric_status === 'SUCCESS' ? '#047857' : '#B45309' }}>
-                {activeReport.fingerprint_extraction?.geometric_status || 'FAILED'}
-              </div>
-              <div style={{ fontSize: 11.5, color: '#475569', marginTop: 4 }}>
-                ECC: <strong>{activeReport.fingerprint_extraction?.error_correction_status}</strong> ({activeReport.fingerprint_extraction?.ecc_errors_corrected ?? 0} errors corrected)
-              </div>
-              <div style={{ fontSize: 11.5, color: '#475569' }}>
-                HMAC Prefix: <strong>{activeReport.fingerprint_extraction?.geometric_hmac_verified ? 'YES ✓' : 'NO'}</strong>
-              </div>
-            </div>
-
-            <div style={{ padding: '12px 14px', borderRadius: 12, background: '#F8FAFC', border: '1px solid #E2E8F0' }}>
-              <div style={{ fontSize: 11, fontWeight: 800, color: '#64748B' }}>LAYER 3: EXPERIMENTAL TEXT</div>
-              <div style={{
-                fontSize: 14,
-                fontWeight: 800,
-                marginTop: 4,
-                color: activeReport.fingerprint_extraction?.text_status === 'SUCCESS'
-                  ? '#047857'
-                  : activeReport.fingerprint_extraction?.text_status === 'SKIPPED'
-                    ? '#64748B'
-                    : '#B45309'
-              }}>
-                {activeReport.fingerprint_extraction?.text_status === 'SKIPPED'
-                  ? 'DISABLED (Default)'
-                  : (activeReport.fingerprint_extraction?.text_status || 'DISABLED (Default)')}
-              </div>
-              <div style={{ fontSize: 11.5, color: '#64748B', marginTop: 4 }}>
-                {activeReport.fingerprint_extraction?.text_reason}
-              </div>
-            </div>
-
-            <div style={{ padding: '12px 14px', borderRadius: 12, background: '#F8FAFC', border: '1px solid #E2E8F0' }}>
-              <div style={{ fontSize: 11, fontWeight: 800, color: '#64748B' }}>AUTHENTICATION &amp; HASH</div>
-              <div style={{ fontSize: 14, fontWeight: 800, marginTop: 4, color: activeReport.fingerprint_extraction?.hmac_verification_status === 'VERIFIED' ? '#047857' : '#BE123C' }}>
-                HMAC: {activeReport.fingerprint_extraction?.hmac_verification_status}
-              </div>
-              <div style={{ fontSize: 11.5, color: '#475569', marginTop: 4 }}>
-                PDF Hash Match: <strong>{activeReport.fingerprint_extraction?.pdf_hash_comparison === null ? 'N/A (Image)' : activeReport.fingerprint_extraction?.pdf_hash_comparison ? 'EXACT MATCH ✓' : 'DIFFERS (Scan/Re-encoded)'}</strong>
-              </div>
-            </div>
-          </div>
-
-          {/* Matched Batch Details */}
-          {activeReport.original_batch && (
-            <div style={{ padding: '14px 16px', borderRadius: 12, background: '#F0FDF4', border: '1px solid #BBF7D0' }}>
-              <div style={{ fontSize: 13, fontWeight: 800, color: '#065F46', marginBottom: 8 }}>
-                🖨️ Original Registered Printing Batch
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 8, fontSize: 12.5, color: '#0F172A' }}>
-                <div><strong>Exam Title:</strong> {activeReport.original_batch.exam_title}</div>
-                <div><strong>Subject:</strong> {activeReport.original_batch.subject}</div>
-                <div><strong>Job ID:</strong> <span className="mono">{activeReport.original_batch.job_id}</span></div>
-                <div><strong>Batch ID:</strong> <span className="mono">{activeReport.original_batch.batch_id}</span></div>
-                <div><strong>Fingerprint ID:</strong> <span className="mono">{activeReport.original_batch.fingerprint_id}</span></div>
-                <div><strong>Operator:</strong> {activeReport.original_batch.operator_id ? `@${activeReport.original_batch.operator_id}` : 'N/A'}</div>
-                <div><strong>Printer:</strong> {activeReport.original_batch.printer_id || 'Default / Unspecified'}</div>
-                <div><strong>Batch Time:</strong> {activeReport.original_batch.original_batch_timestamp ? new Date(activeReport.original_batch.original_batch_timestamp).toLocaleString() : 'N/A'}</div>
-                <div><strong>Copies (Req / Conf):</strong> {activeReport.original_batch.copies_requested} / {activeReport.original_batch.copies_confirmed ?? 'Pending'}</div>
-                <div><strong>Printing Status:</strong> {activeReport.original_batch.printing_status} (Attempts: {activeReport.original_batch.attempt_count})</div>
-              </div>
-            </div>
-          )}
-
-          {/* Evidence Summary & Limitations */}
-          <div style={{ padding: '12px 16px', borderRadius: 12, background: '#FFFBEB', border: '1px solid #FDE68A', fontSize: 12, color: '#78350F', display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div>
-              <strong>Evidence Summary:</strong> Succeeded: <code>{(activeReport.evidence_summary?.layers_succeeded || []).join(', ') || 'none'}</code> · Failed: <code>{(activeReport.evidence_summary?.layers_failed || []).join(', ') || 'none'}</code> · Layers Agree: <strong>{activeReport.evidence_summary?.layers_agree ? 'YES' : 'NO'}</strong>
-            </div>
-            {(activeReport.score_breakdown || []).length > 0 && (
-              <div>
-                <strong>Scoring Breakdown:</strong>{' '}
-                {activeReport.score_breakdown.map((s, i) => `${s.signal} (+${s.delta})`).join(' · ')}
+            {persistToHistory && activeReport.investigation_id && (
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ fontSize: 12, fontWeight: 700, padding: '7px 12px', border: '1px solid #CBD5E1', borderRadius: 8 }}
+                  onClick={() => handleDownloadReport(activeReport.investigation_id, 'html')}
+                >
+                  ⬇ Download HTML Report
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ fontSize: 12, fontWeight: 700, padding: '7px 12px', border: '1px solid #CBD5E1', borderRadius: 8 }}
+                  onClick={() => handleDownloadReport(activeReport.investigation_id, 'json')}
+                >
+                  ⬇ Download JSON
+                </button>
               </div>
             )}
-            <ul style={{ margin: '2px 0 0 18px', padding: 0 }}>
-              {(activeReport.evidence_summary?.limitations || []).map((lim, idx) => (
-                <li key={idx}>{lim}</li>
-              ))}
-            </ul>
           </div>
+
+          {finalAttribution.attributed ? (
+            <div style={{ padding: '18px 20px', borderRadius: 12, background: '#ECFDF5', border: '1px solid #A7F3D0' }}>
+              <div style={{ fontSize: 13.5, fontWeight: 800, color: '#065F46', marginBottom: 12 }}>
+                ✅ Verified Print Batch Attribution
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '10px 18px', fontSize: 13, color: '#0F172A' }}>
+                <div><strong>Attribution Status:</strong> VERIFIED</div>
+                {finalAttribution.exam_id && (
+                  <div><strong>Exam ID:</strong> <span className="mono">{finalAttribution.exam_id}</span></div>
+                )}
+                {finalAttribution.exam_title && (
+                  <div><strong>Exam Title:</strong> {finalAttribution.exam_title}</div>
+                )}
+                {finalAttribution.subject && (
+                  <div><strong>Subject:</strong> {finalAttribution.subject}</div>
+                )}
+                {finalAttribution.batch_id && (
+                  <div><strong>Batch ID:</strong> <span className="mono">{finalAttribution.batch_id}</span></div>
+                )}
+                {finalAttribution.fingerprint_id && (
+                  <div><strong>Fingerprint ID:</strong> <span className="mono">{finalAttribution.fingerprint_id}</span></div>
+                )}
+                <div><strong>Print Date:</strong> {finalAttribution.print_date || 'Not Available'}</div>
+                <div><strong>Print Time:</strong> {finalAttribution.print_time || 'Not Available'}</div>
+              </div>
+            </div>
+          ) : (
+            <div style={{ padding: '18px 20px', borderRadius: 12, background: '#F8FAFC', border: '1px solid #CBD5E1', color: '#334155', fontSize: 13.5, fontWeight: 700 }}>
+              Unable to establish reliable attribution.
+            </div>
+          )}
         </div>
       )}
 
@@ -12029,11 +12031,8 @@ function ForensicBacktrackingTab({ serverOnline, addLog, currentUser }) {
             value={filters.verification_status}
             onChange={e => setFilters(prev => ({ ...prev, verification_status: e.target.value }))}
           >
-            <option value="">All Statuses</option>
+            <option value="">All Attribution Outcomes</option>
             <option value="VERIFIED">VERIFIED</option>
-            <option value="PROBABLE_MATCH">PROBABLE_MATCH</option>
-            <option value="MULTIPLE_CANDIDATES">MULTIPLE_CANDIDATES</option>
-            <option value="INVALID_OR_TAMPERED">INVALID_OR_TAMPERED</option>
             <option value="UNIDENTIFIED">UNIDENTIFIED</option>
           </select>
           <select
@@ -12097,7 +12096,8 @@ function ForensicBacktrackingTab({ serverOnline, addLog, currentUser }) {
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {historyItems.map(item => {
-              const sm = FORENSIC_STATUS_STYLE[item.verification_status] || FORENSIC_STATUS_STYLE.UNIDENTIFIED;
+              const itemAttr = (item.verification_status === 'VERIFIED' || item.verification_status === 'PROBABLE_MATCH') && Boolean(item.matched_batch_id);
+              const sm = itemAttr ? FORENSIC_STATUS_STYLE.VERIFIED : FORENSIC_STATUS_STYLE.UNIDENTIFIED;
               return (
                 <div
                   key={item.investigation_id}
@@ -12107,12 +12107,15 @@ function ForensicBacktrackingTab({ serverOnline, addLog, currentUser }) {
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span className="mono" style={{ fontSize: 12, fontWeight: 800, color: '#2563EB' }}>{item.investigation_id}</span>
                       <span style={{ background: sm.bg, color: sm.color, border: `1px solid ${sm.border}`, padding: '2px 8px', borderRadius: 999, fontSize: 10.5, fontWeight: 800 }}>
-                        {sm.label}
+                        {itemAttr ? 'VERIFIED' : 'Unable to establish reliable attribution.'}
                       </span>
                       <span style={{ fontSize: 12, fontWeight: 700, color: '#0F172A' }}>{item.original_filename}</span>
                     </div>
                     <div style={{ fontSize: 11.5, color: '#64748B', marginTop: 2 }}>
-                      {item.created_at ? new Date(item.created_at).toLocaleString() : ''} · Batch: <span className="mono">{item.matched_batch_id || 'Unmatched'}</span> · Score: {(Number(item.confidence_score || 0) * 100).toFixed(0)}%
+                      {item.created_at ? new Date(item.created_at).toLocaleString() : ''}
+                      {itemAttr && item.matched_batch_id ? (
+                        <> · Batch: <span className="mono">{item.matched_batch_id}</span></>
+                      ) : null}
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: 6 }}>

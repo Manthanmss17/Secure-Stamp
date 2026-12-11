@@ -4927,6 +4927,7 @@ def execute_operator_print_job(
             _db_lock_job_for_printing(job_id, qids_lock, batch_rec["batch_id"])
 
         try:
+            eff_printer_id = (req.printer_name or batch_rec.get("printer_id") or "").strip()
             pdf_buffer, pdf_sha256, embed_report = _fp_emb.build_and_embed_exam_pdf_in_memory(
                 pdf_job_payload,
                 decrypted_questions,
@@ -4934,12 +4935,32 @@ def execute_operator_print_job(
                 hmac_hex=batch_bundle["hmac"],
                 enable_text_watermark=req.enable_text_watermark,
                 validate_extraction=True,
+                printer_id=eff_printer_id,
+                exam_id=job.get("exam_title") or job_id,
+                db_path=VAULT_DB_PATH,
             )
             _fp_reg.update_fingerprint_pdf_hash(
                 fp_rec["fingerprint_id"],
                 pdf_sha256,
                 db_path=VAULT_DB_PATH,
             )
+            try:
+                _al.append_audit_event(
+                    "FINGERPRINT_REGISTERED",
+                    {
+                        "job_id": job_id,
+                        "batch_id": batch_rec["batch_id"],
+                        "fingerprint_id": fp_rec["fingerprint_id"],
+                        "printer_id": eff_printer_id,
+                        "operator": operator["username"],
+                        "question_fingerprints_count": int(embed_report.get("question_fingerprints_count") or 0),
+                        "question_ids": [
+                            q.get("question_id") for q in (embed_report.get("question_fingerprints") or [])
+                        ],
+                    },
+                )
+            except Exception:
+                pass
         except Exception as fp_err:
             _fp_reg.mark_batch_attempt_result(
                 batch_rec["batch_id"],
@@ -5715,7 +5736,8 @@ def api_get_fingerprint(
     details = _fp_reg.get_batch_with_job_details(fingerprint_id=clean_id, db_path=VAULT_DB_PATH)
     if not details:
         raise HTTPException(status_code=404, detail=f"Fingerprint '{clean_id}' not found.")
-    return {"status": "SUCCESS", **details}
+    qfps = _fp_reg.list_question_fingerprints_for_batch(details["batch"]["batch_id"], db_path=VAULT_DB_PATH) if details.get("batch") else []
+    return {"status": "SUCCESS", **details, "question_fingerprints": qfps}
 
 
 @app.post("/api/fingerprints/{fingerprint_id}/embed")
@@ -5817,6 +5839,10 @@ async def api_forensics_trace(
                 "confidence_score": report["confidence_score"],
                 "matched_batch_id": (report.get("original_batch") or {}).get("batch_id"),
                 "matched_fingerprint_id": (report.get("fingerprint_extraction") or {}).get("fingerprint_id"),
+                "matched_question_ids": [
+                    q.get("question_id") for q in (report.get("matched_questions") or []) if q.get("question_id")
+                ],
+                "layers_succeeded": (report.get("evidence_summary") or {}).get("layers_succeeded") or [],
             },
         )
     except Exception:

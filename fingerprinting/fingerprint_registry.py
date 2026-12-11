@@ -16,16 +16,22 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .fingerprint_generator import (
     PAYLOAD_VERSION,
+    QUESTION_FP_VERSION,
     WATERMARK_VERSION,
     compute_fingerprint_hash,
     compute_payload_hmac,
+    compute_question_fingerprint_hash,
+    compute_question_payload_hmac,
     create_canonical_payload,
+    create_question_fingerprint_payload,
 )
 
 DEFAULT_DB_PATH = "./vault.db"
 
 
-def _get_sb():
+def _get_sb(db_path: Optional[str] = None):
+    if db_path and os.path.abspath(db_path) != os.path.abspath(DEFAULT_DB_PATH):
+        return None
     url = (os.environ.get("SUPABASE_URL") or "").strip()
     key = (
         os.environ.get("SUPABASE_SERVICE_KEY")
@@ -125,6 +131,37 @@ def ensure_fingerprint_sqlite_tables(db_path: str = DEFAULT_DB_PATH) -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS question_fingerprints (
+                question_fingerprint_id TEXT PRIMARY KEY,
+                document_fingerprint_id TEXT NOT NULL,
+                batch_id TEXT NOT NULL,
+                job_id TEXT NOT NULL,
+                exam_id TEXT NOT NULL DEFAULT '',
+                question_id TEXT NOT NULL,
+                question_label TEXT NOT NULL DEFAULT '',
+                question_sequence INTEGER NOT NULL DEFAULT 1,
+                printer_id TEXT DEFAULT '',
+                fingerprint_version INTEGER NOT NULL DEFAULT 4,
+                fingerprint_hash TEXT NOT NULL,
+                canonical_payload TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'active'
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_qfp_batch_seq ON question_fingerprints (batch_id, question_sequence)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_qfp_doc ON question_fingerprints (document_fingerprint_id)"
+        )
+        existing_inv_cols = {r[1] for r in conn.execute("PRAGMA table_info(forensic_investigations)").fetchall()}
+        if "matched_question_id" not in existing_inv_cols:
+            conn.execute("ALTER TABLE forensic_investigations ADD COLUMN matched_question_id TEXT")
+        if "matched_question_fingerprint_id" not in existing_inv_cols:
+            conn.execute("ALTER TABLE forensic_investigations ADD COLUMN matched_question_fingerprint_id TEXT")
         conn.commit()
     finally:
         conn.close()
@@ -264,7 +301,7 @@ def register_new_batch_fingerprint(
     finally:
         conn.close()
 
-    sb = _get_sb()
+    sb = _get_sb(db_path)
     if sb is not None:
         try:
             sb.table("document_fingerprints").insert(fp_row).execute()
@@ -283,7 +320,7 @@ def register_new_batch_fingerprint(
 
 
 def get_batch_by_id(batch_id: str, db_path: str = DEFAULT_DB_PATH) -> Optional[Dict[str, Any]]:
-    sb = _get_sb()
+    sb = _get_sb(db_path)
     if sb is not None:
         try:
             res = sb.table("print_batches").select("*").eq("batch_id", batch_id).limit(1).execute()
@@ -320,7 +357,7 @@ def get_active_or_failed_batch_for_job(job_id: str, db_path: str = DEFAULT_DB_PA
     finally:
         conn.close()
 
-    sb = _get_sb()
+    sb = _get_sb(db_path)
     if sb is not None:
         try:
             res = (
@@ -353,7 +390,7 @@ def get_fingerprint_by_id(fingerprint_id: str, db_path: str = DEFAULT_DB_PATH) -
     finally:
         conn.close()
 
-    sb = _get_sb()
+    sb = _get_sb(db_path)
     if sb is not None:
         try:
             res = sb.table("document_fingerprints").select("*").eq("fingerprint_id", fingerprint_id).limit(1).execute()
@@ -402,7 +439,7 @@ def list_active_fingerprints(
     finally:
         conn.close()
 
-    sb = _get_sb()
+    sb = _get_sb(db_path)
     if sb is not None and len(results) < limit:
         try:
             q = sb.table("document_fingerprints").select("*")
@@ -497,7 +534,7 @@ def get_or_create_batch_for_print(
             finally:
                 conn.close()
 
-            sb = _get_sb()
+            sb = _get_sb(db_path)
             if sb is not None:
                 try:
                     sb.table("print_batches").update(
@@ -543,7 +580,7 @@ def update_fingerprint_pdf_hash(
     finally:
         conn.close()
 
-    sb = _get_sb()
+    sb = _get_sb(db_path)
     if sb is not None:
         try:
             sb.table("document_fingerprints").update({"pdf_sha256": pdf_sha256}).eq("fingerprint_id", fingerprint_id).execute()
@@ -571,7 +608,7 @@ def set_fingerprint_status(
     finally:
         conn.close()
 
-    sb = _get_sb()
+    sb = _get_sb(db_path)
     if sb is not None:
         try:
             sb.table("document_fingerprints").update({"status": clean_status}).eq("fingerprint_id", fingerprint_id).execute()
@@ -620,7 +657,7 @@ def mark_batch_attempt_result(
     finally:
         conn.close()
 
-    sb = _get_sb()
+    sb = _get_sb(db_path)
     if sb is not None:
         try:
             upd = {"batch_status": batch_status}
@@ -657,7 +694,7 @@ def get_batch_with_job_details(
 
     job_id = (fp or batch)["job_id"]
     job_info: Optional[Dict[str, Any]] = None
-    sb = _get_sb()
+    sb = _get_sb(db_path)
     if sb is not None:
         try:
             res = sb.table("print_jobs").select("*").eq("job_id", job_id).limit(1).execute()
@@ -669,7 +706,10 @@ def get_batch_with_job_details(
         conn = sqlite3.connect(db_path)
         conn.row_factory = sqlite3.Row
         try:
-            r = conn.execute("SELECT * FROM print_jobs WHERE job_id = ? LIMIT 1", (job_id,)).fetchone()
+            try:
+                r = conn.execute("SELECT * FROM print_jobs WHERE job_id = ? LIMIT 1", (job_id,)).fetchone()
+            except sqlite3.OperationalError:
+                r = None
             if r:
                 job_info = dict(r)
                 for k in ("topics", "difficulty_quota"):
@@ -747,9 +787,10 @@ def save_forensic_investigation(
             """
             INSERT INTO forensic_investigations (
                 investigation_id, uploaded_file_reference, original_filename, file_type,
-                page_count, matched_fingerprint_id, matched_batch_id, verification_status,
-                confidence_score, investigator_id, report_payload, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                page_count, matched_fingerprint_id, matched_batch_id,
+                matched_question_id, matched_question_fingerprint_id,
+                verification_status, confidence_score, investigator_id, report_payload, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 investigation_record["investigation_id"],
@@ -759,6 +800,8 @@ def save_forensic_investigation(
                 int(investigation_record["page_count"]),
                 investigation_record.get("matched_fingerprint_id"),
                 investigation_record.get("matched_batch_id"),
+                investigation_record.get("matched_question_id"),
+                investigation_record.get("matched_question_fingerprint_id"),
                 investigation_record["verification_status"],
                 float(investigation_record["confidence_score"]),
                 investigation_record["investigator_id"],
@@ -788,10 +831,18 @@ def save_forensic_investigation(
     finally:
         conn.close()
 
-    sb = _get_sb()
+    sb = _get_sb(db_path)
     if sb is not None:
         try:
-            sb.table("forensic_investigations").insert(investigation_record).execute()
+            try:
+                sb.table("forensic_investigations").insert(investigation_record).execute()
+            except Exception:
+                legacy_rec = {
+                    k: v
+                    for k, v in investigation_record.items()
+                    if k not in ("matched_question_id", "matched_question_fingerprint_id")
+                }
+                sb.table("forensic_investigations").insert(legacy_rec).execute()
             if evidence_records:
                 sb.table("forensic_evidence").insert(evidence_records).execute()
         except Exception as e:
@@ -938,7 +989,7 @@ def delete_forensic_investigation(
     finally:
         conn.close()
 
-    sb = _get_sb()
+    sb = _get_sb(db_path)
     if sb is not None:
         try:
             sb.table("forensic_evidence").delete().eq("investigation_id", clean_id).execute()
@@ -982,7 +1033,7 @@ def clear_forensic_investigations(
     finally:
         conn.close()
 
-    sb = _get_sb()
+    sb = _get_sb(db_path)
     if sb is not None:
         try:
             for inv_id in ids:
@@ -994,3 +1045,306 @@ def clear_forensic_investigations(
     for inv_id in ids:
         _cleanup_investigation_storage(inv_id)
     return len(ids)
+
+
+def _serialize_qfp_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(row)
+    cp = out.get("canonical_payload")
+    if isinstance(cp, str):
+        try:
+            out["canonical_payload"] = json.loads(cp)
+        except Exception:
+            pass
+    return out
+
+
+def list_question_fingerprints_for_batch(
+    batch_id: str,
+    db_path: str = DEFAULT_DB_PATH,
+) -> List[Dict[str, Any]]:
+    """Returns question-level fingerprint records for a batch ordered by question_sequence."""
+    ensure_fingerprint_sqlite_tables(db_path)
+    seen: set = set()
+    out: List[Dict[str, Any]] = []
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            "SELECT * FROM question_fingerprints WHERE batch_id = ? ORDER BY question_sequence ASC",
+            (batch_id,),
+        ).fetchall()
+        for r in rows:
+            item = _serialize_qfp_row(dict(r))
+            qfp = item.get("question_fingerprint_id")
+            if qfp and qfp not in seen:
+                seen.add(qfp)
+                out.append(item)
+    finally:
+        conn.close()
+
+    if out:
+        return out
+
+    sb = _get_sb(db_path)
+    if sb is not None:
+        try:
+            res = (
+                sb.table("question_fingerprints")
+                .select("*")
+                .eq("batch_id", batch_id)
+                .order("question_sequence")
+                .execute()
+            )
+            for r in (res.data or []):
+                item = _serialize_qfp_row(dict(r))
+                qfp = item.get("question_fingerprint_id")
+                if qfp and qfp not in seen:
+                    seen.add(qfp)
+                    out.append(item)
+        except Exception:
+            pass
+    return out
+
+
+def get_or_create_question_fingerprints_for_batch(
+    batch_id: str,
+    document_fingerprint_id: str,
+    job_id: str,
+    exam_id: str,
+    printer_id: str,
+    question_specs: List[Dict[str, Any]],
+    secret: Optional[bytes] = None,
+    db_path: str = DEFAULT_DB_PATH,
+) -> List[Dict[str, Any]]:
+    """
+    Reuses existing question-level fingerprints when retrying a batch, or creates
+    one unique canonical payload + HMAC record per identifiable question/subquestion.
+    Never stores question plaintext or sensitive data.
+    """
+    existing = list_question_fingerprints_for_batch(batch_id, db_path=db_path)
+    if existing and len(existing) == len(question_specs):
+        for item in existing:
+            item["hmac"] = compute_question_payload_hmac(item["canonical_payload"], secret=secret)
+        return existing
+
+    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    created_rows: List[Dict[str, Any]] = []
+    sb_rows: List[Dict[str, Any]] = []
+
+    ensure_fingerprint_sqlite_tables(db_path)
+    conn = sqlite3.connect(db_path)
+    try:
+        for seq_idx, spec in enumerate(question_specs, start=1):
+            qid = str(spec.get("question_id") or spec.get("qid") or f"Q-{seq_idx}").strip()
+            qlabel = str(spec.get("question_label") or f"Q{seq_idx}").strip()
+            payload = create_question_fingerprint_payload(
+                exam_id=exam_id,
+                job_id=job_id,
+                batch_id=batch_id,
+                document_fingerprint_id=document_fingerprint_id,
+                question_id=qid,
+                question_label=qlabel,
+                printer_id=printer_id or "",
+                timestamp=now_iso,
+                version=QUESTION_FP_VERSION,
+            )
+            fp_hash = compute_question_fingerprint_hash(payload)
+            q_hmac = compute_question_payload_hmac(payload, secret=secret)
+            row = {
+                "question_fingerprint_id": payload["question_fingerprint_id"],
+                "document_fingerprint_id": str(document_fingerprint_id),
+                "batch_id": str(batch_id),
+                "job_id": str(job_id),
+                "exam_id": str(exam_id or ""),
+                "question_id": qid,
+                "question_label": qlabel,
+                "question_sequence": int(seq_idx),
+                "printer_id": str(printer_id or ""),
+                "fingerprint_version": QUESTION_FP_VERSION,
+                "fingerprint_hash": fp_hash,
+                "canonical_payload": payload,
+                "created_at": now_iso,
+                "status": "active",
+            }
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO question_fingerprints (
+                    question_fingerprint_id, document_fingerprint_id, batch_id, job_id,
+                    exam_id, question_id, question_label, question_sequence, printer_id,
+                    fingerprint_version, fingerprint_hash, canonical_payload, created_at, status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    row["question_fingerprint_id"],
+                    row["document_fingerprint_id"],
+                    row["batch_id"],
+                    row["job_id"],
+                    row["exam_id"],
+                    row["question_id"],
+                    row["question_label"],
+                    row["question_sequence"],
+                    row["printer_id"],
+                    row["fingerprint_version"],
+                    row["fingerprint_hash"],
+                    json.dumps(payload, sort_keys=True),
+                    row["created_at"],
+                    row["status"],
+                ),
+            )
+            sb_rows.append(dict(row))
+            row["hmac"] = q_hmac
+            created_rows.append(row)
+        conn.commit()
+    finally:
+        conn.close()
+
+    sb = _get_sb(db_path)
+    if sb is not None and sb_rows:
+        try:
+            sb.table("question_fingerprints").upsert(
+                sb_rows, on_conflict="question_fingerprint_id"
+            ).execute()
+        except Exception as e:
+            print(f"[QUESTION FINGERPRINT SUPABASE WARN] {e}")
+
+    return created_rows
+
+
+def list_active_question_fingerprints(
+    db_path: str = DEFAULT_DB_PATH,
+    include_inactive: bool = False,
+    limit: int = 500,
+) -> List[Dict[str, Any]]:
+    """Lists registered question-level fingerprints newest-first (SQLite + Supabase)."""
+    ensure_fingerprint_sqlite_tables(db_path)
+    seen: set = set()
+    results: List[Dict[str, Any]] = []
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        sql = "SELECT * FROM question_fingerprints"
+        if not include_inactive:
+            sql += " WHERE status = 'active'"
+        sql += " ORDER BY created_at DESC, question_sequence ASC LIMIT ?"
+        for r in conn.execute(sql, (max(1, min(limit, 2000)),)).fetchall():
+            item = _serialize_qfp_row(dict(r))
+            qfp = item.get("question_fingerprint_id")
+            if qfp and qfp not in seen:
+                seen.add(qfp)
+                results.append(item)
+    finally:
+        conn.close()
+
+    sb = _get_sb(db_path)
+    if sb is not None and len(results) < limit:
+        try:
+            q = sb.table("question_fingerprints").select("*")
+            if not include_inactive:
+                q = q.eq("status", "active")
+            res = q.order("created_at", desc=True).limit(limit).execute()
+            for r in (res.data or []):
+                item = _serialize_qfp_row(dict(r))
+                qfp = item.get("question_fingerprint_id")
+                if qfp and qfp not in seen:
+                    seen.add(qfp)
+                    results.append(item)
+        except Exception:
+            pass
+    return results
+
+
+def get_question_fingerprint_by_id(
+    question_fingerprint_id: str,
+    db_path: str = DEFAULT_DB_PATH,
+) -> Optional[Dict[str, Any]]:
+    ensure_fingerprint_sqlite_tables(db_path)
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        r = conn.execute(
+            "SELECT * FROM question_fingerprints WHERE question_fingerprint_id = ? LIMIT 1",
+            (question_fingerprint_id,),
+        ).fetchone()
+        if r:
+            return _serialize_qfp_row(dict(r))
+    finally:
+        conn.close()
+
+    sb = _get_sb(db_path)
+    if sb is not None:
+        try:
+            res = (
+                sb.table("question_fingerprints")
+                .select("*")
+                .eq("question_fingerprint_id", question_fingerprint_id)
+                .limit(1)
+                .execute()
+            )
+            if res.data:
+                return _serialize_qfp_row(dict(res.data[0]))
+        except Exception:
+            pass
+    return None
+
+
+def get_question_fingerprint_by_prefix(
+    prefix_hex: str,
+    db_path: str = DEFAULT_DB_PATH,
+) -> Optional[Dict[str, Any]]:
+    """Finds a registered question fingerprint matching an >=48-bit (12+ hex, e.g. 14-hex v5 or 22-hex v4) prefix."""
+    clean = str(prefix_hex or "").replace("-", "").strip().lower()
+    if len(clean) < 12:
+        return None
+    for item in list_active_question_fingerprints(db_path=db_path, include_inactive=True, limit=1500):
+        qfp_hex = str(item.get("question_fingerprint_id") or "").replace("-", "").strip().lower()
+        if qfp_hex.startswith(clean):
+            return item
+    return None
+
+
+def set_question_fingerprint_status(
+    question_fingerprint_id: str,
+    status: str,
+    db_path: str = DEFAULT_DB_PATH,
+) -> None:
+    """Updates status ('active' | 'revoked' | 'invalid') of a question-level fingerprint."""
+    clean_status = str(status).strip().lower()
+    if clean_status not in ("active", "revoked", "invalid"):
+        raise ValueError("status must be 'active', 'revoked', or 'invalid'.")
+    ensure_fingerprint_sqlite_tables(db_path)
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            "UPDATE question_fingerprints SET status = ? WHERE question_fingerprint_id = ?",
+            (clean_status, question_fingerprint_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    sb = _get_sb(db_path)
+    if sb is not None:
+        try:
+            sb.table("question_fingerprints").update({"status": clean_status}).eq(
+                "question_fingerprint_id", question_fingerprint_id
+            ).execute()
+        except Exception:
+            pass
+
+
+def get_question_attribution_details(
+    question_fingerprint_id: str,
+    db_path: str = DEFAULT_DB_PATH,
+) -> Optional[Dict[str, Any]]:
+    """Retrieves full joined question_fingerprint + document_fingerprint + print_batch + job record."""
+    qfp = get_question_fingerprint_by_id(question_fingerprint_id, db_path=db_path)
+    if not qfp:
+        return None
+    bundle = get_batch_with_job_details(batch_id=qfp["batch_id"], db_path=db_path) or {}
+    return {
+        "question_fingerprint": qfp,
+        "fingerprint": bundle.get("fingerprint"),
+        "batch": bundle.get("batch"),
+        "job": bundle.get("job"),
+        "attempts": bundle.get("attempts") or [],
+    }

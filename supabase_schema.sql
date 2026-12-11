@@ -209,5 +209,50 @@ CREATE INDEX IF NOT EXISTS idx_paper_blueprints_subject
 
 ALTER TABLE public.paper_blueprints DISABLE ROW LEVEL SECURITY;
 
+-- ============================================================================
+-- Question-Level Distributed Geometric Fingerprints Migration
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS public.question_fingerprints (
+    question_fingerprint_id TEXT PRIMARY KEY,
+    document_fingerprint_id TEXT NOT NULL REFERENCES public.document_fingerprints(fingerprint_id) ON DELETE RESTRICT,
+    batch_id TEXT NOT NULL REFERENCES public.print_batches(batch_id) ON DELETE RESTRICT,
+    job_id TEXT NOT NULL REFERENCES public.print_jobs(job_id) ON DELETE RESTRICT,
+    exam_id TEXT NOT NULL DEFAULT '',
+    question_id TEXT NOT NULL,
+    question_label TEXT NOT NULL DEFAULT '',
+    question_sequence INTEGER NOT NULL DEFAULT 1,
+    printer_id TEXT DEFAULT '',
+    fingerprint_version INTEGER NOT NULL DEFAULT 4,
+    fingerprint_hash TEXT NOT NULL,
+    canonical_payload JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    status TEXT NOT NULL DEFAULT 'active'
+);
+
+ALTER TABLE public.forensic_investigations
+    ADD COLUMN IF NOT EXISTS matched_question_id TEXT;
+
+ALTER TABLE public.forensic_investigations
+    ADD COLUMN IF NOT EXISTS matched_question_fingerprint_id TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_question_fingerprints_batch_seq
+    ON public.question_fingerprints (batch_id, question_sequence);
+
+CREATE INDEX IF NOT EXISTS idx_question_fingerprints_doc_fp
+    ON public.question_fingerprints (document_fingerprint_id);
+
+CREATE INDEX IF NOT EXISTS idx_question_fingerprints_job_qid
+    ON public.question_fingerprints (job_id, question_id);
+
+ALTER TABLE public.question_fingerprints ENABLE ROW LEVEL SECURITY;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'question_fingerprints' AND policyname = 'service_role_all_question_fingerprints') THEN
+        CREATE POLICY service_role_all_question_fingerprints ON public.question_fingerprints FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+END $$;
+
 -- Refresh PostgREST schema cache immediately
 NOTIFY pgrst, 'reload schema';

@@ -11,6 +11,8 @@ from typing import Any, Dict, Optional
 BINARY_PACKET_LEN = 25  # 1B version + 16B fingerprint_uuid + 8B hmac_prefix
 COMPACT_PACKET_LEN = 21  # 1B version(2) + 16B fingerprint_uuid + 4B hmac_prefix
 COMPACT_V3_PACKET_LEN = 16  # 1B version(3) + 11B fingerprint_uuid_prefix + 4B hmac_prefix (RS(28,16))
+QUESTION_V4_PACKET_LEN = 16  # 1B version(4) + 11B question_fingerprint_id_prefix + 4B hmac_prefix (RS(28,16))
+QUESTION_V5_PACKET_LEN = 12  # 1B version(5) + 7B question_fingerprint_id_prefix + 4B hmac_prefix (RS(20,12) QIMG)
 
 
 def encode_qr_payload(payload: Dict[str, Any], hmac_hex: str) -> str:
@@ -224,4 +226,64 @@ def decode_compact_v3_packet(packet: bytes) -> Optional[Dict[str, Any]]:
         "version": 3,
         "fingerprint_id_prefix": raw[1:12].hex(),
         "hmac_prefix": raw[12:16].hex(),
+    }
+
+
+def encode_question_v4_packet(question_payload: Dict[str, Any], question_hmac_hex: str) -> bytes:
+    """
+    Encodes a compact 16-byte question-level packet (version 4):
+      [0]     : version (1 byte, 0x04)
+      [1..12] : leading 11 bytes (88 bits) of question_fingerprint_id UUID
+      [12..16]: leading 4 bytes (32 bits) of question-level HMAC-SHA256 tag
+    """
+    qfp_prefix = uuid.UUID(str(question_payload["question_fingerprint_id"])).bytes[:11]
+    hmac_bytes = bytes.fromhex(str(question_hmac_hex).strip())[:4]
+    if len(hmac_bytes) != 4:
+        raise ValueError("Question HMAC hex must be at least 8 hex chars (4 bytes).")
+    packet = bytes([4]) + qfp_prefix + hmac_bytes
+    assert len(packet) == QUESTION_V4_PACKET_LEN
+    return packet
+
+
+def decode_question_v4_packet(packet: bytes) -> Optional[Dict[str, Any]]:
+    """Decodes and structurally validates a 16-byte question-level packet (version 4)."""
+    if not isinstance(packet, (bytes, bytearray)) or len(packet) != QUESTION_V4_PACKET_LEN:
+        return None
+    raw = bytes(packet)
+    if raw[0] != 4:
+        return None
+    return {
+        "version": 4,
+        "question_fingerprint_id_prefix": raw[1:12].hex(),
+        "hmac_prefix": raw[12:16].hex(),
+    }
+
+
+def encode_question_image_v5_packet(question_payload: Dict[str, Any], question_hmac_hex: str) -> bytes:
+    """
+    Encodes a compact 12-byte robust image-based question packet (version 5):
+      [0]    : version (1 byte, 0x05)
+      [1..8] : leading 7 bytes (56 bits) of question_fingerprint_id UUID
+      [8..12]: leading 4 bytes (32 bits) of question-level HMAC-SHA256 tag
+    """
+    qfp_prefix = uuid.UUID(str(question_payload["question_fingerprint_id"])).bytes[:7]
+    hmac_bytes = bytes.fromhex(str(question_hmac_hex).strip())[:4]
+    if len(hmac_bytes) != 4:
+        raise ValueError("Question HMAC hex must be at least 8 hex chars (4 bytes).")
+    packet = bytes([5]) + qfp_prefix + hmac_bytes
+    assert len(packet) == QUESTION_V5_PACKET_LEN
+    return packet
+
+
+def decode_question_image_v5_packet(packet: bytes) -> Optional[Dict[str, Any]]:
+    """Decodes and structurally validates a 12-byte question image watermark packet (version 5)."""
+    if not isinstance(packet, (bytes, bytearray)) or len(packet) != QUESTION_V5_PACKET_LEN:
+        return None
+    raw = bytes(packet)
+    if raw[0] != 5:
+        return None
+    return {
+        "version": 5,
+        "question_fingerprint_id_prefix": raw[1:8].hex(),
+        "hmac_prefix": raw[8:12].hex(),
     }

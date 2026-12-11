@@ -15,6 +15,9 @@ _Q_CODEC = RSCodec(RS_Q_NSYM)
 RS_Q3_NSYM = 12  # Compact v3: 16 data bytes + 12 ECC bytes = 28 bytes (224 bits), tolerates up to 12 erased bytes
 _Q3_CODEC = RSCodec(RS_Q3_NSYM)
 
+RS_QIMG_NSYM = 8  # Robust question image v5: 12 data bytes + 8 ECC bytes = 20 bytes (160 bits)
+_QIMG_CODEC = RSCodec(RS_QIMG_NSYM)
+
 
 def rs_encode(data: bytes) -> bytes:
     """Appends Reed-Solomon parity symbols to raw binary packet."""
@@ -35,6 +38,13 @@ def rs_encode_v3(data: bytes) -> bytes:
     if not isinstance(data, (bytes, bytearray)) or len(data) == 0:
         raise ValueError("data must be non-empty bytes.")
     return bytes(_Q3_CODEC.encode(bytes(data)))
+
+
+def rs_encode_qimg(data: bytes) -> bytes:
+    """Appends 8-byte Reed-Solomon parity symbols for robust question-image (v5) packets."""
+    if not isinstance(data, (bytes, bytearray)) or len(data) == 0:
+        raise ValueError("data must be non-empty bytes.")
+    return bytes(_QIMG_CODEC.encode(bytes(data)))
 
 
 def _rs_decode_with_codec(
@@ -83,6 +93,14 @@ def rs_decode_v3(
 ) -> Tuple[Optional[bytes], Dict[str, Any]]:
     """Attempts RS(28, 16) error correction on a compact v3 byte buffer."""
     return _rs_decode_with_codec(_Q3_CODEC, RS_Q3_NSYM, encoded, erase_pos=erase_pos)
+
+
+def rs_decode_qimg(
+    encoded: bytes,
+    erase_pos: Optional[List[int]] = None,
+) -> Tuple[Optional[bytes], Dict[str, Any]]:
+    """Attempts RS(20, 12) error correction on a robust question-image v5 byte buffer."""
+    return _rs_decode_with_codec(_QIMG_CODEC, RS_QIMG_NSYM, encoded, erase_pos=erase_pos)
 
 
 def bytes_to_bits(data: bytes) -> List[int]:
