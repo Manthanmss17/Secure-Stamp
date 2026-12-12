@@ -19,12 +19,20 @@ ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".pdf"}
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB
 LOCAL_FORENSIC_STORAGE_DIR = "./forensic_storage"
 SUPABASE_FORENSIC_BUCKET = "forensic-uploads"
+INVESTIGATION_ID_RE = re.compile(r"^INV-[A-F0-9]{12}$")
 
 
 def _sanitize_filename(name: str) -> str:
     base = os.path.basename(str(name or "upload.bin"))
     cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "_", base).strip("._")
     return cleaned[:100] or "document.bin"
+
+
+def _validate_investigation_id(investigation_id: str) -> str:
+    clean_id = str(investigation_id or "").strip()
+    if not INVESTIGATION_ID_RE.fullmatch(clean_id):
+        raise ValueError("Invalid investigation_id format; expected INV-[A-F0-9]{12}.")
+    return clean_id
 
 
 def validate_uploaded_document(filename: str, raw_bytes: bytes) -> Dict[str, Any]:
@@ -70,7 +78,9 @@ def store_forensic_upload(
     Stores uploaded forensic evidence in Supabase Storage (primary) or
     protected local storage directory (fallback). Never embeds file bytes in DB metadata.
     """
-    object_path = f"{investigation_id}/{safe_filename}"
+    clean_id = _validate_investigation_id(investigation_id)
+    clean_file = _sanitize_filename(safe_filename)
+    object_path = f"{clean_id}/{clean_file}"
 
     url = (os.environ.get("SUPABASE_URL") or "").strip()
     key = (
@@ -98,9 +108,16 @@ def store_forensic_upload(
         except Exception:
             pass
 
-    target_dir = os.path.join(os.path.abspath(LOCAL_FORENSIC_STORAGE_DIR), investigation_id)
+    root_real = os.path.realpath(LOCAL_FORENSIC_STORAGE_DIR)
+    os.makedirs(root_real, exist_ok=True)
+    target_dir = os.path.join(root_real, clean_id)
+    if os.path.islink(target_dir):
+        raise ValueError("Refusing to write to symlinked forensic storage directory.")
     os.makedirs(target_dir, exist_ok=True)
-    target_path = os.path.join(target_dir, safe_filename)
+    target_dir_real = os.path.realpath(target_dir)
+    if os.path.commonpath([root_real, target_dir_real]) != root_real or os.path.dirname(target_dir_real) != root_real:
+        raise ValueError("Resolved forensic storage path escapes storage root.")
+    target_path = os.path.join(target_dir_real, clean_file)
     with open(target_path, "wb") as fh:
         fh.write(raw_bytes)
     return f"local://{LOCAL_FORENSIC_STORAGE_DIR}/{object_path}"

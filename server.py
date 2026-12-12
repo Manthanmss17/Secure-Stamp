@@ -25,6 +25,8 @@ import hashlib
 import json
 import base64
 import datetime
+import shutil
+import tempfile
 from dotenv import load_dotenv
 
 # Load environment configuration (.env)
@@ -4028,7 +4030,8 @@ async def upload_paper(
 
     filename = file.filename or "uploaded_paper.png"
     ext = os.path.splitext(filename)[1].lower() or ".png"
-    temp_path = os.path.join(".", f"uploaded_paper{ext}")
+    req_tmp_dir = tempfile.mkdtemp(prefix="ss_paper_")
+    temp_path = os.path.join(req_tmp_dir, f"uploaded_paper{ext}")
 
     contents = await file.read()
     with open(temp_path, "wb") as f:
@@ -4058,17 +4061,14 @@ async def upload_paper(
             "vault_db": VAULT_DB_PATH
         }
 
+    except HTTPException:
+        raise
+    except ValueError as ve:
+        raise HTTPException(status_code=422, detail=str(ve))
     except Exception as e:
-        steps.append({"step": "ERROR", "status": "error", "msg": str(e)})
-        return {
-            "status": "ERROR",
-            "filename": filename,
-            "subject": "Unknown",
-            "questions_count": 0,
-            "total_marks": 0,
-            "steps": steps,
-            "vault_db": VAULT_DB_PATH
-        }
+        raise HTTPException(status_code=500, detail=f"Paper upload failed: {str(e)}")
+    finally:
+        shutil.rmtree(req_tmp_dir, ignore_errors=True)
 
 
 class IngestTextRequest(BaseModel):
@@ -4110,16 +4110,10 @@ def ingest_text_endpoint(
             "steps": steps,
             "vault_db": VAULT_DB_PATH
         }
+    except HTTPException:
+        raise
     except Exception as e:
-        steps.append({"step": "ERROR", "status": "error", "msg": str(e)})
-        return {
-            "status": "ERROR",
-            "subject": req.subject or "Computer Science",
-            "questions_count": 0,
-            "total_marks": 0,
-            "steps": steps,
-            "vault_db": VAULT_DB_PATH
-        }
+        raise HTTPException(status_code=500, detail=f"Text ingestion failed: {str(e)}")
 
 
 # ── TEACHER 'LAST GLIMPSE' PRE-SUBMISSION & VERIFICATION APIS ─────────────────
@@ -4184,8 +4178,10 @@ def _process_single_upload_file_sync(temp_path, filename, cos_list, subj_overrid
     import ingestion as ing
     ext = os.path.splitext(filename)[1].lower() or ".png"
     doc_text = ing.extract_text_from_file(temp_path)
-    if not doc_text:
-        return None, []
+    ocr_meta = dict(getattr(ing, "_LAST_OCR_METADATA", {}) or {})
+    if not doc_text or not doc_text.strip():
+        err_msg = ocr_meta.get("error") or f"No readable text detected in '{filename}'."
+        return None, [], "", {"error": err_msg, **ocr_meta}
 
     from question_segmenter import detect_marks_from_header_or_text
     fn_marks = detect_marks_from_header_or_text(filename)
@@ -4225,7 +4221,7 @@ def _process_single_upload_file_sync(temp_path, filename, cos_list, subj_overrid
             elif upload_count > 1:
                 q["section"] = f"File {f_idx+1}: {os.path.splitext(filename)[0]}"
 
-    return doc_subj, doc_qs
+    return doc_subj, doc_qs, doc_text, ocr_meta
 
 
 @app.post("/api/v1/preview-upload")
@@ -4264,34 +4260,57 @@ async def preview_upload_endpoint(
 
     all_parsed_questions = []
     all_filenames = []
+    raw_extracted_parts = []
+    file_errors = []
+    ocr_meta_combined = {}
     detected_subj = None
-    subj_override = subject.strip() if (subject and subject.strip() and subject.strip().lower() not in ["computer science", "general engineering", "null", "undefined"]) else None
+    subj_override = subject.strip() if (subject and subject.strip() and subject.strip().lower() not in ("auto", "null", "undefined")) else None
 
-    # Process each uploaded document independently to preserve file-level mark hints and section boundaries
-    for f_idx, up_file in enumerate(upload_list):
-        filename = up_file.filename or f"uploaded_{f_idx+1}.png"
-        all_filenames.append(filename)
-        ext = os.path.splitext(filename)[1].lower() or ".png"
-        temp_path = os.path.join(".", f"uploaded_preview_{f_idx}{ext}")
+    req_tmp_dir = tempfile.mkdtemp(prefix="ss_preview_")
+    try:
+        # Process each uploaded document independently inside an isolated temp dir (always cleaned up)
+        for f_idx, up_file in enumerate(upload_list):
+            filename = up_file.filename or f"uploaded_{f_idx+1}.png"
+            all_filenames.append(filename)
+            ext = os.path.splitext(filename)[1].lower() or ".png"
+            safe_base = re.sub(r'[^A-Za-z0-9._-]', '_', os.path.basename(filename))
+            temp_path = os.path.join(req_tmp_dir, f"{f_idx}_{safe_base}")
+            if not temp_path.lower().endswith(ext):
+                temp_path += ext
 
-        contents = await up_file.read()
-        with open(temp_path, "wb") as f:
-            f.write(contents)
+            contents = await up_file.read()
+            if not contents:
+                file_errors.append(f"{filename}: uploaded file is empty (0 bytes).")
+                continue
+            with open(temp_path, "wb") as f:
+                f.write(contents)
 
-        try:
-            doc_subj, doc_qs = await asyncio.to_thread(
-                _process_single_upload_file_sync,
-                temp_path, filename, cos_list, subj_override, paper_mode, f_idx, len(upload_list)
-            )
-            if not detected_subj and doc_subj:
-                detected_subj = doc_subj
-            if doc_qs:
-                all_parsed_questions.extend(doc_qs)
-        except Exception as err:
-            print(f"Extraction error on {filename}: {err}")
+            try:
+                doc_subj, doc_qs, doc_text, file_meta = await asyncio.to_thread(
+                    _process_single_upload_file_sync,
+                    temp_path, filename, cos_list, subj_override, paper_mode, f_idx, len(upload_list)
+                )
+                ocr_meta_combined = file_meta or ocr_meta_combined
+                if doc_text and doc_text.strip():
+                    raw_extracted_parts.append(doc_text.strip())
+                if not detected_subj and doc_subj:
+                    detected_subj = doc_subj
+                if doc_qs:
+                    all_parsed_questions.extend(doc_qs)
+                elif file_meta and file_meta.get("error"):
+                    file_errors.append(f"{filename}: {file_meta['error']}")
+            except Exception as err:
+                print(f"Extraction error on {filename}: {err}")
+                file_errors.append(f"{filename}: {err}")
+    finally:
+        shutil.rmtree(req_tmp_dir, ignore_errors=True)
 
     if not all_parsed_questions:
-        raise HTTPException(status_code=400, detail="Could not extract readable text from uploaded files.")
+        detail_msg = (
+            "Could not extract readable text from the uploaded file(s). "
+            + (" | ".join(file_errors) if file_errors else "Ensure the file contains legible text or clear scanned pages.")
+        )
+        raise HTTPException(status_code=422, detail=detail_msg)
 
     # Re-index questions consecutively across all uploaded documents
     for idx, q in enumerate(all_parsed_questions, 1):
@@ -4302,7 +4321,7 @@ async def preview_upload_endpoint(
     dedup_res = scan_duplicates(all_parsed_questions, threshold=85.0)
     parsed_questions = dedup_res["questions"]
     dedup_summary = dedup_res["summary"]
-    detected_subj = detected_subj or subj_override or "Computer Science"
+    detected_subj = subj_override or detected_subj or "Computer Science"
 
     all_corrections = []
     by_level = {"Easy": 0, "Medium": 0, "Hard": 0}
@@ -4323,6 +4342,7 @@ async def preview_upload_endpoint(
 
     total_marks = sum(q.get("marks", 5) for q in parsed_questions)
     needs_review_count = sum(1 for q in parsed_questions if q.get("needs_review"))
+    raw_fallback_count = sum(1 for q in parsed_questions if q.get("raw_ocr_fallback"))
     avg_conf = round(sum(q.get("ocr_confidence", 0.95) for q in parsed_questions) / max(len(parsed_questions), 1), 3)
 
     # Preview must NOT upload to Supabase before teacher confirmation (prevents duplicate QIDs)
@@ -4340,8 +4360,11 @@ async def preview_upload_endpoint(
         "by_bloom": by_bloom,
         "by_type": by_type,
         "needs_review_count": needs_review_count,
+        "raw_ocr_fallback_count": raw_fallback_count,
+        "raw_extracted_text": "\n\n".join(raw_extracted_parts),
+        "file_warnings": file_errors,
         "avg_confidence": avg_conf,
-        "ocr_metadata": getattr(ing, "_LAST_OCR_METADATA", {}),
+        "ocr_metadata": ocr_meta_combined or getattr(ing, "_LAST_OCR_METADATA", {}),
         "filename": ", ".join(all_filenames),
         "supabase_synced": supabase_synced,
         "dedup_summary": dedup_summary
@@ -4494,18 +4517,13 @@ def confirm_vault_endpoint(
             "total_marks": res["total_marks"],
             "steps": steps,
             "vault_db": VAULT_DB_PATH,
-            "supabase_synced": res.get("supabase_synced", 0)
+            "supabase_synced": res.get("supabase_synced", 0),
+            "supabase_sync_error": res.get("supabase_sync_error"),
         }
+    except HTTPException:
+        raise
     except Exception as e:
-        steps.append({"step": "ERROR", "status": "error", "msg": str(e)})
-        return {
-            "status": "ERROR",
-            "subject": req.subject,
-            "questions_count": 0,
-            "total_marks": 0,
-            "steps": steps,
-            "vault_db": VAULT_DB_PATH
-        }
+        raise HTTPException(status_code=500, detail=f"Failed to encrypt and lock questions in vault: {str(e)}")
 
 
 # ── BLUEPRINT & SECTION DIVISION APIS ──────────────────────────────────────────
@@ -7108,10 +7126,8 @@ async def api_forensics_trace(
 
     if not persist:
         try:
-            import shutil as _shutil
-            local_tmp = os.path.join(os.path.abspath("./forensic_storage"), report["investigation_id"])
-            if os.path.isdir(local_tmp):
-                _shutil.rmtree(local_tmp, ignore_errors=True)
+            from fingerprinting import fingerprint_registry as _fp_reg
+            _fp_reg._cleanup_investigation_storage(report["investigation_id"])
         except Exception:
             pass
 
@@ -7178,6 +7194,16 @@ def api_clear_forensic_history(
     return {"status": "SUCCESS", "deleted": deleted_count}
 
 
+_INVESTIGATION_ID_RE = re.compile(r"^INV-[A-F0-9]{12}$")
+
+
+def _validate_investigation_id_param(investigation_id: str) -> str:
+    clean_id = (investigation_id or "").strip()
+    if not _INVESTIGATION_ID_RE.fullmatch(clean_id):
+        raise HTTPException(status_code=400, detail="Invalid investigation_id format.")
+    return clean_id
+
+
 @app.delete("/api/forensics/{investigation_id}")
 def api_delete_forensic_investigation(
     investigation_id: str,
@@ -7185,7 +7211,7 @@ def api_delete_forensic_investigation(
 ):
     """COE-only route: Deletes a single forensic investigation record."""
     from fingerprinting import fingerprint_registry as _fp_reg
-    clean_id = (investigation_id or "").strip()
+    clean_id = _validate_investigation_id_param(investigation_id)
     deleted = _fp_reg.delete_forensic_investigation(clean_id, db_path=VAULT_DB_PATH)
     return {"status": "SUCCESS", "investigation_id": clean_id, "deleted": deleted}
 
@@ -7197,9 +7223,10 @@ def api_get_forensic_investigation(
 ):
     """COE-only route: Retrieves a single forensic investigation report and layer evidence."""
     from fingerprinting import fingerprint_registry as _fp_reg
-    inv = _fp_reg.get_forensic_investigation(investigation_id.strip(), db_path=VAULT_DB_PATH)
+    clean_id = _validate_investigation_id_param(investigation_id)
+    inv = _fp_reg.get_forensic_investigation(clean_id, db_path=VAULT_DB_PATH)
     if not inv:
-        raise HTTPException(status_code=404, detail=f"Forensic investigation '{investigation_id}' not found.")
+        raise HTTPException(status_code=404, detail=f"Forensic investigation '{clean_id}' not found.")
     return {"status": "SUCCESS", "investigation": inv}
 
 
@@ -7213,9 +7240,10 @@ def api_download_forensic_report(
     from fingerprinting import fingerprint_registry as _fp_reg
     from forensics.report_generator import render_report_html
 
-    inv = _fp_reg.get_forensic_investigation(investigation_id.strip(), db_path=VAULT_DB_PATH)
+    clean_id = _validate_investigation_id_param(investigation_id)
+    inv = _fp_reg.get_forensic_investigation(clean_id, db_path=VAULT_DB_PATH)
     if not inv:
-        raise HTTPException(status_code=404, detail=f"Forensic investigation '{investigation_id}' not found.")
+        raise HTTPException(status_code=404, detail=f"Forensic investigation '{clean_id}' not found.")
 
     report_payload = inv.get("report_payload") or {}
     fmt = (format or "html").strip().lower()
@@ -7223,12 +7251,12 @@ def api_download_forensic_report(
         return Response(
             content=json.dumps(report_payload, indent=2, sort_keys=True).encode("utf-8"),
             media_type="application/json",
-            headers={"Content-Disposition": f'attachment; filename="{investigation_id}_forensic_report.json"'},
+            headers={"Content-Disposition": f'attachment; filename="{clean_id}_forensic_report.json"'},
         )
     html_str = render_report_html(report_payload)
     return HTMLResponse(
         content=html_str,
-        headers={"Content-Disposition": f'attachment; filename="{investigation_id}_forensic_report.html"'},
+        headers={"Content-Disposition": f'attachment; filename="{clean_id}_forensic_report.html"'},
     )
 
 

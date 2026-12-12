@@ -7,6 +7,7 @@ Never overwrites or deletes historical batch/fingerprint/forensic records.
 """
 
 import os
+import re
 import json
 import uuid
 import shutil
@@ -27,6 +28,36 @@ from .fingerprint_generator import (
 )
 
 DEFAULT_DB_PATH = "./vault.db"
+LOCAL_FORENSIC_STORAGE_DIR = "./forensic_storage"
+INVESTIGATION_ID_RE = re.compile(r"^INV-[A-F0-9]{12}$")
+
+
+def validate_investigation_id(investigation_id: str) -> str:
+    """Strictly validates forensic investigation ID format (`INV-` + 12 uppercase hex chars)."""
+    clean_id = str(investigation_id or "").strip()
+    if not INVESTIGATION_ID_RE.fullmatch(clean_id):
+        raise ValueError("Invalid investigation_id format; expected INV-[A-F0-9]{12}.")
+    return clean_id
+
+
+def _resolve_safe_storage_dir(
+    investigation_id: str,
+    storage_root: Optional[str] = None,
+) -> str:
+    """Resolves a direct, non-symlink child directory inside forensic storage."""
+    clean_id = validate_investigation_id(investigation_id)
+    root_real = os.path.realpath(storage_root or LOCAL_FORENSIC_STORAGE_DIR)
+    candidate = os.path.join(root_real, clean_id)
+    if os.path.islink(candidate):
+        raise ValueError("Refusing to traverse symlinked forensic storage directory.")
+    cand_real = os.path.realpath(candidate)
+    if (
+        os.path.commonpath([root_real, cand_real]) != root_real
+        or cand_real == root_real
+        or os.path.dirname(cand_real) != root_real
+    ):
+        raise ValueError("Resolved forensic storage path escapes storage root.")
+    return cand_real
 
 
 def _get_sb(db_path: Optional[str] = None):
@@ -853,13 +884,14 @@ def get_forensic_investigation(
     investigation_id: str,
     db_path: str = DEFAULT_DB_PATH,
 ) -> Optional[Dict[str, Any]]:
+    clean_id = validate_investigation_id(investigation_id)
     ensure_fingerprint_sqlite_tables(db_path)
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     try:
         r = conn.execute(
             "SELECT * FROM forensic_investigations WHERE investigation_id = ? LIMIT 1",
-            (investigation_id,),
+            (clean_id,),
         ).fetchone()
         if not r:
             return None
@@ -871,7 +903,7 @@ def get_forensic_investigation(
                 pass
         ev_rows = conn.execute(
             "SELECT * FROM forensic_evidence WHERE investigation_id = ? ORDER BY created_at ASC",
-            (investigation_id,),
+            (clean_id,),
         ).fetchall()
         ev_list = []
         for er in ev_rows:
@@ -949,22 +981,23 @@ def list_forensic_investigations(
         conn.close()
 
 
-def _cleanup_investigation_storage(investigation_id: str) -> None:
+def _cleanup_investigation_storage(
+    investigation_id: str,
+    storage_root: Optional[str] = None,
+) -> None:
     """Removes local/Supabase stored upload artifact when an investigator explicitly deletes a history item."""
-    if not investigation_id:
-        return
-    local_dir = os.path.join(os.path.abspath("./forensic_storage"), investigation_id)
+    clean_id = validate_investigation_id(investigation_id)
+    local_dir = _resolve_safe_storage_dir(clean_id, storage_root=storage_root)
+    if os.path.islink(local_dir):
+        raise ValueError("Refusing to remove symlinked forensic storage directory.")
     if os.path.isdir(local_dir):
-        try:
-            shutil.rmtree(local_dir, ignore_errors=True)
-        except Exception:
-            pass
+        shutil.rmtree(local_dir)
     sb = _get_sb()
     if sb is not None:
         try:
             bucket = sb.storage.from_("forensic-uploads")
-            items = bucket.list(investigation_id) or []
-            paths = [f"{investigation_id}/{it['name']}" for it in items if isinstance(it, dict) and it.get("name")]
+            items = bucket.list(clean_id) or []
+            paths = [f"{clean_id}/{it['name']}" for it in items if isinstance(it, dict) and it.get("name")]
             if paths:
                 bucket.remove(paths)
         except Exception:
@@ -974,11 +1007,10 @@ def _cleanup_investigation_storage(investigation_id: str) -> None:
 def delete_forensic_investigation(
     investigation_id: str,
     db_path: str = DEFAULT_DB_PATH,
+    storage_root: Optional[str] = None,
 ) -> bool:
     """Deletes a single forensic investigation record, its evidence rows, and stored upload artifact."""
-    clean_id = (investigation_id or "").strip()
-    if not clean_id:
-        return False
+    clean_id = validate_investigation_id(investigation_id)
     ensure_fingerprint_sqlite_tables(db_path)
     conn = sqlite3.connect(db_path)
     try:
@@ -997,7 +1029,7 @@ def delete_forensic_investigation(
         except Exception:
             pass
 
-    _cleanup_investigation_storage(clean_id)
+    _cleanup_investigation_storage(clean_id, storage_root=storage_root)
     return deleted
 
 
