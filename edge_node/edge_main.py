@@ -139,8 +139,8 @@ def run_pipeline(drive_info: Dict[str, Any], interactive_otp: bool = False) -> b
         print("\n" + "-" * 50)
         otp_input = input("Enter One-Time Authorization PIN (OTP): ").strip()
         print("-" * 50)
-        expected_otp = os.environ.get("EDGE_OTP", "1234").strip()
-        if otp_input != expected_otp:
+        expected_otp = os.environ.get("EDGE_OTP", "").strip()
+        if not expected_otp or expected_otp == "1234" or otp_input != expected_otp:
             status.status_err("Invalid OTP code. Authentication rejected.")
             audit_emitter.emit_event(
                 "OTP_REJECTED",

@@ -91,7 +91,7 @@ USB_DIR = "./simulated_usb"
 USB_KEY_PATH = os.path.join(USB_DIR, "usb_hardware.key")
 PUBLIC_KEY_PATH = "./station_public.key"
 VAULT_DB_PATH = "./vault.db"
-DEFAULT_PIN = "1234"
+DEFAULT_PIN = ""
 
 
 def initialize_environment():
@@ -99,12 +99,14 @@ def initialize_environment():
     os.makedirs(USB_DIR, exist_ok=True)
 
 
-def generate_keypair(pin: str = DEFAULT_PIN) -> Tuple[rsa.RSAPrivateKey, rsa.RSAPublicKey]:
+def generate_keypair(pin: Optional[str] = None) -> Tuple[rsa.RSAPrivateKey, rsa.RSAPublicKey]:
     """
     Generates an RSA-2048 keypair.
     Saves encrypted private key to ./simulated_usb/usb_hardware.key protected by PIN.
     Saves public key to ./station_public.key.
     """
+    if not pin or not str(pin).strip() or str(pin).strip() == "1234":
+        raise ValueError("Explicit non-default key passphrase/PIN is required.")
     initialize_environment()
     
     print("  [🔑 HARDWARE] Generating RSA-2048 Station Keypair...")
@@ -545,8 +547,13 @@ def extract_pages_with_metadata(file_path: str) -> Tuple[List[List[str]], float,
     if os.path.exists(file_path):
         ext = os.path.splitext(file_path)[1].lower()
 
-        # 1. Word Documents (.docx)
-        if ext in ['.docx', '.doc']:
+        # 1. Word Documents (.docx / reject legacy binary .doc clearly)
+        if ext == '.doc':
+            msg = "Legacy binary .doc format is not supported. Please convert/save the document as .docx, .pdf, or an image."
+            print(f"  [📷 LIGHT OCR] {msg}")
+            diag_summary["format"] = "doc_unsupported"
+            diag_summary["error"] = msg
+        elif ext == '.docx':
             print(f"  [📷 LIGHT OCR] Parsing Microsoft Word document: {file_path}")
             raw_lines = extract_docx_lines(file_path)
             if raw_lines:
@@ -554,13 +561,16 @@ def extract_pages_with_metadata(file_path: str) -> Tuple[List[List[str]], float,
                 confs.append(1.0)
                 diag_summary["format"] = "docx"
                 print(f"  [📷 LIGHT OCR] Extracted {len(raw_lines)} lines from Word document.")
+            else:
+                diag_summary["format"] = "docx"
+                diag_summary["error"] = "No readable paragraphs or tables found inside .docx file."
 
         # 2. PDF Documents: Process page-by-page so corrupted font glyph pages get visual OCR
         elif ext == '.pdf' and fitz is not None:
             try:
                 doc = fitz.open(file_path)
                 ocr_reader = None
-                max_scanned_ocr_pages = 6
+                max_scanned_ocr_pages = int(os.getenv("MAX_SCANNED_OCR_PAGES", "12"))
                 scanned_ocr_count = 0
 
                 for p_idx, page in enumerate(doc):
@@ -574,6 +584,7 @@ def extract_pages_with_metadata(file_path: str) -> Tuple[List[List[str]], float,
                     else:
                         if scanned_ocr_count >= max_scanned_ocr_pages:
                             print(f"  [ℹ️ VISION OCR] Page {p_idx + 1}: Reached maximum OCR page limit ({max_scanned_ocr_pages}). Skipping further scanned pages.")
+                            diag_summary["skipped_scanned_pages"] = diag_summary.get("skipped_scanned_pages", 0) + 1
                             continue
                         scanned_ocr_count += 1
                         # Corrupted CID font glyphs or scanned page: engage adaptive visual OCR
@@ -614,9 +625,10 @@ def extract_pages_with_metadata(file_path: str) -> Tuple[List[List[str]], float,
                                 print(f"  [📷 LIGHT OCR] Page {p_idx + 1}: Visual OCR completed ({len(page_lines)} lines, conf: {p_conf:.2f}).")
             except Exception as e:
                 print(f"  [📷 VISION OCR] PDF processing note: {e}")
+                diag_summary["error"] = f"PDF extraction error: {e}"
 
-        # 3. Image formats (PNG, JPG, BMP, TIFF)
-        elif ext in ['.png', '.jpg', '.jpeg', '.bmp', '.tiff']:
+        # 3. Image formats (PNG, JPG, BMP, TIFF, WebP, GIF, JFIF)
+        elif ext in ['.png', '.jpg', '.jpeg', '.bmp', '.tiff', '.tif', '.webp', '.gif', '.jfif']:
             print(f"  [📷 VISION OCR] Processing image file with adaptive preprocessing: {file_path}")
             try:
                 # Run condition-aware preprocessing pipeline
@@ -647,8 +659,11 @@ def extract_pages_with_metadata(file_path: str) -> Tuple[List[List[str]], float,
                         pages_lines.append(img_lines)
                         confs.append(img_conf)
                         print(f"  [📷 LIGHT OCR] Image OCR completed ({len(img_lines)} lines, conf: {img_conf:.2f}).")
+                    else:
+                        diag_summary["error"] = "No OCR backend available (GLM-OCR and EasyOCR unavailable)."
             except Exception as e:
                 print(f"  [📷 VISION OCR] Image OCR note: {e}")
+                diag_summary["error"] = f"Image OCR error: {e}"
 
         # 4. Plain text formats (.txt, .md, .json)
         elif ext in ['.txt', '.md', '.json']:
@@ -658,10 +673,16 @@ def extract_pages_with_metadata(file_path: str) -> Tuple[List[List[str]], float,
                     if raw_lines:
                         pages_lines.append(raw_lines)
                         confs.append(1.0)
-            except Exception:
-                pass
+                    else:
+                        diag_summary["error"] = "Uploaded text file is empty."
+            except Exception as e:
+                diag_summary["error"] = f"Text read error: {e}"
+        else:
+            diag_summary["error"] = f"Unsupported file format '{ext}'. Please upload PDF, DOCX, TXT, or PNG/JPG/WebP/TIFF images."
+    else:
+        diag_summary["error"] = f"Uploaded file not found on server: {file_path}"
 
-    avg_conf = float(sum(confs) / len(confs)) if confs else 0.95
+    avg_conf = float(sum(confs) / len(confs)) if confs else 0.0
     return pages_lines, round(avg_conf, 3), diag_summary
 
 
@@ -672,6 +693,7 @@ def extract_text_from_file(file_path: str) -> str:
     - PDF: Page-by-page direct text extraction (<10ms) with adaptive visual OCR fallback (200 DPI, deskew, shadow removal, CLAHE)
     - Images: High-speed adaptive scaled OCR
     - Plain text: Instant reading
+    Never substitutes hardcoded sample questions when extraction yields nothing.
     """
     global _LAST_OCR_METADATA
     pages_lines, avg_conf, diags = extract_pages_with_metadata(file_path)
@@ -679,7 +701,8 @@ def extract_text_from_file(file_path: str) -> str:
     _LAST_OCR_METADATA = {
         "avg_confidence": avg_conf,
         "diagnostics": diags,
-        "page_count": max(1, len(pages_lines))
+        "page_count": max(1, len(pages_lines)),
+        "error": diags.get("error"),
     }
 
     flat_lines = []
@@ -687,38 +710,8 @@ def extract_text_from_file(file_path: str) -> str:
         flat_lines.extend(p)
 
     if not flat_lines:
-        print("  [📷 LIGHT OCR] Using default structured exam question bank.")
-        return (
-            "SUBJECT: Computer Science\n"
-            "VALID_WINDOW: 2026-01-01T00:00:00Z TO 2026-12-31T23:59:59Z\n\n"
-            "--- QUESTION BLOCK ---\n"
-            "ID: Q-CS-101\n"
-            "TOPIC: Cryptography\n"
-            "DIFFICULTY: Hard\n"
-            "MARKS: 10\n"
-            "QUESTION: Explain how Zero-Trust Ephemeral Exam Printing prevents leaks in university testing centers.\n"
-            "OPTION A: Uses static server keys\n"
-            "OPTION B: Decrypts only inside RAM disk and shred memory post print\n"
-            "OPTION C: Stores plain text questions in database\n"
-            "ANSWER: OPTION B\n"
-            "--- END BLOCK ---\n\n"
-            "--- QUESTION BLOCK ---\n"
-            "ID: Q-CS-102\n"
-            "TOPIC: Operating Systems\n"
-            "DIFFICULTY: Medium\n"
-            "MARKS: 10\n"
-            "QUESTION: Describe how os.urandom memory shredding prevents forensic recovery of tmpfs files.\n"
-            "ANSWER: Overwrites raw file blocks with random noise before unlinking file descriptors.\n"
-            "--- END BLOCK ---\n\n"
-            "--- QUESTION BLOCK ---\n"
-            "ID: Q-CS-103\n"
-            "TOPIC: Network Security\n"
-            "DIFFICULTY: Easy\n"
-            "MARKS: 5\n"
-            "QUESTION: Define the role of Hardware Key Switch in edge print authorization.\n"
-            "ANSWER: Requires physical key turn to complete circuit before decryption is initiated.\n"
-            "--- END BLOCK ---\n"
-        )
+        print(f"  [📷 LIGHT OCR] Extraction returned empty text ({diags.get('error') or 'no readable lines'}).")
+        return ""
 
     return "\n".join(flat_lines)
 
@@ -983,14 +976,10 @@ def parse_and_classify_questions(
         default_marks_hint = None
 
     detected = detect_subject(raw_text)
-    # If subject_override is provided and is NOT the generic fallback "Computer Science", use it;
-    # otherwise, if a specific subject was detected from the document text, prefer detected.
-    if subject_override and subject_override.strip() and subject_override.strip().lower() not in ["computer science", "general engineering"]:
+    if subject_override and subject_override.strip() and subject_override.strip().lower() not in ("auto", "null", "undefined"):
         subject = subject_override.strip()
     elif detected and detected != "General Engineering":
         subject = detected
-    elif subject_override and subject_override.strip():
-        subject = subject_override.strip()
     else:
         subject = detected or "Computer Science"
 
@@ -1080,10 +1069,11 @@ def parse_and_classify_questions(
                 q_meta["topic"] = topic
             questions.append(q_meta)
 
-    # 2. Autonomous Examination Table Format Detection (Q. No | Questions | Marks | CO | BL)
+    # 2. Autonomous Examination Table Format Detection (requires explicit pipe/column header or 2+ trailing Marks CO BL rows)
     elif bool(
-        (re.search(r'(?i)\bCO[1-6]\b', raw_text) and re.search(r'(?i)\bL[1-6]\b', raw_text)) or
-        re.search(r'(?i)Q\.?\s*No.*Questions.*Marks', raw_text)
+        re.search(r'(?i)Q\.?\s*No\.?\s*[\|\t ].*Questions.*Marks', raw_text) or
+        len(re.findall(r'\|.*\|.*\|', raw_text)) >= 2 or
+        len(re.findall(r'(?im)\b\d{1,2}\s+CO[1-6]\s+L[1-6]\s*$', raw_text)) >= 2
     ):
         BLOOM_MAP_LOCAL = {
             'l1': 'L1-Remember', 'l2': 'L2-Understand', 'l3': 'L3-Apply',
@@ -1196,7 +1186,7 @@ def parse_and_classify_questions(
             questions.append(q_meta)
 
     # 3. Intelligent multi-format exam paper question segmentation & classification
-    else:
+    if not questions:
         ocr_conf = _LAST_OCR_METADATA.get("avg_confidence", 0.95)
         pages_input = [raw_text.split("\n")]
         parsed_items = segment_question_paper(pages_input, subject=subject, default_marks_hint=default_marks_hint, paper_mode=paper_mode)
@@ -1216,6 +1206,24 @@ def parse_and_classify_questions(
                         "options": []
                     })
 
+        # Manual-correction fallback: if OCR/text extracted content but regex segmentation matched 0 blocks,
+        # surface the actual detected text as editable review card(s) instead of failing or injecting prefed samples.
+        if not parsed_items and raw_text and len(raw_text.strip()) >= 8:
+            raw_chunks = [c.strip() for c in re.split(r'\n\s*\n+', raw_text.strip()) if len(c.strip()) >= 8]
+            if not raw_chunks:
+                raw_chunks = [raw_text.strip()]
+            for r_idx, rc in enumerate(raw_chunks, 1):
+                parsed_items.append({
+                    "question_number": str(r_idx),
+                    "section": "Detected Document Text (Review & Split Manually)",
+                    "page": 1,
+                    "raw_text": rc,
+                    "marks": default_marks_hint or (1 if paper_mode == 'mcq' else 5),
+                    "subquestions": [],
+                    "options": [],
+                    "raw_ocr_fallback": True,
+                })
+
         for idx, item in enumerate(parsed_items, 1):
             content_text = item["raw_text"]
             if not content_text or len(content_text.strip()) < 5:
@@ -1230,7 +1238,6 @@ def parse_and_classify_questions(
                 translated_text, default_idx=idx, custom_cos=custom_cos
             )
 
-            from question_segmenter import extract_marks_from_text
             item_m = item.get("marks")
             final_marks = item_m if (item_m and 1 <= item_m <= 20) else None
 
@@ -1284,7 +1291,8 @@ def parse_and_classify_questions(
                 "pedagogical_type": ped_type,
                 "question_type": q_type,
                 "scores": diff_res["scores"],
-                "needs_review": diff_res["needs_review"] or (ocr_conf < 0.70),
+                "needs_review": diff_res["needs_review"] or (ocr_conf < 0.70) or bool(item.get("raw_ocr_fallback")),
+                "raw_ocr_fallback": bool(item.get("raw_ocr_fallback")),
                 "bloom_level": bloom_final,
                 "co_mapping": co,
                 "source_lang": src_lang,
@@ -1421,6 +1429,9 @@ def process_document_ocr(file_path: str, clear_vault: bool = True) -> Dict[str, 
 
     # Step 1: Light OCR / Document Extraction
     raw_text = extract_text_from_file(file_path)
+    if not raw_text or not raw_text.strip():
+        err_detail = (_LAST_OCR_METADATA or {}).get("error") or "No readable text detected in uploaded document."
+        raise ValueError(err_detail)
 
     # Step 2: Automated Translation, Segmentation & Bloom Classification
     subject, questions = parse_and_classify_questions(raw_text)
@@ -1574,11 +1585,11 @@ def preview_questions_pipeline(
     }
 
 
-def sync_questions_to_supabase(questions_list: List[Dict[str, Any]], default_topic: Optional[str] = None) -> int:
+def _sync_questions_to_supabase_detailed(questions_list: List[Dict[str, Any]], default_topic: Optional[str] = None) -> Tuple[int, Optional[str]]:
     """
     Encrypts questions using Post-Quantum ML-KEM-768 + AES-256-GCM and
     upserts them into the Supabase cloud table 'questions'.
-    Returns the count of successfully synced records.
+    Returns (uploaded_count, error_message_or_None).
     """
     try:
         from dotenv import load_dotenv
@@ -1589,11 +1600,12 @@ def sync_questions_to_supabase(questions_list: List[Dict[str, Any]], default_top
     supabase_url = os.environ.get("SUPABASE_URL")
     supabase_key = os.environ.get("SUPABASE_SERVICE_KEY") or os.environ.get("SUPABASE_KEY")
     if not supabase_url or not supabase_key:
-        print("  [☁️ SUPABASE] Missing SUPABASE_URL or SUPABASE_SERVICE_KEY; skipping cloud sync.")
-        return 0
+        msg = "Missing SUPABASE_URL or SUPABASE_KEY; cloud sync skipped (stored in local vault.db only)."
+        print(f"  [☁️ SUPABASE] {msg}")
+        return 0, msg
 
     if not questions_list:
-        return 0
+        return 0, None
 
     try:
         from supabase import create_client
@@ -1610,87 +1622,108 @@ def sync_questions_to_supabase(questions_list: List[Dict[str, Any]], default_top
         # Load ML-KEM-768 public key
         pk_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keys", "public_key.json")
         if not os.path.exists(pk_path):
-            print(f"  [☁️ SUPABASE] Public key not found at {pk_path}; skipping cloud sync.")
-            return 0
+            msg = f"ML-KEM public key not found at {pk_path}; cloud sync skipped."
+            print(f"  [☁️ SUPABASE] {msg}")
+            return 0, msg
 
         with open(pk_path, "r", encoding="utf-8") as f:
             pk_meta = json.load(f)
         pk_b64 = pk_meta.get("public_key") or pk_meta.get("pk")
         if not pk_b64:
-            print(f"  [☁️ SUPABASE] Public key field missing in {pk_path}; skipping cloud sync.")
-            return 0
+            msg = f"Public key field missing in {pk_path}; cloud sync skipped."
+            print(f"  [☁️ SUPABASE] {msg}")
+            return 0, msg
         pk_bytes = base64.b64decode(pk_b64)
 
-        # Determine starting QID
-        res_q = sb.table("questions").select("qid").order("qid", desc=True).limit(1).execute()
-        current_max_qid = res_q.data[0]["qid"] if (res_q.data and len(res_q.data) > 0) else 0
+        def _build_records(start_qid: int) -> List[Dict[str, Any]]:
+            recs = []
+            for idx, q in enumerate(questions_list, 1):
+                q_text = (
+                    q.get("question") or
+                    q.get("question_text") or
+                    q.get("content") or
+                    q.get("text") or
+                    q.get("raw_text") or
+                    ""
+                )
+                if not q_text or len(str(q_text).strip()) < 5:
+                    continue
 
-        encrypted_records = []
-        for idx, q in enumerate(questions_list, 1):
-            q_text = (
-                q.get("question") or
-                q.get("question_text") or
-                q.get("content") or
-                q.get("text") or
-                q.get("raw_text") or
-                ""
-            )
-            if not q_text or len(str(q_text).strip()) < 5:
-                continue
+                subj_clean = str(default_topic or q.get("subject") or "").strip()
+                q_topic = (
+                    subj_clean
+                    if (subj_clean and subj_clean.lower() not in ("general", "auto", "unknown"))
+                    else (str(q.get("topic") or "").strip() or "General")
+                )
+                q_diff = (q.get("difficulty") or "medium").lower()
+                if q_diff not in ["easy", "medium", "hard"]:
+                    q_diff = "medium"
 
-            subj_clean = str(default_topic or q.get("subject") or "").strip()
-            q_topic = (
-                subj_clean
-                if (subj_clean and subj_clean.lower() not in ("general", "auto", "unknown"))
-                else (str(q.get("topic") or "").strip() or "General")
-            )
-            q_diff = (q.get("difficulty") or "medium").lower()
-            if q_diff not in ["easy", "medium", "hard"]:
-                q_diff = "medium"
+                raw_qt = str(q.get("question_type") or "").strip().lower()
+                if raw_qt in ("short_note", "standard"):
+                    q_type_bin = raw_qt
+                else:
+                    q_type_bin = classify_short_note_type(
+                        str(q_text),
+                        marks=int(q.get("marks") or 5),
+                        subquestion_count=len(q.get("subquestions") or []),
+                        has_options=bool(q.get("options")),
+                    )
 
-            raw_qt = str(q.get("question_type") or "").strip().lower()
-            if raw_qt in ("short_note", "standard"):
-                q_type_bin = raw_qt
-            else:
-                q_type_bin = classify_short_note_type(
-                    str(q_text),
-                    marks=int(q.get("marks") or 5),
-                    subquestion_count=len(q.get("subquestions") or []),
-                    has_options=bool(q.get("options")),
+                payload_envelope = json.dumps(
+                    {
+                        "text": str(q_text).strip(),
+                        "question_type": q_type_bin,
+                    },
+                    ensure_ascii=False,
                 )
 
-            payload_envelope = json.dumps(
-                {
-                    "text": str(q_text).strip(),
-                    "question_type": q_type_bin,
-                },
-                ensure_ascii=False,
-            )
+                rec = {
+                    "qid": start_qid + idx,
+                    "topic": q_topic,
+                    "difficulty": q_diff,
+                    "text": payload_envelope,
+                }
+                recs.append(encrypt_question(rec, pk_bytes))
+            return recs
 
-            rec = {
-                "qid": current_max_qid + idx,
-                "topic": q_topic,
-                "difficulty": q_diff,
-                "text": payload_envelope,
-            }
-            enc_rec = encrypt_question(rec, pk_bytes)
-            encrypted_records.append(enc_rec)
+        # Allocate QIDs after current max and verify with skip_existing=True to prevent concurrent overwrites
+        res_q = sb.table("questions").select("qid").order("qid", desc=True).limit(1).execute()
+        current_max_qid = int(res_q.data[0]["qid"]) if (res_q.data and len(res_q.data) > 0) else 0
+        encrypted_records = _build_records(current_max_qid)
+        if not encrypted_records:
+            return 0, "No questions passed minimum length (5 chars) for cloud upload."
 
-        if encrypted_records:
-            upload_records(encrypted_records, skip_existing=False)
-            print(f"  [☁️ SUPABASE] Successfully uploaded {len(encrypted_records)} encrypted question records to Supabase table 'questions'.")
-            return len(encrypted_records)
-        return 0
+        up_res = upload_records(encrypted_records, skip_existing=True)
+        uploaded = int(up_res.get("uploaded") or 0)
+        if uploaded == 0 and int(up_res.get("skipped") or 0) == len(encrypted_records):
+            # Another concurrent upload claimed those QIDs; re-query max QID once and retry
+            res_q2 = sb.table("questions").select("qid").order("qid", desc=True).limit(1).execute()
+            current_max_qid2 = int(res_q2.data[0]["qid"]) if (res_q2.data and len(res_q2.data) > 0) else current_max_qid + len(encrypted_records)
+            encrypted_records = _build_records(max(current_max_qid2, current_max_qid + len(encrypted_records)))
+            up_res = upload_records(encrypted_records, skip_existing=True)
+            uploaded = int(up_res.get("uploaded") or 0)
+
+        if uploaded > 0:
+            print(f"  [☁️ SUPABASE] Successfully uploaded {uploaded} encrypted question records to Supabase table 'questions'.")
+            return uploaded, None
+        return 0, "Cloud upload inserted 0 records (check Supabase table permissions or key)."
     except Exception as e:
-        print(f"  [☁️ SUPABASE] Supabase sync note: {e}")
-        return 0
+        err_msg = f"Supabase cloud sync failed (saved to local vault.db only): {e}"
+        print(f"  [☁️ SUPABASE] {err_msg}")
+        return 0, err_msg
+
+
+def sync_questions_to_supabase(questions_list: List[Dict[str, Any]], default_topic: Optional[str] = None) -> int:
+    uploaded, _ = _sync_questions_to_supabase_detailed(questions_list, default_topic=default_topic)
+    return uploaded
 
 
 def vault_confirmed_questions(
     questions: List[Dict[str, Any]],
     subject: str,
     clear_existing: bool = False,
-    pin: str = DEFAULT_PIN,
+    pin: Optional[str] = None,
     author_id: str = "TR-101",
     author_name: str = "Faculty",
     department: str = "",
@@ -1737,7 +1770,7 @@ def vault_confirmed_questions(
         )
 
     # Automatically sync verified questions to Supabase cloud vault
-    supabase_synced = sync_questions_to_supabase(questions, default_topic=subject)
+    supabase_synced, supabase_sync_error = _sync_questions_to_supabase_detailed(questions, default_topic=subject)
 
     total_marks = sum(q.get("marks", 0) for q in questions)
     q_summary = [{
@@ -1763,7 +1796,8 @@ def vault_confirmed_questions(
         "total_marks": total_marks,
         "questions": q_summary,
         "vault_db": VAULT_DB_PATH,
-        "supabase_synced": supabase_synced
+        "supabase_synced": supabase_synced,
+        "supabase_sync_error": supabase_sync_error,
     }
 
 

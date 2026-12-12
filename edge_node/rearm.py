@@ -26,8 +26,11 @@ logger = logging.getLogger("edge_node.rearm")
 
 
 def authenticate_admin(provided_password: str = None) -> bool:
-    """Verifies admin password against ADMIN_PASSWORD env var."""
-    expected_pwd = os.environ.get("ADMIN_PASSWORD", "1234").strip()
+    """Verifies admin password against ADMIN_PASSWORD env var (fail closed if unset or default)."""
+    expected_pwd = os.environ.get("ADMIN_PASSWORD", "").strip()
+    if not expected_pwd or expected_pwd == "1234":
+        status.status_err("ADMIN_PASSWORD is not configured or uses forbidden default.")
+        return False
     if provided_password:
         return provided_password.strip() == expected_pwd
 

@@ -49,9 +49,11 @@ elif sys.stdout is not None and hasattr(sys.stdout, "buffer"):
 
 VAULT_DB_PATH = "./vault.db"
 
+from contextlib import asynccontextmanager
 import base64
 import gc
 import hmac
+import jwt
 import secrets
 import uuid
 import inspect
@@ -59,37 +61,56 @@ import threading
 from fastapi import Depends, BackgroundTasks
 import job_spec as _job_spec_mod
 import pattern_schema as _pattern_schema
+import security_config as _sec_cfg
+
+
+@asynccontextmanager
+async def _app_lifespan(_app: FastAPI):
+    _sec_cfg.validate_boot_secrets()
+    try:
+        from edge_node import printer_health as _ph
+        purge_res = _ph.purge_printer_spooler()
+        if purge_res.get("cancelled_jobs"):
+            logger.info("Startup spooler purge cancelled %s job(s).", purge_res["cancelled_jobs"])
+    except Exception:
+        pass
+    try:
+        res = sync_local_state_to_supabase()
+        if res.get("synced_operators") or res.get("synced_jobs"):
+            logger.info(
+                "Startup cloud sync reconciled %s operator(s) and %s print_job(s).",
+                res["synced_operators"],
+                res["synced_jobs"],
+            )
+    except Exception as exc:
+        logger.warning("Startup cloud sync failed: %s", exc)
+    yield
+
 
 app = FastAPI(
     title="Project SecureStamp - Blind Exam Vault Server",
     description="Zero-Trust Ephemeral Exam Server serving encrypted binary payloads.",
-    version="1.0.0"
+    version="1.0.0",
+    lifespan=_app_lifespan,
 )
 
-# CORS — allow Vercel frontend + local dev
+# CORS — explicit origin allowlist only (no wildcard with credentials)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_sec_cfg.get_cors_allowed_origins(),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Operator-Token", "X-Admin-Password", "X-CSRF-Token"],
 )
+
 
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
-    import traceback
-    traceback.print_exc()
-    from fastapi.responses import JSONResponse
-    origin = request.headers.get("origin", "*")
+    request_id = uuid.uuid4().hex[:12]
+    logger.exception("Unhandled server exception request_id=%s path=%s", request_id, request.url.path)
     return JSONResponse(
         status_code=500,
-        content={"detail": f"Server Error: {str(exc)}"},
-        headers={
-            "Access-Control-Allow-Origin": origin,
-            "Access-Control-Allow-Credentials": "true",
-            "Access-Control-Allow-Methods": "*",
-            "Access-Control-Allow-Headers": "*",
-        }
+        content={"detail": "Internal server error.", "request_id": request_id},
     )
 
 
@@ -423,12 +444,8 @@ def get_physical_entropy() -> str:
 _RBAC_SUPABASE_TABLES_MISSING: Dict[str, bool] = {"print_operators": False, "print_jobs": False}
 
 
-def _get_operator_token_secret() -> str:
-    return (
-        os.environ.get("OPERATOR_TOKEN_SECRET", "").strip()
-        or os.environ.get("JOB_SIGNING_KEY", "").strip()
-        or f"securestamp-op-{os.environ.get('ADMIN_PASSWORD', '1234')}"
-    )
+def _get_session_token_secret() -> str:
+    return _sec_cfg.get_session_token_secret()
 
 
 def hash_operator_password(password: str) -> str:
@@ -461,7 +478,7 @@ def create_role_token(
     token_version: int = 1,
     ttl_seconds: int = 43200,
 ) -> str:
-    """Issue HMAC-SHA256 signed session token carrying canonical role and token_version."""
+    """Issue pinned-HS256 JWT session token carrying canonical role, token_version, and jti."""
     now = int(time.time())
     payload = {
         "sub": username,
@@ -469,40 +486,32 @@ def create_role_token(
         "full_name": full_name or username,
         "role": role,
         "token_version": int(token_version or 1),
+        "jti": uuid.uuid4().hex,
         "iat": now,
         "exp": now + int(ttl_seconds),
     }
-    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    b64_payload = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
-    sig = hmac.new(
-        _get_operator_token_secret().encode("utf-8"),
-        b64_payload.encode("ascii"),
-        hashlib.sha256,
-    ).hexdigest()
-    return f"{b64_payload}.{sig}"
+    return jwt.encode(payload, _get_session_token_secret(), algorithm="HS256")
 
 
 def decode_role_token(token: str, expected_roles: Optional[Tuple[str, ...]] = None) -> Dict[str, Any]:
-    """Verify and decode a signed role session token."""
-    if not token or "." not in token:
+    """Verify and decode a pinned-HS256 JWT session token."""
+    if not token or not isinstance(token, str):
         raise HTTPException(status_code=401, detail="Invalid session token format.")
-    b64_payload, sig = token.rsplit(".", 1)
-    expected_sig = hmac.new(
-        _get_operator_token_secret().encode("utf-8"),
-        b64_payload.encode("ascii"),
-        hashlib.sha256,
-    ).hexdigest()
-    if not hmac.compare_digest(sig, expected_sig):
-        raise HTTPException(status_code=401, detail="Invalid session signature.")
-    pad = "=" * (-len(b64_payload) % 4)
     try:
-        payload = json.loads(base64.urlsafe_b64decode(b64_payload + pad).decode("utf-8"))
-    except Exception:
-        raise HTTPException(status_code=401, detail="Malformed session payload.")
+        payload = jwt.decode(
+            token,
+            _get_session_token_secret(),
+            algorithms=["HS256"],
+            options={"require": ["exp", "iat", "jti", "sub", "role", "username"]},
+        )
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Session token expired.")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Invalid session signature or format.")
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
     if not payload.get("role") or not payload.get("username"):
         raise HTTPException(status_code=401, detail="Invalid session role claim.")
-    if int(payload.get("exp", 0)) < int(time.time()):
-        raise HTTPException(status_code=401, detail="Session token expired.")
     if expected_roles is not None and payload.get("role") not in expected_roles:
         raise HTTPException(
             status_code=403,
@@ -806,23 +815,28 @@ def _ensure_rbac_sqlite_tables() -> None:
             "INSERT OR IGNORE INTO system_controls (control_key, control_value, updated_by, updated_at) VALUES (?, ?, ?, ?)",
             ("EMERGENCY_PRINT_FREEZE", "false", "SYSTEM", now_iso),
         )
-        # Bootstrap default Institute Admin account if missing
+        # Bootstrap Institute Admin account ONLY if explicit strong credentials are provided
         ia_user = os.environ.get("INSTITUTE_ADMIN_USER", "institute_admin").strip().lower() or "institute_admin"
-        ia_pwd = os.environ.get("INSTITUTE_ADMIN_PASSWORD", "admin@2026")
+        ia_pwd = (os.environ.get("INSTITUTE_ADMIN_PASSWORD") or "").strip()
         existing_ia = conn.execute(
             "SELECT user_id FROM institute_users WHERE username = ?",
             (ia_user,),
         ).fetchone()
         if existing_ia is None:
-            conn.execute(
-                """
-                INSERT INTO institute_users (
-                    user_id, username, full_name, role, department_code, password_hash,
-                    is_active, access_valid_from, access_valid_until, token_version, created_by, created_at
-                ) VALUES (?, ?, ?, 'INSTITUTE_ADMIN', 'INSTITUTE', ?, 1, NULL, NULL, 1, 'SYSTEM', ?)
-                """,
-                (f"IA-{uuid.uuid4().hex[:8].upper()}", ia_user, "Institute Administrator", hash_operator_password(ia_pwd), now_iso),
-            )
+            if ia_pwd and not _sec_cfg.is_weak_or_placeholder(ia_pwd) and len(ia_pwd) >= 12:
+                conn.execute(
+                    """
+                    INSERT INTO institute_users (
+                        user_id, username, full_name, role, department_code, password_hash,
+                        is_active, access_valid_from, access_valid_until, token_version, created_by, created_at
+                    ) VALUES (?, ?, ?, 'INSTITUTE_ADMIN', 'INSTITUTE', ?, 1, NULL, NULL, 1, 'SYSTEM', ?)
+                    """,
+                    (f"IA-{uuid.uuid4().hex[:8].upper()}", ia_user, "Institute Administrator", hash_operator_password(ia_pwd), now_iso),
+                )
+            else:
+                logger.warning(
+                    "No INSTITUTE_ADMIN user bootstrapped: set explicit INSTITUTE_ADMIN_PASSWORD (>= 12 chars) in environment."
+                )
         conn.commit()
     finally:
         conn.close()
@@ -3089,24 +3103,7 @@ def sync_local_state_to_supabase(force_probe: bool = False) -> Dict[str, Any]:
     }
 
 
-@app.on_event("startup")
-def _startup_sync_cloud_state():
-    try:
-        from edge_node import printer_health as _ph
-        purge_res = _ph.purge_printer_spooler()
-        if purge_res.get("cancelled_jobs"):
-            print(f"  [🧹 SPOOLER PURGE] Cancelled {purge_res['cancelled_jobs']} leftover OS spooler job(s) on startup.")
-    except Exception:
-        pass
-    try:
-        res = sync_local_state_to_supabase()
-        if res.get("synced_operators") or res.get("synced_jobs"):
-            print(
-                f"  [☁️ SUPABASE SYNC] Reconciled {res['synced_operators']} operator(s) and "
-                f"{res['synced_jobs']} print_job(s) to Supabase."
-            )
-    except Exception as e:
-        print(f"[SUPABASE SYNC ERROR] startup: {e}")
+# Startup sync & boot validation handled via _app_lifespan above.
 
 
 def _load_active_mlkem_secret_key() -> bytearray:
@@ -3995,7 +3992,7 @@ def vault_stats(_rbac: Any = Depends(require_coe_or_teacher)):
 
 
 class IngestRequest(BaseModel):
-    pin: str = "1234"
+    pin: Optional[str] = None
 
 
 @app.post("/api/v1/ingest")
@@ -4022,7 +4019,7 @@ def ingest(req: IngestRequest, _rbac: Any = Depends(require_coe_or_teacher)):
 @app.post("/api/v1/upload-paper")
 async def upload_paper(
     file: UploadFile = File(...),
-    pin: str = Form("1234"),
+    pin: Optional[str] = Form(None),
     _rbac: Any = Depends(require_coe_or_teacher),
 ):
     """Upload custom exam paper (PDF or Image) and trigger AI OCR Ingestion."""
@@ -4074,7 +4071,7 @@ async def upload_paper(
 class IngestTextRequest(BaseModel):
     content: str
     subject: Optional[str] = "Computer Science"
-    pin: str = "1234"
+    pin: Optional[str] = None
     teacher_username: Optional[str] = None
 
 
@@ -4411,7 +4408,7 @@ def dedup_remove_endpoint(
 class ConfirmVaultRequest(BaseModel):
     questions: List[Dict[str, Any]]
     subject: str = "Computer Science"
-    pin: str = "1234"
+    pin: Optional[str] = None
     verified: bool = False
     author_id: Optional[str] = "TR-101"
     author_name: Optional[str] = "Faculty"
@@ -4633,7 +4630,7 @@ class EdgePrintRequest(BaseModel):
     total_marks: int = 20
     difficulty: Optional[str] = None
     co: Optional[str] = None
-    pin: str = "1234"
+    pin: Optional[str] = None
     header_info: Optional[Dict[str, Any]] = None
     blueprint: Optional[Dict[str, Any]] = None
     pattern_blueprint: Optional[Dict[str, Any]] = None
@@ -4778,8 +4775,13 @@ def verify_admin_localhost(
             detail="Forbidden: Physical Key Provisioning is strictly restricted to local workstation access (127.0.0.1) only."
         )
 
-    expected_pwd = os.environ.get("ADMIN_PASSWORD", "1234")
-    if not x_admin_password or x_admin_password != expected_pwd:
+    expected_pwd = (os.environ.get("ADMIN_PASSWORD") or "").strip()
+    if not expected_pwd or _sec_cfg.is_weak_or_placeholder(expected_pwd):
+        raise HTTPException(
+            status_code=503,
+            detail="COE workstation password is not configured or uses a forbidden weak default.",
+        )
+    if not x_admin_password or not hmac.compare_digest(x_admin_password, expected_pwd):
         raise HTTPException(
             status_code=401,
             detail="Unauthorized: Valid Controller of Examinations (COE) Admin credentials required."

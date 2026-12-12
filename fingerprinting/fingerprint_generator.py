@@ -19,28 +19,11 @@ QUESTION_FP_VERSION = 4
 
 def get_fingerprint_hmac_secret() -> bytes:
     """
-    Returns the backend-only HMAC key for authenticating document fingerprints.
-    Uses FINGERPRINT_HMAC_SECRET if configured, or deterministically derives one
-    via HMAC-SHA256 from VERIFICATION_MASTER_SECRET / JOB_SIGNING_KEY.
+    Returns the dedicated backend-only HMAC key for authenticating document fingerprints.
+    Requires FINGERPRINT_HMAC_SECRET (>= 32 bytes, non-default) with no fallback to job keys.
     """
-    explicit = os.environ.get("FINGERPRINT_HMAC_SECRET", "").strip()
-    if explicit:
-        return explicit.encode("utf-8")
-
-    root_secret = (
-        os.environ.get("VERIFICATION_MASTER_SECRET", "").strip()
-        or os.environ.get("JOB_SIGNING_KEY", "").strip()
-    )
-    if not root_secret:
-        raise RuntimeError(
-            "FATAL: Neither FINGERPRINT_HMAC_SECRET, VERIFICATION_MASTER_SECRET, "
-            "nor JOB_SIGNING_KEY is configured on the backend."
-        )
-    return hmac.new(
-        root_secret.encode("utf-8"),
-        b"securestamp-document-fingerprint-hmac-v1",
-        hashlib.sha256,
-    ).digest()
+    from security_config import get_fingerprint_hmac_secret as _cfg_fp_secret
+    return _cfg_fp_secret()
 
 
 def create_canonical_payload(
