@@ -118,6 +118,9 @@ async def security_headers_middleware(request: Request, call_next):
         response.headers.setdefault("Cache-Control", "no-store, max-age=0")
     if (os.environ.get("SECURESTAMP_ENV") or "").strip().lower() == "production":
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    if request.url.path.startswith(("/admin/", "/api/fingerprints", "/api/forensics")):
+        response.headers.setdefault("Deprecation", "true")
+        response.headers.setdefault("X-Deprecated-Alias", "Prefer /api/v1/... canonical endpoints")
     return response
 
 
@@ -9980,6 +9983,10 @@ def get_institute_stations_and_forensics(_admin: Dict[str, Any] = Depends(requir
         "station_jobs": station_jobs,
         "investigations": investigations,
     }
+
+
+from backend.app.api.v1 import mount_canonical_v1_mirrors as _mount_v1_mirrors
+_mount_v1_mirrors(app)
 
 
 if __name__ == "__main__":
