@@ -16,11 +16,8 @@ import unittest
 from unittest.mock import patch
 
 # Isolate from remote Supabase
-os.environ["SUPABASE_URL"] = ""
-os.environ["SUPABASE_SERVICE_KEY"] = ""
-os.environ["SUPABASE_ANON_KEY"] = ""
-os.environ["SUPABASE_KEY"] = ""
-os.environ.setdefault("JOB_SIGNING_KEY", "test-signing-key-0123456789abcdef0123456789abcdef")
+from tests.offline_guard import TEST_SECRETS, enforce_offline_env
+enforce_offline_env()
 
 from fastapi.testclient import TestClient
 from kyber_py.ml_kem import ML_KEM_768
@@ -75,7 +72,7 @@ class TestInstituteAdminGovernance(unittest.TestCase):
             "/api/v1/auth/institute-admin/login",
             json={
                 "username": os.environ.get("INSTITUTE_ADMIN_USER", "institute_admin"),
-                "password": os.environ.get("INSTITUTE_ADMIN_PASSWORD", "admin@2026"),
+                "password": TEST_SECRETS["INSTITUTE_ADMIN_PASSWORD"],
             },
         )
         self.assertEqual(r.status_code, 200, r.text)
@@ -114,7 +111,7 @@ class TestInstituteAdminGovernance(unittest.TestCase):
             st = self._setup_isolated_env(tmpdir)
             try:
                 client = TestClient(server.app)
-                coe_hdr = {"X-Admin-Password": os.environ.get("ADMIN_PASSWORD", "1234")}
+                coe_hdr = {"X-Admin-Password": TEST_SECRETS["ADMIN_PASSWORD"]}
                 ia_hdr = self._login_ia(client)
 
                 r_op = client.post(
@@ -186,7 +183,7 @@ class TestInstituteAdminGovernance(unittest.TestCase):
             server._fetch_vault_ciphertext_rows_in_ram = lambda: list(rows)
             try:
                 client = TestClient(server.app)
-                coe_hdr = {"X-Admin-Password": os.environ.get("ADMIN_PASSWORD", "1234")}
+                coe_hdr = {"X-Admin-Password": TEST_SECRETS["ADMIN_PASSWORD"]}
                 ia_hdr = self._login_ia(client)
 
                 client.post("/admin/operators", headers=coe_hdr, json={"username": "op_frz", "full_name": "Freeze Op", "password": "pw123"})
@@ -229,7 +226,7 @@ class TestInstituteAdminGovernance(unittest.TestCase):
                 self.assertEqual(r_bad.status_code, 403)
 
                 # Enable Emergency Print Freeze -> /print, /resume, /reprint-jammed return 423 Locked
-                ia_pwd = os.environ.get("INSTITUTE_ADMIN_PASSWORD", "admin@2026")
+                ia_pwd = TEST_SECRETS["INSTITUTE_ADMIN_PASSWORD"]
                 r_frz = client.post(
                     "/api/v1/institute-admin/emergency-freeze",
                     headers=ia_hdr,
@@ -543,7 +540,7 @@ class TestInstituteAdminGovernance(unittest.TestCase):
                 # PRINT_OPERATOR rejected with 403
                 client.post(
                     "/admin/operators",
-                    headers={"X-Admin-Password": os.environ.get("ADMIN_PASSWORD", "1234")},
+                    headers={"X-Admin-Password": TEST_SECRETS["ADMIN_PASSWORD"]},
                     json={"username": "op_scope_chk", "full_name": "Op Scope", "password": "pw123"},
                 )
                 op_tok = client.post(

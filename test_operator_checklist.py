@@ -11,11 +11,8 @@ import unittest
 from unittest.mock import patch
 
 # Isolate from remote Supabase during unit tests
-os.environ["SUPABASE_URL"] = ""
-os.environ["SUPABASE_SERVICE_KEY"] = ""
-os.environ["SUPABASE_ANON_KEY"] = ""
-os.environ["SUPABASE_KEY"] = ""
-os.environ.setdefault("JOB_SIGNING_KEY", "test-signing-key-0123456789abcdef0123456789abcdef")
+from tests.offline_guard import TEST_SECRETS, enforce_offline_env
+enforce_offline_env()
 
 from fastapi.testclient import TestClient
 from kyber_py.ml_kem import ML_KEM_768
@@ -232,7 +229,7 @@ class TestOperatorChecklist(unittest.TestCase):
 
             try:
                 client = TestClient(server.app)
-                coe_hdr = {"X-Admin-Password": os.environ.get("ADMIN_PASSWORD", "1234")}
+                coe_hdr = {"X-Admin-Password": TEST_SECRETS["ADMIN_PASSWORD"]}
                 self.assertEqual(
                     client.post("/admin/operators", headers=coe_hdr, json={"username": "op_chk", "full_name": "Op Chk", "password": "pw123"}).status_code,
                     200,
@@ -355,7 +352,7 @@ class TestOperatorChecklist(unittest.TestCase):
                     "/api/v1/auth/institute-admin/login",
                     json={
                         "username": os.environ.get("INSTITUTE_ADMIN_USER", "institute_admin"),
-                        "password": os.environ.get("INSTITUTE_ADMIN_PASSWORD", "admin@2026"),
+                        "password": TEST_SECRETS["INSTITUTE_ADMIN_PASSWORD"],
                     },
                 )
                 self.assertEqual(ia_login.status_code, 200, ia_login.text)

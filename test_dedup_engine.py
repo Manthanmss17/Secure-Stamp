@@ -6,6 +6,9 @@ Unit & Integration Test Suite for Post-OCR Duplicate Question Detection & Remova
 import unittest
 from unittest.mock import patch
 
+from tests.offline_guard import enforce_offline_env, isolated_storage_context
+enforce_offline_env()
+
 from fastapi.testclient import TestClient
 
 import dedup_engine
@@ -169,12 +172,29 @@ class TestBatchScanRemovalAndGate(unittest.TestCase):
 
 class TestBackendHooksAndEndpoints(unittest.TestCase):
     def setUp(self):
+        self._iso_ctx = isolated_storage_context()
+        self._iso_ctx.__enter__()
+        server._ensure_rbac_sqlite_tables()
+        server._db_upsert_institute_user({
+            "username": "teacher_dedup",
+            "full_name": "Dedup Teacher",
+            "role": "TEACHER",
+            "department_code": "IT",
+            "password_hash": server.hash_operator_password("StrongTeacherPass!2026"),
+            "is_active": True,
+            "token_version": 1,
+        })
+        tok = server.create_role_token("teacher_dedup", "TEACHER", full_name="Dedup Teacher", token_version=1)
+        self.teacher_headers = {"Authorization": f"Bearer {tok}"}
         self.client = TestClient(server.app)
         self.dup_questions = [
             {"question_id": "Q-1", "content": "Explain AES-256-GCM authenticated encryption.", "marks": 5},
             {"question_id": "Q-2", "content": "1) Explain AES-256-GCM authenticated encryption! [5M]", "marks": 5},
             {"question_id": "Q-3", "content": "What is RSA-OAEP key encapsulation?", "marks": 5},
         ]
+
+    def tearDown(self):
+        self._iso_ctx.__exit__(None, None, None)
 
     def test_preview_questions_pipeline_returns_dedup_summary(self):
         raw_text = (
@@ -191,6 +211,7 @@ class TestBackendHooksAndEndpoints(unittest.TestCase):
     def test_preview_questions_endpoint_includes_dedup_summary(self):
         resp = self.client.post(
             "/api/v1/preview-questions",
+            headers=self.teacher_headers,
             json={
                 "content": (
                     "1. Explain AES-256-GCM authenticated encryption in zero-trust systems.\n"
@@ -211,6 +232,7 @@ class TestBackendHooksAndEndpoints(unittest.TestCase):
         )
         resp = self.client.post(
             "/api/v1/preview-upload",
+            headers=self.teacher_headers,
             files={"files": ("test_paper.txt", txt_bytes, "text/plain")},
             data={"subject": "Security"},
         )
@@ -222,6 +244,7 @@ class TestBackendHooksAndEndpoints(unittest.TestCase):
     def test_dedup_scan_and_remove_endpoints(self):
         scan_resp = self.client.post(
             "/api/v1/dedup/scan",
+            headers=self.teacher_headers,
             json={"questions": self.dup_questions, "threshold": 85.0},
         )
         self.assertEqual(scan_resp.status_code, 200)
@@ -231,6 +254,7 @@ class TestBackendHooksAndEndpoints(unittest.TestCase):
 
         rem_resp = self.client.post(
             "/api/v1/dedup/remove",
+            headers=self.teacher_headers,
             json={"questions": scan_data["questions"], "threshold": 85.0},
         )
         self.assertEqual(rem_resp.status_code, 200)
@@ -261,10 +285,11 @@ class TestBackendHooksAndEndpoints(unittest.TestCase):
         # Even without pre-existing dedup metadata, fallback scan catches duplicate and returns 409
         resp = self.client.post(
             "/api/v1/confirm-vault",
+            headers=self.teacher_headers,
             json={
                 "questions": self.dup_questions,
                 "subject": "Security",
-                "pin": "1234",
+                "pin": "test-ephemeral-pin",
                 "verified": True,
             },
         )
@@ -280,18 +305,19 @@ class TestBackendHooksAndEndpoints(unittest.TestCase):
              patch("os.path.exists", return_value=True):
             mock_vault.return_value = {
                 "subject": "Security",
-                "author_id": "TR-101",
-                "author_name": "Faculty",
+                "author_id": "teacher_dedup",
+                "author_name": "Dedup Teacher",
                 "questions_count": 3,
                 "total_marks": 15,
                 "supabase_synced": 0,
             }
             resp = self.client.post(
                 "/api/v1/confirm-vault",
+                headers=self.teacher_headers,
                 json={
                     "questions": scanned,
                     "subject": "Security",
-                    "pin": "1234",
+                    "pin": "test-ephemeral-pin",
                     "verified": True,
                 },
             )

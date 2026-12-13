@@ -10,18 +10,14 @@ import os
 import sys
 import json
 import copy
-from dotenv import load_dotenv
 
-# Enforce UTF-8 stdout encoding
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-
-load_dotenv()
+from tests.offline_guard import TEST_SECRETS, enforce_offline_env
+enforce_offline_env()
 
 import job_spec
 from edge_node import job_verify
 
-SIGNING_KEY = os.environ.get("JOB_SIGNING_KEY", "securestamp-job-signing-key-dev-secret-32b")
+SIGNING_KEY = TEST_SECRETS["JOB_SIGNING_KEY"]
 
 
 def test_hmac_tamper_detection():
@@ -108,14 +104,17 @@ def test_hmac_tamper_detection():
     assert job_spec.verify_job_hmac(job, "wrong-key-12345") is False, "FAIL: Wrong key should fail verification!"
     print("  [PASS] Verification with incorrect signing key -> REJECTED")
 
-    # 7. Test file on disk if test_drive_sim has a print_job.json
-    sim_job_path = os.path.join(".", "test_drive_sim", "print_job.json")
-    if os.path.exists(sim_job_path):
+    # 7. Test signed job round-trip on disk in a temporary directory
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp_disk_dir:
+        sim_job_path = os.path.join(tmp_disk_dir, "print_job.json")
+        with open(sim_job_path, "w", encoding="utf-8") as f:
+            json.dump(job, f)
         with open(sim_job_path, "r", encoding="utf-8") as f:
             disk_job = json.load(f)
         assert job_spec.verify_job_hmac(disk_job, SIGNING_KEY) is True, f"FAIL: {sim_job_path} failed verification!"
         job_verify.validate_difficulty_quota(disk_job)
-        print(f"  [PASS] Verified existing disk file at {sim_job_path} -> PASSED")
+        print("  [PASS] Verified signed job round-trip on temporary disk path -> PASSED")
 
     print("\n[SUCCESS] ALL TAMPER TESTS PASSED PERFECTLY!\n")
 
@@ -128,9 +127,9 @@ def test_queue_job_tamper_and_rbac():
     from fastapi.testclient import TestClient
     import server
 
-    signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip() or "test-queue-hmac-secret-key"
+    signing_key = TEST_SECRETS["JOB_SIGNING_KEY"]
     os.environ["JOB_SIGNING_KEY"] = signing_key
-    admin_pwd = os.environ.get("ADMIN_PASSWORD", "1234")
+    admin_pwd = TEST_SECRETS["ADMIN_PASSWORD"]
 
     # 1. Canonical print_jobs record signing & tamper checks (copies, operator_note, assigned_operator, exam_title, topics)
     qjob = job_spec.create_signed_queue_job(
@@ -255,6 +254,8 @@ def test_queue_job_tamper_and_rbac():
             assert job_alpha["assigned_operator"] == "op_alpha"
             assert job_alpha["status"] == "pending"
 
+            import time
+            time.sleep(1.05)
             p2 = client.post(
                 "/admin/provision/provision",
                 headers={"X-Admin-Password": admin_pwd},

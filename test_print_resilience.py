@@ -17,11 +17,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 # Isolate tests from remote Supabase
-os.environ["SUPABASE_URL"] = ""
-os.environ["SUPABASE_SERVICE_KEY"] = ""
-os.environ["SUPABASE_ANON_KEY"] = ""
-os.environ["SUPABASE_KEY"] = ""
-os.environ.setdefault("JOB_SIGNING_KEY", "test-signing-key-0123456789abcdef0123456789abcdef")
+from tests.offline_guard import TEST_SECRETS, enforce_offline_env
+enforce_offline_env()
 
 import fitz
 from fastapi.testclient import TestClient
@@ -131,7 +128,7 @@ class TestPrintResilience(unittest.TestCase):
 
             try:
                 client = TestClient(server.app)
-                coe_hdr = {"X-Admin-Password": os.environ.get("ADMIN_PASSWORD", "1234")}
+                coe_hdr = {"X-Admin-Password": TEST_SECRETS["ADMIN_PASSWORD"]}
                 client.post("/admin/operators", headers=coe_hdr, json={"username": "op_dev", "full_name": "Op Dev", "password": "pw123"})
                 wrapped = crypto_core.wrap_private_key(sk_buf, "pw123")
                 conn = sqlite3.connect(server.VAULT_DB_PATH)
@@ -262,7 +259,7 @@ class TestPrintResilience(unittest.TestCase):
 
             try:
                 client = TestClient(server.app)
-                coe_hdr = {"X-Admin-Password": os.environ.get("ADMIN_PASSWORD", "1234")}
+                coe_hdr = {"X-Admin-Password": TEST_SECRETS["ADMIN_PASSWORD"]}
                 client.post("/admin/operators", headers=coe_hdr, json={"username": "op_pwr", "full_name": "Op Pwr", "password": "pw123"})
                 wrapped = crypto_core.wrap_private_key(sk_buf, "pw123")
                 conn = sqlite3.connect(server.VAULT_DB_PATH)
@@ -535,7 +532,7 @@ class TestPrintResilience(unittest.TestCase):
 
             try:
                 client = TestClient(server.app)
-                coe_hdr = {"X-Admin-Password": os.environ.get("ADMIN_PASSWORD", "1234")}
+                coe_hdr = {"X-Admin-Password": TEST_SECRETS["ADMIN_PASSWORD"]}
                 client.post("/admin/operators", headers=coe_hdr, json={"username": "op_wd1", "full_name": "WD1", "password": "pw123"})
                 wrapped = crypto_core.wrap_private_key(sk_buf, "pw123")
                 conn = sqlite3.connect(server.VAULT_DB_PATH)
@@ -723,7 +720,7 @@ class TestPrintResilience(unittest.TestCase):
 
             try:
                 client = TestClient(server.app)
-                coe_hdr = {"X-Admin-Password": os.environ.get("ADMIN_PASSWORD", "1234")}
+                coe_hdr = {"X-Admin-Password": TEST_SECRETS["ADMIN_PASSWORD"]}
                 client.post("/admin/operators", headers=coe_hdr, json={"username": "op_wd2", "full_name": "WD2", "password": "pw123"})
                 wrapped = crypto_core.wrap_private_key(sk_buf, "pw123")
                 conn = sqlite3.connect(server.VAULT_DB_PATH)

@@ -26,29 +26,31 @@ DEFAULT_STATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ed
 DEFAULT_STATE_FILE = os.path.join(DEFAULT_STATE_DIR, "state.json")
 
 
-def _load_state_file(state_file: str = DEFAULT_STATE_FILE) -> Dict[str, Any]:
+def _load_state_file(state_file: Optional[str] = None) -> Dict[str, Any]:
     """Loads JSON state from disk, initializing if missing."""
-    if not os.path.exists(state_file):
+    eff_file = state_file or DEFAULT_STATE_FILE
+    if not os.path.exists(eff_file):
         return {"consumed": []}
     try:
-        with open(state_file, "r", encoding="utf-8") as f:
+        with open(eff_file, "r", encoding="utf-8") as f:
             return json.load(f)
     except Exception as e:
-        logger.warning("Could not read state file %s: %s", state_file, e)
+        logger.warning("Could not read state file %s: %s", eff_file, e)
         return {"consumed": []}
 
 
-def _save_state_file(data: Dict[str, Any], state_file: str = DEFAULT_STATE_FILE):
+def _save_state_file(data: Dict[str, Any], state_file: Optional[str] = None):
     """Atomically writes JSON state to disk."""
-    state_dir = os.path.dirname(os.path.abspath(state_file))
+    eff_file = state_file or DEFAULT_STATE_FILE
+    state_dir = os.path.dirname(os.path.abspath(eff_file))
     os.makedirs(state_dir, exist_ok=True)
-    tmp_path = f"{state_file}.tmp"
+    tmp_path = f"{eff_file}.tmp"
     with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
-    os.replace(tmp_path, state_file)
+    os.replace(tmp_path, eff_file)
 
 
-def is_consumed(drive_serial: str, job_id: str, state_file: str = DEFAULT_STATE_FILE) -> bool:
+def is_consumed(drive_serial: str, job_id: str, state_file: Optional[str] = None) -> bool:
     """
     Checks if a (drive_serial, job_id) pair has already been executed on this node.
     """
@@ -66,7 +68,7 @@ def mark_consumed(
     drive_serial: str,
     job_id: str,
     paper_sha256: str = "",
-    state_file: str = DEFAULT_STATE_FILE
+    state_file: Optional[str] = None
 ) -> Dict[str, Any]:
     """
     Marks a (drive_serial, job_id) pair as consumed in local state and logs audit event.
@@ -101,7 +103,7 @@ def rearm_job(
     drive_serial: str,
     job_id: str,
     rearmed_by: str = "ADMIN",
-    state_file: str = DEFAULT_STATE_FILE
+    state_file: Optional[str] = None
 ) -> bool:
     """
     Removes a consumed entry to permit a re-print (administrative override).
@@ -135,7 +137,7 @@ def rearm_job(
     return False
 
 
-def get_consumed_records(state_file: str = DEFAULT_STATE_FILE) -> List[Dict[str, Any]]:
+def get_consumed_records(state_file: Optional[str] = None) -> List[Dict[str, Any]]:
     """Returns list of consumed records."""
     state = _load_state_file(state_file)
     return state.get("consumed", [])

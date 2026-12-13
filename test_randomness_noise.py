@@ -12,6 +12,9 @@ import json
 import tempfile
 from collections import Counter
 
+from tests.offline_guard import TEST_SECRETS, enforce_offline_env
+enforce_offline_env()
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -202,10 +205,12 @@ def test_server_entropy_and_fail_closed_endpoint():
     from fastapi.testclient import TestClient
     import server
 
-    client = TestClient(server.app)
+    client = TestClient(server.app, client=("127.0.0.1", 50000))
+    auth_hdr = {"X-Admin-Password": TEST_SECRETS["ADMIN_PASSWORD"]}
 
-    # 1. GET /api/v1/entropy returns health telemetry without raw seed
-    r_ent = client.get("/api/v1/entropy")
+    # 1. GET /api/v1/entropy returns health telemetry without raw seed (requires auth)
+    assert client.get("/api/v1/entropy").status_code == 401
+    r_ent = client.get("/api/v1/entropy", headers=auth_hdr)
     assert r_ent.status_code == 200, r_ent.text
     ent_data = r_ent.json()
     assert ent_data["noise_check"] == "PASS"
@@ -225,7 +230,7 @@ def test_server_entropy_and_fail_closed_endpoint():
 
         selection.harvest_and_validate_entropy = _failing_harvest
         try:
-            r_fail = client.get("/api/v1/entropy")
+            r_fail = client.get("/api/v1/entropy", headers=auth_hdr)
             assert r_fail.status_code == 500, f"Expected 500 on NoiseHealthError, got {r_fail.status_code}"
             assert "[check Noise]" in r_fail.text
             assert os.path.exists(tmp_audit)
@@ -247,9 +252,9 @@ def test_print_endpoint_noise_audit_and_fail_closed():
     from encryption_engine import crypto_core
     from edge_node import paper_builder
 
-    signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip() or "test-randomness-hmac-key"
+    signing_key = TEST_SECRETS["JOB_SIGNING_KEY"]
     os.environ["JOB_SIGNING_KEY"] = signing_key
-    admin_pwd = os.environ.get("ADMIN_PASSWORD", "1234")
+    admin_pwd = TEST_SECRETS["ADMIN_PASSWORD"]
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
         tmp_audit = os.path.join(tmpdir, "print_noise_audit.jsonl")

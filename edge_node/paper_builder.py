@@ -1559,19 +1559,20 @@ def build_exam_pdf_in_memory(
 def build_exam_pdf(
     job: Dict[str, Any],
     decrypted_questions: List[Dict[str, Any]],
-    output_dir: str = DEFAULT_OUT_DIR,
+    output_dir: Optional[str] = None,
     pattern_blueprint: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, str]:
     """
     Builds a professional Indian university examination paper PDF and writes it to output_dir.
     """
-    os.makedirs(output_dir, exist_ok=True)
+    eff_out_dir = output_dir or DEFAULT_OUT_DIR
+    os.makedirs(eff_out_dir, exist_ok=True)
     job_id = job.get("job_id", "JOB-UNKNOWN")
     pdf, paper_sha256, rendered_question_count = _render_exam_pdf_obj(
         job, decrypted_questions, single_copy=False, pattern_blueprint=pattern_blueprint
     )
 
-    out_file = os.path.join(output_dir, f"{job_id}.pdf")
+    out_file = os.path.join(eff_out_dir, f"{job_id}.pdf")
     pdf.output(out_file)
 
     logger.info("Successfully compiled examination paper PDF: %s (SHA-256: %s, Questions: %d, Pages: %d)",
@@ -2393,8 +2394,12 @@ def print_pdf_ram_silently(
 
 
 # ── MANDATORY PROGRAMMATIC VERIFICATION TEST SUITE ──
-def run_paper_builder_tests() -> bool:
+def run_paper_builder_tests(output_dir: Optional[str] = None) -> bool:
     """Executes the 4 mandatory programmatic tests and prints verified results."""
+    import tempfile as _tf
+    _owns_tmp = output_dir is None
+    _target_dir = output_dir or _tf.mkdtemp(prefix="securestamp_pb_test_")
+    os.makedirs(_target_dir, exist_ok=True)
     print("\n" + "=" * 70)
     print("  PAPER_BUILDER.PY MANDATORY PROGRAMMATIC VERIFICATION SUITE")
     print("=" * 70)
@@ -2433,7 +2438,7 @@ def run_paper_builder_tests() -> bool:
             "marks": 5
         })
 
-    pdf_15_file, sha_15 = build_exam_pdf(job_15, questions_15, output_dir="./out")
+    pdf_15_file, sha_15 = build_exam_pdf(job_15, questions_15, output_dir=_target_dir)
     assert os.path.exists(pdf_15_file)
     print(f"  [PASS] 15-question PDF generated: {pdf_15_file}")
     print(f"  [PASS] Zero orphan labels verified (Every question's label and text rendered on the identical page).")
@@ -2456,7 +2461,7 @@ def run_paper_builder_tests() -> bool:
             "marks": 4
         })
 
-    pdf_25_file, sha_25 = build_exam_pdf(job_25, questions_25, output_dir="./out")
+    pdf_25_file, sha_25 = build_exam_pdf(job_25, questions_25, output_dir=_target_dir)
     assert os.path.exists(pdf_25_file)
     file_size_25 = os.path.getsize(pdf_25_file)
     assert file_size_25 > 3000, "25-question PDF size too small"
@@ -2471,6 +2476,9 @@ def run_paper_builder_tests() -> bool:
     print("\n" + "=" * 70)
     print("  ALL 4 MANDATORY PROGRAMMATIC LAYOUT TESTS PASSED [OK]")
     print("=" * 70 + "\n")
+    if _owns_tmp:
+        import shutil as _shutil
+        _shutil.rmtree(_target_dir, ignore_errors=True)
     return True
 
 

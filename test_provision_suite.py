@@ -15,13 +15,9 @@ import sys
 import json
 import shutil
 import subprocess
-from dotenv import load_dotenv
 
-# Enforce UTF-8 stdout encoding
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-
-load_dotenv()
+from tests.offline_guard import TEST_SECRETS, enforce_offline_env
+enforce_offline_env()
 
 import provision_key
 import audit_log
@@ -108,11 +104,11 @@ def test_difficulty_rounding_and_vault_rejection():
         conn.close()
 
         client = TestClient(server.app, client=("127.0.0.1", 50000))
-        admin_pwd = os.environ.get("ADMIN_PASSWORD", "1234")
+        admin_pwd = TEST_SECRETS["ADMIN_PASSWORD"]
         headers = {"X-Admin-Password": admin_pwd}
 
         # Verify /api/v1/vault-stats & /admin/provision/topics return (topic, difficulty) counts
-        stats_res = client.get("/api/v1/vault-stats")
+        stats_res = client.get("/api/v1/vault-stats", headers=headers)
         assert stats_res.status_code == 200
         os_stats = stats_res.json()["by_topic_difficulty"]["Operating Systems"]
         assert os_stats == {"easy": 2, "medium": 2, "hard": 1, "total": 5}, f"Unexpected stats: {os_stats}"
@@ -224,7 +220,9 @@ def test_difficulty_rounding_and_vault_rejection():
         orig_create_sb = server._create_supabase_client
         try:
             server._create_supabase_client = lambda: _FakeSB()
-            sb_stats = client.get("/api/v1/vault-stats").json()
+            sb_stats_res = client.get("/api/v1/vault-stats", headers=headers)
+            assert sb_stats_res.status_code == 200
+            sb_stats = sb_stats_res.json()
             assert sb_stats["supabase_connected"] is True
             assert sb_stats["supabase_total"] == 5
             assert sb_stats["difficulty_inventory"] == {"easy": 2, "medium": 2, "hard": 1}
@@ -236,6 +234,7 @@ def test_difficulty_rounding_and_vault_rejection():
 
             sb_fetch = client.post(
                 "/api/v1/fetch-paper",
+                headers=headers,
                 json={"subject": "General", "total_questions": 4, "easy_pct": 50, "medium_pct": 25, "hard_pct": 25},
             )
             assert sb_fetch.status_code == 200, f"Supabase fetch-paper failed: {sb_fetch.text}"
@@ -279,7 +278,7 @@ def run_suite():
         if original_key:
             os.environ["JOB_SIGNING_KEY"] = original_key
         else:
-            os.environ["JOB_SIGNING_KEY"] = "securestamp-job-signing-key-dev-secret-32b"
+            os.environ["JOB_SIGNING_KEY"] = TEST_SECRETS["JOB_SIGNING_KEY"]
 
     signing_key = os.environ["JOB_SIGNING_KEY"]
 

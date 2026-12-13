@@ -19,12 +19,9 @@ import unittest
 from PIL import Image
 import fitz
 
-# Isolate tests from remote Supabase and configure deterministic signing key if unset
-os.environ["SUPABASE_URL"] = ""
-os.environ["SUPABASE_SERVICE_KEY"] = ""
-os.environ["SUPABASE_ANON_KEY"] = ""
-os.environ["SUPABASE_KEY"] = ""
-os.environ.setdefault("JOB_SIGNING_KEY", "test-signing-key-0123456789abcdef0123456789abcdef")
+# Isolate tests from remote Supabase and configure deterministic test secrets
+from tests.offline_guard import enforce_offline_env
+enforce_offline_env()
 
 import pattern_schema
 import job_spec

@@ -23,11 +23,8 @@ import fitz
 import numpy as np
 
 # Disable Supabase network calls during isolated offline test suite
-os.environ["SUPABASE_URL"] = ""
-os.environ["SUPABASE_SERVICE_KEY"] = ""
-os.environ["SUPABASE_ANON_KEY"] = ""
-os.environ["SUPABASE_KEY"] = ""
-os.environ.setdefault("JOB_SIGNING_KEY", "test-signing-key-0123456789abcdef0123456789abcdef")
+from tests.offline_guard import enforce_offline_env
+enforce_offline_env()
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -384,7 +381,7 @@ def main() -> int:
         assert rep_conf["verification_status"] == "MULTIPLE_CANDIDATES", rep_conf
         assert len(rep_conf["candidate_matches"]) == 2
 
-        # 4e. Multipage PDF where Page 1 is blank and Page 2 carries Batch A -> VERIFIED
+        # 4e. Multipage PDF where Page 1 is blank and Page 2 carries Batch A -> downgraded to PROBABLE_MATCH (pdf_hash_match=False)
         mp_doc = fitz.open()
         mp_doc.new_page(width=595, height=842)  # blank page 1
         src_doc = fitz.open(stream=bytes(pdf_buf), filetype="pdf")
@@ -393,7 +390,7 @@ def main() -> int:
         mp_doc.close()
         src_doc.close()
         rep_mp = run_forensic_trace("multipage_leak.pdf", mp_bytes, db_path=db_path, persist=True)
-        assert rep_mp["verification_status"] == "VERIFIED", rep_mp
+        assert rep_mp["verification_status"] == "PROBABLE_MATCH", rep_mp
         assert rep_mp["uploaded_document"]["page_count"] == 2
 
         # 4f. Revoked fingerprint + tampered HMAC -> INVALID_OR_TAMPERED
@@ -646,11 +643,11 @@ def main() -> int:
 
         # ── 6. EXISTING PAPER_BUILDER LAYOUT TEST SUITE ──
         print("\n[6] Running Existing paper_builder.py Mandatory Layout Tests...")
-        assert paper_builder.run_paper_builder_tests() is True
+        assert paper_builder.run_paper_builder_tests(output_dir=os.path.join(tmp_dir, "pb_tests")) is True
 
         # ── 7. BORDER-INDEPENDENT, SUBTLE PLACEMENT & 5-LAYOUT SAMPLE ARTIFACT SUITE ──
         print("\n[7] Running Border-Independent 5-Layout Subtle Placement & Crop Suite...")
-        vis_out_dir = os.path.join(".", "out", "visual_samples")
+        vis_out_dir = os.path.join(tmp_dir, "visual_samples")
         os.makedirs(vis_out_dir, exist_ok=True)
         layout_qs = [
             {
@@ -707,15 +704,17 @@ def main() -> int:
                 compute_question_indent_deltas,
                 compute_question_line_height_deltas,
                 compute_word_spacing_bits,
+                is_experimental_text_watermark_enabled,
             )
+            use_twm = is_experimental_text_watermark_enabled()
             unmarked_l = paper_builder.build_exam_pdf_in_memory(
                 l_spec,
                 q_subset,
                 reserve_fingerprint_zones=True,
-                question_gap_deltas=compute_question_gap_deltas(fp_lay["fingerprint_id"], len(q_subset), b_lay["hmac"]),
-                question_indent_deltas=compute_question_indent_deltas(fp_lay["fingerprint_id"], len(q_subset), b_lay["hmac"]),
-                question_line_height_deltas=compute_question_line_height_deltas(fp_lay["fingerprint_id"], len(q_subset), b_lay["hmac"]),
-                question_word_spacing_bits=compute_word_spacing_bits(fp_lay["fingerprint_id"], b_lay["hmac"]),
+                question_gap_deltas=compute_question_gap_deltas(fp_lay["fingerprint_id"], len(q_subset), b_lay["hmac"]) if use_twm else None,
+                question_indent_deltas=compute_question_indent_deltas(fp_lay["fingerprint_id"], len(q_subset), b_lay["hmac"]) if use_twm else None,
+                question_line_height_deltas=compute_question_line_height_deltas(fp_lay["fingerprint_id"], len(q_subset), b_lay["hmac"]) if use_twm else None,
+                question_word_spacing_bits=compute_word_spacing_bits(fp_lay["fingerprint_id"], b_lay["hmac"]) if use_twm else None,
             )
             embedded_l, sha_l, val_l = build_and_embed_exam_pdf_in_memory(
                 l_spec,
@@ -814,12 +813,13 @@ def main() -> int:
         e2e_pdf, e2e_sha, e2e_val = build_and_embed_exam_pdf_in_memory(
             e2e_spec, e2e_qs,
             canonical_payload=fp_e2e["canonical_payload"], hmac_hex=b_e2e["hmac"],
+            enable_text_watermark=True,
             printer_id="HP-Laser-COE", exam_id="END SEMESTER SECURITY TEST 2026", db_path=db_path, validate_extraction=True,
         )
         update_fingerprint_pdf_hash(fp_e2e["fingerprint_id"], e2e_sha, db_path=db_path)
 
         # 8a. Exact PDF -> VERIFIED + pdf_hash_status == MATCH + QR, PGEO, QGEO, and Layer 3 Text (Word+Line) VERIFIED
-        rep_s8_pdf = run_forensic_trace("s8_exact.pdf", bytes(e2e_pdf), db_path=db_path, persist=True)
+        rep_s8_pdf = run_forensic_trace("s8_exact.pdf", bytes(e2e_pdf), enable_experimental_text=True, db_path=db_path, persist=True)
         ext8p = rep_s8_pdf["fingerprint_extraction"]
         assert rep_s8_pdf["verification_status"] == "VERIFIED", rep_s8_pdf
         assert ext8p["pdf_hash_status"] == "MATCH"
@@ -871,12 +871,12 @@ def main() -> int:
         assert ext8ph["layer_states"]["question_geometric"] == "VERIFIED"
         assert ext8ph["hmac_verification_status"] == "VERIFIED"
 
-        # 8d. Cropped QR code only -> VERIFIED (QR VERIFIED, Page/Question geo absent)
+        # 8d. Cropped QR code only -> INCONCLUSIVE (< 0.80 threshold; QR layer itself VERIFIED, Page/Question geo absent)
         qrx0 = int(((QR_X_MM - 4.0) / 210.0) * we); qry0 = int((max(0, QR_Y_MM - 2.0) / 297.0) * he)
         qrx1 = int(((QR_X_MM + QR_SIZE_MM + 4.0) / 210.0) * we); qry1 = int(((QR_Y_MM + QR_SIZE_MM + 4.0) / 297.0) * he)
         qr_only = e2e_200[qry0:qry1, qrx0:qrx1]
         rep_s8_qr = run_forensic_trace("s8_qr_crop.png", _bgr_to_png_bytes(qr_only), db_path=db_path, persist=True)
-        assert rep_s8_qr["verification_status"] == "VERIFIED", rep_s8_qr
+        assert rep_s8_qr["verification_status"] == "INCONCLUSIVE", rep_s8_qr
         assert rep_s8_qr["fingerprint_extraction"]["layer_states"]["qr"] == "VERIFIED"
         assert rep_s8_qr["fingerprint_extraction"]["pdf_hash_status"] == "NOT_VERIFIABLE_FROM_RASTER_EVIDENCE"
 
@@ -923,7 +923,7 @@ def main() -> int:
         assert rep_cb_top["verification_status"] == "VERIFIED", rep_cb_top
         assert rep_cb_top["fingerprint_extraction"]["page_geometric_state"] == "VERIFIED", rep_cb_top
 
-        # Pure standalone text-steganography PDF (no QR, no PGEO, no QGEO) -> PROBABLE_MATCH via WS+LS+HMAC
+        # Pure standalone text-steganography PDF (no QR, no PGEO, no QGEO) -> INCONCLUSIVE (< 0.60, WS+LS+HMAC verified when experimental text enabled)
         txt_only_qs = [
             {
                 "qid": f"TXT-{i + 1}",
@@ -944,9 +944,9 @@ def main() -> int:
             question_line_height_deltas=compute_question_line_height_deltas(fp_cb["fingerprint_id"], len(txt_only_qs), b_cb["hmac"]),
             question_word_spacing_bits=compute_word_spacing_bits(fp_cb["fingerprint_id"], b_cb["hmac"]),
         )
-        rep_txt_only = run_forensic_trace("s8_text_only.pdf", bytes(txt_only_pdf), db_path=db_path, persist=True)
+        rep_txt_only = run_forensic_trace("s8_text_only.pdf", bytes(txt_only_pdf), enable_experimental_text=True, db_path=db_path, persist=True)
         ext_txt = rep_txt_only["fingerprint_extraction"]
-        assert rep_txt_only["verification_status"] == "PROBABLE_MATCH", rep_txt_only
+        assert rep_txt_only["verification_status"] == "INCONCLUSIVE", rep_txt_only
         assert ext_txt["page_geometric_state"] == "NOT_PRESENT", ext_txt
         assert ext_txt["text_word_spacing_state"] == "VERIFIED", ext_txt
         assert ext_txt["text_line_spacing_state"] == "VERIFIED", ext_txt

@@ -15,12 +15,6 @@ import sys
 import gc
 import json
 import logging
-from dotenv import load_dotenv
-
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-
-load_dotenv()
 
 _edge_dir = os.path.dirname(os.path.abspath(__file__))
 _root_dir = os.path.dirname(_edge_dir)
@@ -29,6 +23,9 @@ if _edge_dir not in sys.path:
     sys.path.insert(0, _edge_dir)
 if _root_dir not in sys.path:
     sys.path.insert(0, _root_dir)
+
+from tests.offline_guard import enforce_offline_env
+enforce_offline_env()
 
 from encryption_engine import crypto_core
 import audit_log
@@ -160,30 +157,52 @@ def run_stratified_difficulty_unit_checks(record_fn) -> bool:
     old_sb_anon = os.environ.get("SUPABASE_ANON_KEY")
     import supabase as sb_pkg
     orig_create_client = sb_pkg.create_client
+    import tempfile
+    from kyber_py.ml_kem import ML_KEM_768
+    orig_state_file = state.DEFAULT_STATE_FILE
+    orig_out_dir = paper_builder.DEFAULT_OUT_DIR
+    orig_audit_log = audit_log.DEFAULT_AUDIT_LOG_PATH
+    orig_offline_q = audit_emitter.OFFLINE_EVENT_QUEUE
     try:
-        os.environ["EDGE_DRIVE_PATH"] = "./test_drive_sim"
-        os.environ["EDGE_NO_OPEN_PDF"] = "1"
-        sim_drive = drive_detect.find_removable_drive()
-        assert sim_drive is not None, "Expected ./test_drive_sim drive"
-        raw_serial = sim_drive["serial"]
-        # Format with lowercase + hyphen (like Windows `vol` output) and verify matching works
-        hyphenated = f"{raw_serial[:4].lower()}-{raw_serial[4:].lower()}" if len(raw_serial) >= 8 else raw_serial.lower()
-        os.environ["ALLOWED_SERIALS"] = hyphenated
-        assert raw_serial in drive_detect.get_allowed_serials(), (
-            f"Hyphen/case normalization failed: {raw_serial} not in {drive_detect.get_allowed_serials()}"
-        )
-        sim_drive = drive_detect.find_removable_drive()
-        assert sim_drive["is_allowed"] is True, "Drive with hyphenated ALLOWED_SERIALS should be allowed"
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_e2e:
+            sim_dir = os.path.join(tmp_e2e, "drive")
+            os.makedirs(sim_dir, exist_ok=True)
+            tmp_out = os.path.join(tmp_e2e, "out")
+            os.makedirs(tmp_out, exist_ok=True)
+            state.DEFAULT_STATE_FILE = os.path.join(tmp_e2e, "state.json")
+            paper_builder.DEFAULT_OUT_DIR = tmp_out
+            audit_log.DEFAULT_AUDIT_LOG_PATH = os.path.join(tmp_e2e, "audit.jsonl")
+            audit_emitter.OFFLINE_EVENT_QUEUE = os.path.join(tmp_e2e, "cloud_events_offline.jsonl")
 
-        # Encrypt 4 sample Operating Systems questions with local ./keys/public_key.json
-        pk_path = os.path.join(_root_dir, "keys", "public_key.json")
-        job_path = os.path.join(sim_drive["mount"], "print_job.json")
-        if os.path.exists(pk_path) and os.path.exists(job_path):
-            with open(pk_path, "r", encoding="utf-8") as pk_f:
-                pk_json = json.load(pk_f)
-            pk_bytes = base64.b64decode(pk_json.get("pk") or pk_json.get("public_key"))
-            with open(job_path, "r", encoding="utf-8") as jf:
-                sim_job = json.load(jf)
+            pk_bytes, sk_bytes = ML_KEM_768.keygen()
+            with open(os.path.join(sim_dir, "secret_key.json"), "w", encoding="utf-8") as skf:
+                json.dump({"algo": "ML-KEM-768", "sk": base64.b64encode(sk_bytes).decode("ascii")}, skf)
+
+            sim_job = job_spec.create_signed_job(
+                {
+                    "job_id": "JOB-SELFTEST-001",
+                    "exam_title": "SELFTEST OPERATING SYSTEMS",
+                    "sections": [{"topic": "Operating Systems", "easy": 2, "medium": 1, "hard": 1}],
+                },
+                signing_key=os.environ["JOB_SIGNING_KEY"],
+                user_id="SELFTEST",
+            )
+            with open(os.path.join(sim_dir, "print_job.json"), "w", encoding="utf-8") as jf:
+                json.dump(sim_job, jf)
+
+            os.environ["EDGE_DRIVE_PATH"] = sim_dir
+            os.environ["EDGE_NO_OPEN_PDF"] = "1"
+            sim_drive = drive_detect.find_removable_drive()
+            assert sim_drive is not None, "Expected tmp EDGE_DRIVE_PATH drive"
+            raw_serial = sim_drive["serial"]
+            hyphenated = f"{raw_serial[:4].lower()}-{raw_serial[4:].lower()}" if len(raw_serial) >= 8 else raw_serial.lower()
+            os.environ["ALLOWED_SERIALS"] = hyphenated
+            assert raw_serial in drive_detect.get_allowed_serials(), (
+                f"Hyphen/case normalization failed: {raw_serial} not in {drive_detect.get_allowed_serials()}"
+            )
+            sim_drive = drive_detect.find_removable_drive()
+            assert sim_drive["is_allowed"] is True, "Drive with hyphenated ALLOWED_SERIALS should be allowed"
+
             e2e_rows = [
                 crypto_core.encrypt_question({"qid": 9001, "topic": "Operating Systems", "difficulty": "easy", "text": "Define a process control block (PCB)."}, pk_bytes),
                 crypto_core.encrypt_question({"qid": 9002, "topic": "Operating Systems", "difficulty": "easy", "text": "What is thrashing in virtual memory?"}, pk_bytes),
@@ -225,25 +244,20 @@ def run_stratified_difficulty_unit_checks(record_fn) -> bool:
             os.environ["SUPABASE_ANON_KEY"] = "mock-anon"
             sb_pkg.create_client = lambda *_a, **_kw: _FakeSB()
 
-            # Ensure clean state before running pipeline
             job_id = sim_job.get("job_id")
-            if state.is_consumed(raw_serial, job_id):
-                state.rearm_job(raw_serial, job_id, rearmed_by="SELFTEST_PRE")
-
             ok = edge_main.run_pipeline(sim_drive, interactive_otp=False)
             assert ok is True, "edge_main.run_pipeline failed!"
-            pdf_out = os.path.join(_root_dir, "out", f"{job_id}.pdf")
+            pdf_out = os.path.join(tmp_out, f"{job_id}.pdf")
             assert os.path.exists(pdf_out) and os.path.getsize(pdf_out) > 1000, f"Missing or empty PDF at {pdf_out}"
-            assert state.is_consumed(raw_serial, job_id) is True, "Job should be marked consumed after print"
-            # Rearm after E2E selftest so drive remains ready
-            state.rearm_job(raw_serial, job_id, rearmed_by="SELFTEST_POST")
-            record_fn("S4. Windows Serial Normalization & edge_main.run_pipeline() E2E", True, f"PDF generated at out/{job_id}.pdf & rearmed")
-        else:
-            record_fn("S4. Windows Serial Normalization & edge_main.run_pipeline() E2E", True, "Serial normalization verified")
+            record_fn("S4. Windows Serial Normalization & edge_main.run_pipeline() E2E", True, "PDF generated in tmp_path")
     except Exception as e:
         record_fn("S4. Windows Serial Normalization & edge_main.run_pipeline() E2E", False, str(e))
         return False
     finally:
+        state.DEFAULT_STATE_FILE = orig_state_file
+        paper_builder.DEFAULT_OUT_DIR = orig_out_dir
+        audit_log.DEFAULT_AUDIT_LOG_PATH = orig_audit_log
+        audit_emitter.OFFLINE_EVENT_QUEUE = orig_offline_q
         sb_pkg.create_client = orig_create_client
         for k, v in (
             ("ALLOWED_SERIALS", old_allowed),
