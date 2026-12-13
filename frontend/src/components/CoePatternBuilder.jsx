@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import toast from 'react-hot-toast';
 import { api } from '../lib/api';
+import { sanitizeDataImageUrl } from '../shared/security/sanitize';
 import LivePaperPreview from './coe/LivePaperPreview';
 
 const MAX_PHOTO_BYTES = 200 * 1024;
@@ -1470,10 +1471,10 @@ export default function CoePatternBuilder({
                   📷 Upload Header Photo (&le; 200 KB)
                   <input type="file" accept="image/png,image/jpeg,image/webp" onChange={handlePhotoUpload} style={{ display: 'none' }} />
                 </label>
-                {safePattern.header_photo_base64 ? (
+                {sanitizeDataImageUrl(safePattern.header_photo_base64) ? (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <img
-                      src={safePattern.header_photo_base64}
+                      src={sanitizeDataImageUrl(safePattern.header_photo_base64)}
                       alt="Header Banner"
                       style={{ height: 30, maxWidth: 110, objectFit: 'contain', borderRadius: 4, border: '1px solid #CBD5E1', background: '#FFFFFF' }}
                     />
@@ -1510,10 +1511,10 @@ export default function CoePatternBuilder({
                   🏛️ Upload Center Emblem (&le; 150 KB)
                   <input type="file" accept="image/png,image/jpeg,image/webp" onChange={handleWatermarkUpload} style={{ display: 'none' }} />
                 </label>
-                {safePattern.exam_metadata.center_watermark_base64 ? (
+                {sanitizeDataImageUrl(safePattern.exam_metadata.center_watermark_base64) ? (
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                     <img
-                      src={safePattern.exam_metadata.center_watermark_base64}
+                      src={sanitizeDataImageUrl(safePattern.exam_metadata.center_watermark_base64)}
                       alt="Center Watermark"
                       style={{ height: 30, width: 30, objectFit: 'contain', borderRadius: 4, border: '1px solid #CBD5E1', background: '#FFFFFF', opacity: 0.35 }}
                     />

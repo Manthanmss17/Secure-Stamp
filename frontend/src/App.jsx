@@ -1,11 +1,16 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo, Suspense } from 'react';
 import { Toaster, toast } from 'react-hot-toast';
 import { api, getTeacherToken, setTeacherToken, setOperatorToken, setInstituteAdminToken, setCoeToken, getCoeToken, getOperatorToken, getInstituteAdminToken } from './lib/api';
-import CoePatternBuilder, { BUILTIN_PATTERN_PRESETS, formatPatternSummaryChip, getPatternMaxMarks, getPatternTotalSubquestions, getSectionQuestionCount, normalizePatternShape } from './components/CoePatternBuilder';
-import LivePrintConsole from './components/operator/LivePrintConsole';
-import EdgePrintDispatch from './components/coe/EdgePrintDispatch';
-import PrintOperatorsTab from './components/coe/PrintOperatorsTab';
-import InstituteAdminLayout from './components/institute_admin/InstituteAdminLayout';
+import { IS_DESKTOP } from './shared/platform';
+import { sanitizeDataImageUrl } from './shared/security/sanitize';
+import { BUILTIN_PATTERN_PRESETS, formatPatternSummaryChip, getPatternMaxMarks, getPatternTotalSubquestions, getSectionQuestionCount, normalizePatternShape } from './components/CoePatternBuilder';
+import {
+  CoePatternBuilderLazy as CoePatternBuilder,
+  LivePrintConsoleLazy as LivePrintConsole,
+  EdgePrintDispatchLazy as EdgePrintDispatch,
+  PrintOperatorsTabLazy as PrintOperatorsTab,
+  InstituteAdminLayoutLazy as InstituteAdminLayout,
+} from './features/lazyPortals';
 import './App.css';
 
 // ── ICON MAP ──────────────────────────────────────────────────────────────────
@@ -1494,23 +1499,25 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
               >
                 🔐 Institute Account Login
               </button>
-              <button
-                type="button"
-                onClick={() => { setTeacherAuthMode('preset'); setErrorMsg(''); }}
-                style={{
-                  flex: 1,
-                  padding: '8px 10px',
-                  borderRadius: 8,
-                  border: 'none',
-                  cursor: 'pointer',
-                  fontSize: 12,
-                  fontWeight: 700,
-                  background: teacherAuthMode === 'preset' ? 'linear-gradient(135deg, #2563EB, #1D4ED8)' : 'transparent',
-                  color: teacherAuthMode === 'preset' ? '#FFFFFF' : 'var(--text-secondary)',
-                }}
-              >
-                🎓 Demo / Preset Faculty
-              </button>
+              {import.meta.env.DEV && (
+                <button
+                  type="button"
+                  onClick={() => { setTeacherAuthMode('preset'); setErrorMsg(''); }}
+                  style={{
+                    flex: 1,
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    border: 'none',
+                    cursor: 'pointer',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    background: teacherAuthMode === 'preset' ? 'linear-gradient(135deg, #2563EB, #1D4ED8)' : 'transparent',
+                    color: teacherAuthMode === 'preset' ? '#FFFFFF' : 'var(--text-secondary)',
+                  }}
+                >
+                  🎓 Dev Faculty Preset
+                </button>
+              )}
             </div>
 
             {teacherAuthMode === 'account' ? (
@@ -1671,12 +1678,9 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
                 type="password"
                 value={pin}
                 onChange={e => setPin(e.target.value)}
-                placeholder="Enter 4-digit PIN (default 1234)"
+                placeholder="Enter your PIN"
                 required
               />
-              <span style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
-                Default demo PIN: <strong style={{ color: 'var(--cyan)' }}>1234</strong>
-              </span>
             </div>
 
             <div className="login-privacy-notice">
@@ -1695,6 +1699,14 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
             )}
           </div>
         ) : role === 'operator' ? (
+          !IS_DESKTOP ? (
+            <div style={{ background: 'rgba(244, 63, 94, 0.08)', border: '1px solid rgba(244, 63, 94, 0.35)', borderRadius: 12, padding: 16, fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
+              <div style={{ fontWeight: 800, color: '#E11D48', marginBottom: 6 }}>
+                🖥️ Desktop Station App Required
+              </div>
+              Print Operator hardware workflows are strictly restricted to the signed Tauri Desktop Station Client (`VITE_TARGET=desktop`). Web browsers are blocked by policy.
+            </div>
+          ) : (
           <form onSubmit={handleOperatorSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
             <div style={{ background: 'rgba(16, 185, 129, 0.08)', border: '1px solid rgba(16, 185, 129, 0.3)', borderRadius: 12, padding: 14, fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
               <div style={{ fontWeight: 700, color: '#059669', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -1738,6 +1750,7 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
               <span>🖨️</span> {opLoading ? 'Authenticating...' : 'Sign In to Print Operator Queue'}
             </button>
           </form>
+          )
         ) : role === 'institute_admin' ? (
           <form onSubmit={handleInstituteAdminSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <div style={{ background: 'rgba(30, 58, 138, 0.08)', border: '1px solid rgba(59, 130, 246, 0.3)', borderRadius: 12, padding: 14, fontSize: 12, color: 'var(--text-secondary)', lineHeight: 1.5 }}>
@@ -2143,22 +2156,14 @@ export default function App() {
   const handleLogout = useCallback(() => {
     setCurrentUser(null);
     localStorage.removeItem('securestamp_auth_user');
-    setOperatorToken('');
-    setTeacherToken('');
-    setInstituteAdminToken('');
-    setCoeToken('');
+    api.logout().catch(() => {});
     toast('Logged out of session', { icon: '👋' });
     addLog('SYSTEM', 'User session terminated. Logged out.');
   }, [addLog]);
 
-  // Verify any restored localStorage session against backend /api/v1/auth/me (R-01)
+  // Verify any restored session against backend /api/v1/auth/me (HttpOnly cookie + CSRF) (R-01 / R-02)
   useEffect(() => {
     if (!serverOnline || !currentUser) return;
-    const activeTok = getCoeToken() || getOperatorToken() || getTeacherToken() || getInstituteAdminToken();
-    if (!activeTok) {
-      handleLogout();
-      return;
-    }
     let cancelled = false;
     api.getMe()
       .then((me) => {
@@ -3429,11 +3434,11 @@ function IngestionTab({
   const [spellingCorrections, setSpellingCorrections] = useState([]);
   const [verifiedChecked, setVerifiedChecked] = useState(false);
   const [stages, setStages] = useState([
-    { id: 'rsa', label: 'RSA-2048 Station Keypair Init', status: 'idle', icon: '🔑' },
+    { id: 'rsa', label: 'ML-KEM-768 Multi-Recipient Envelope Init', status: 'idle', icon: '🔑' },
     { id: 'ocr', label: 'Document & Text Validation', status: 'idle', icon: '📝' },
     { id: 'nlp', label: 'NLP Bloom & CO Mapping Confirmed', status: 'idle', icon: '🧠' },
     { id: 'aes', label: 'Zero-Knowledge AES-256 Encryption', status: 'idle', icon: '🔒' },
-    { id: 'wrap', label: 'RSA-2048 Station Key Wrapping', status: 'idle', icon: '🛡️' },
+    { id: 'wrap', label: 'ML-KEM-768 Station Key Wrapping', status: 'idle', icon: '🛡️' },
     { id: 'vault', label: 'Vault Persistence & Cloud Sync', status: 'idle', icon: '🗄️' },
     { id: 'purge', label: 'Volatile RAM Buffers Wiped', status: 'idle', icon: '🧹' }
   ]);
@@ -4076,8 +4081,17 @@ function IngestionTab({
       await sleep(300);
       setStageStatus('vault', 'done');
 
-      addLog('SHREDDER', 'Zero-Knowledge purge: unencrypted question buffers wiped from Python heap.');
+      addLog('SHREDDER', 'Zero-Knowledge purge: unencrypted question buffers wiped from Python & React memory.');
       setStageStatus('purge', 'active');
+      // R-06: Wipe all plaintext question state from React memory immediately after vault confirmation
+      setReviewedQuestions([]);
+      reviewedQuestionsRef.current = [];
+      setPreviewData(null);
+      setSpellingCorrections([]);
+      setTypedContent('');
+      setTypedContent2M('');
+      setTypedContent5M('');
+      setSelectedFiles([]);
       await sleep(300);
       setStageStatus('purge', 'done');
 
@@ -6236,10 +6250,10 @@ function IngestionTab({
                       </div>
                     )}
 
-                    {q.diagram_data && (
+                    {sanitizeDataImageUrl(q.diagram_data) && (
                       <div style={{ marginTop: 10, padding: 10, background: 'rgba(15, 23, 42, 0.55)', borderRadius: 8, border: '1px solid rgba(0, 242, 254, 0.25)', display: 'flex', alignItems: 'center', gap: 14 }}>
                         <img
-                          src={q.diagram_data}
+                          src={sanitizeDataImageUrl(q.diagram_data)}
                           alt="Extracted Question Diagram"
                           style={{
                             maxHeight: 110,
@@ -6362,10 +6376,10 @@ function IngestionTab({
                               ✂️ Split ({statementCount})
                             </button>
                           )}
-                          {q.diagram_data && (
+                          {sanitizeDataImageUrl(q.diagram_data) && (
                             <div style={{ marginTop: 4, display: 'flex', alignItems: 'center', gap: 6, background: 'rgba(0,242,254,0.06)', padding: '2px 6px', borderRadius: 4 }}>
                               <img
-                                src={q.diagram_data}
+                                src={sanitizeDataImageUrl(q.diagram_data)}
                                 alt="Diagram thumbnail"
                                 style={{ height: 26, width: 40, objectFit: 'contain', background: '#FFFFFF', borderRadius: 3, border: '1px solid #CBD5E1' }}
                               />
@@ -7115,7 +7129,7 @@ function AutonomousPaperView({
       <div className="autonomous-header">
         <div className="autonomous-crest-row">
           <img
-            src="/college_header_logo.png"
+            src={sanitizeDataImageUrl('/college_header_logo.png', { allowRelativeStatic: true })}
             alt="College Logo"
             className="autonomous-logo"
             onError={e => { e.target.style.display = 'none'; }}
@@ -7203,10 +7217,10 @@ function AutonomousPaperView({
                 </td>
                 <td style={{ fontWeight: row.isHeaderGroup ? 700 : 400, whiteSpace: 'pre-wrap', lineHeight: 1.45 }}>
                   <div>{row.text}</div>
-                  {row.diagram_data && (
+                  {sanitizeDataImageUrl(row.diagram_data) && (
                     <div style={{ marginTop: 8, marginBottom: 4 }}>
                       <img
-                        src={row.diagram_data}
+                        src={sanitizeDataImageUrl(row.diagram_data)}
                         alt="Question Diagram"
                         style={{
                           maxHeight: 180,
@@ -8412,7 +8426,7 @@ function VaultTab({
               </span>
             </div>
             <div style={{ fontSize: 11.5, color: '#64748B', marginTop: 2 }}>
-              Endpoint: <code>https://twssctavjhrglorfuwxm.supabase.co</code> · Table: <code>questions</code> · ML-KEM-768 Post-Quantum + AES-256-GCM
+              Connected via Backend Service Gateway · Table: <code>questions</code> · ML-KEM-768 Post-Quantum + AES-256-GCM
             </div>
           </div>
         </div>
@@ -9352,6 +9366,8 @@ function TestPaperPreviewModal({ jobId, pdfUrl, onClose }) {
         <iframe
           src={`${pdfUrl}#toolbar=0&navpanes=0`}
           title={`Generated Paper Preview ${jobId}`}
+          sandbox="allow-same-origin"
+          referrerPolicy="no-referrer"
           style={{
             width: '100%',
             height: '72vh',

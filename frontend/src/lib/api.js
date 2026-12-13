@@ -1,27 +1,77 @@
 // Central API layer — all calls go through here
 // In development: http://localhost:8000
-// In production (Vercel): uses VITE_API_URL env variable pointing to Render deployment
+// In production: requires explicit VITE_API_URL (fail-closed, no localhost fallback)
 
-const BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+import { TARGET_PLATFORM } from '../shared/platform';
+import { assertValidPdfBlob } from '../shared/security/sanitize';
+
+const _resolveApiBase = () => {
+  const configured = (import.meta.env.VITE_API_URL || '').trim();
+  if (configured) return configured.replace(/\/+$/, '');
+  if (import.meta.env.PROD) {
+    throw new Error('CONFIGURATION ERROR: VITE_API_URL is required in production builds.');
+  }
+  return 'http://localhost:8000';
+};
+
+const BASE = _resolveApiBase();
 const OPERATOR_TOKEN_KEY = 'securestamp_operator_token';
 const INSTITUTE_TOKEN_KEY = 'securestamp_institute_token';
 const TEACHER_TOKEN_KEY = 'securestamp_teacher_token';
 const COE_TOKEN_KEY = 'securestamp_coe_token';
 
-export const getCoeToken = () => {
-  try {
-    return localStorage.getItem(COE_TOKEN_KEY) || '';
-  } catch {
-    return '';
+// R-02: Never store Bearer tokens in localStorage; keep volatile in-memory fallback + HttpOnly cookies
+let _coeTokenMem = '';
+let _opTokenMem = '';
+let _teacherTokenMem = '';
+let _iaTokenMem = '';
+
+// Scrub any leftover localStorage tokens from prior versions
+try {
+  localStorage.removeItem(OPERATOR_TOKEN_KEY);
+  localStorage.removeItem(INSTITUTE_TOKEN_KEY);
+  localStorage.removeItem(TEACHER_TOKEN_KEY);
+  localStorage.removeItem(COE_TOKEN_KEY);
+} catch {
+  // ignore storage unavailability
+}
+
+const _readCookie = (name) => {
+  if (typeof document === 'undefined' || !document.cookie) return '';
+  const parts = document.cookie.split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === name) return decodeURIComponent(part.slice(idx + 1).trim());
   }
+  return '';
 };
 
+const fetch = (url, init = {}) => {
+  const method = String(init.method || 'GET').toUpperCase();
+  const headers = { ...(init.headers || {}), 'X-Client-Target': TARGET_PLATFORM };
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+    const csrf = _readCookie('ss_csrf_token');
+    if (csrf && !headers['X-CSRF-Token']) {
+      headers['X-CSRF-Token'] = csrf;
+    }
+  }
+  return globalThis.fetch(url, {
+    ...init,
+    credentials: 'include',
+    headers,
+  });
+};
+
+export const getCoeToken = () => _coeTokenMem;
+
 export const setCoeToken = (token) => {
+  _coeTokenMem = token ? String(token) : '';
   try {
-    if (token) localStorage.setItem(COE_TOKEN_KEY, token);
-    else localStorage.removeItem(COE_TOKEN_KEY);
+    localStorage.removeItem(COE_TOKEN_KEY);
   } catch {
-    // ignore storage errors
+    // ignore
   }
 };
 
@@ -34,54 +84,36 @@ const coeAuthHeaders = (_unused = '', extra = {}) => {
   return headers;
 };
 
-export const getOperatorToken = () => {
-  try {
-    return localStorage.getItem(OPERATOR_TOKEN_KEY) || '';
-  } catch {
-    return '';
-  }
-};
+export const getOperatorToken = () => _opTokenMem;
 
 export const setOperatorToken = (token) => {
+  _opTokenMem = token ? String(token) : '';
   try {
-    if (token) localStorage.setItem(OPERATOR_TOKEN_KEY, token);
-    else localStorage.removeItem(OPERATOR_TOKEN_KEY);
+    localStorage.removeItem(OPERATOR_TOKEN_KEY);
   } catch {
-    // ignore storage errors
+    // ignore
   }
 };
 
-export const getTeacherToken = () => {
-  try {
-    return localStorage.getItem(TEACHER_TOKEN_KEY) || '';
-  } catch {
-    return '';
-  }
-};
+export const getTeacherToken = () => _teacherTokenMem;
 
 export const setTeacherToken = (token) => {
+  _teacherTokenMem = token ? String(token) : '';
   try {
-    if (token) localStorage.setItem(TEACHER_TOKEN_KEY, token);
-    else localStorage.removeItem(TEACHER_TOKEN_KEY);
+    localStorage.removeItem(TEACHER_TOKEN_KEY);
   } catch {
-    // ignore storage errors
+    // ignore
   }
 };
 
-export const getInstituteAdminToken = () => {
-  try {
-    return localStorage.getItem(INSTITUTE_TOKEN_KEY) || '';
-  } catch {
-    return '';
-  }
-};
+export const getInstituteAdminToken = () => _iaTokenMem;
 
 export const setInstituteAdminToken = (token) => {
+  _iaTokenMem = token ? String(token) : '';
   try {
-    if (token) localStorage.setItem(INSTITUTE_TOKEN_KEY, token);
-    else localStorage.removeItem(INSTITUTE_TOKEN_KEY);
+    localStorage.removeItem(INSTITUTE_TOKEN_KEY);
   } catch {
-    // ignore storage errors
+    // ignore
   }
 };
 
@@ -609,7 +641,8 @@ export const api = {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
       throw new Error(err.detail || 'Failed to fetch testing paper preview PDF');
     }
-    return res.blob();
+    const blob = await res.blob();
+    return assertValidPdfBlob(blob);
   },
   fetchTestPaperPdfBlob: async (jobId, adminPassword = '', oneTime = true) => {
     const res = await fetch(
@@ -622,7 +655,8 @@ export const api = {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
       throw new Error(err.detail || 'Failed to fetch testing paper PDF');
     }
-    return res.blob();
+    const blob = await res.blob();
+    return assertValidPdfBlob(blob);
   },
   listFingerprints: async (adminPassword = '') => {
     const res = await fetch(`${BASE}/api/fingerprints`, {
@@ -832,4 +866,14 @@ export const api = {
     return res.blob();
   },
   getInstituteStationsForensics: () => instReq('GET', '/api/v1/institute-admin/stations-forensics'),
+  logout: async () => {
+    try {
+      await req('POST', '/api/v1/auth/logout', {});
+    } finally {
+      setCoeToken('');
+      setOperatorToken('');
+      setTeacherToken('');
+      setInstituteAdminToken('');
+    }
+  },
 };

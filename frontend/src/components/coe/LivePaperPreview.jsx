@@ -1,4 +1,5 @@
 import React from 'react';
+import { sanitizeDataImageUrl } from '../../shared/security/sanitize';
 
 export default function LivePaperPreview({ pattern, previewBadge = null }) {
   const safePattern = pattern && typeof pattern === 'object' ? pattern : {};
@@ -31,9 +32,9 @@ export default function LivePaperPreview({ pattern, previewBadge = null }) {
       {/* Top-row Side-by-Side Header Banner + Forensic QR Safe Zone */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 8 }}>
         <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
-          {safePattern.header_photo_base64 ? (
+          {sanitizeDataImageUrl(safePattern.header_photo_base64) ? (
             <img
-              src={safePattern.header_photo_base64}
+              src={sanitizeDataImageUrl(safePattern.header_photo_base64)}
               alt="Paper Header"
               style={{ maxHeight: 54, maxWidth: '100%', objectFit: 'contain' }}
             />
@@ -72,7 +73,7 @@ export default function LivePaperPreview({ pattern, previewBadge = null }) {
       )}
 
       <div style={{ position: 'relative' }}>
-        {meta.center_watermark_base64 && (
+        {sanitizeDataImageUrl(meta.center_watermark_base64) && (
           <div style={{
             position: 'absolute',
             inset: 0,
@@ -83,7 +84,7 @@ export default function LivePaperPreview({ pattern, previewBadge = null }) {
             zIndex: 0,
           }}>
             <img
-              src={meta.center_watermark_base64}
+              src={sanitizeDataImageUrl(meta.center_watermark_base64)}
               alt="Emblem Watermark"
               style={{ maxWidth: '52%', maxHeight: 240, objectFit: 'contain', opacity: 0.09 }}
             />
