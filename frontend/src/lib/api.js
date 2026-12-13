@@ -6,6 +6,35 @@ const BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 const OPERATOR_TOKEN_KEY = 'securestamp_operator_token';
 const INSTITUTE_TOKEN_KEY = 'securestamp_institute_token';
 const TEACHER_TOKEN_KEY = 'securestamp_teacher_token';
+const COE_TOKEN_KEY = 'securestamp_coe_token';
+
+export const getCoeToken = () => {
+  try {
+    return localStorage.getItem(COE_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+};
+
+export const setCoeToken = (token) => {
+  try {
+    if (token) localStorage.setItem(COE_TOKEN_KEY, token);
+    else localStorage.removeItem(COE_TOKEN_KEY);
+  } catch {
+    // ignore storage errors
+  }
+};
+
+const coeAuthHeaders = (adminPassword = '', extra = {}) => {
+  const headers = { ...extra };
+  const coeTok = getCoeToken();
+  if (coeTok) {
+    headers['Authorization'] = `Bearer ${coeTok}`;
+  } else if (adminPassword) {
+    headers['X-Admin-Password'] = adminPassword;
+  }
+  return headers;
+};
 
 export const getOperatorToken = () => {
   try {
@@ -77,7 +106,7 @@ const instReq = async (method, path, body = null) => {
 
 const req = async (method, path, body = null, extraHeaders = {}) => {
   const headers = { 'Content-Type': 'application/json', ...extraHeaders };
-  const roleToken = getOperatorToken() || getTeacherToken();
+  const roleToken = getCoeToken() || getOperatorToken() || getTeacherToken() || getInstituteAdminToken();
   if (roleToken && !headers['X-Admin-Password'] && !headers['Authorization']) {
     headers['Authorization'] = `Bearer ${roleToken}`;
   }
@@ -108,12 +137,14 @@ export const api = {
   ingest:        (pin)   => req('POST', '/api/v1/ingest',              { pin }),
   fetchPaper:    (data)  => req('POST', '/api/v1/fetch-paper',         data),
   edgePrint:     (data)  => req('POST', '/api/v1/simulate-edge-print', data),
-  uploadPaper:   async (file, pin = '1234') => {
+  uploadPaper:   async (file, pin = '') => {
     const formData = new FormData();
     formData.append('file', file);
-    formData.append('pin', pin);
+    if (pin) formData.append('pin', pin);
+    const tok = getCoeToken() || getTeacherToken();
     const res = await fetch(`${BASE}/api/v1/upload-paper`, {
       method: 'POST',
+      headers: tok ? { Authorization: `Bearer ${tok}` } : {},
       body: formData,
     });
     if (!res.ok) {
@@ -122,31 +153,47 @@ export const api = {
     }
     return res.json();
   },
-  ingestText:    (content, subject = 'Computer Science', pin = '1234') =>
+  ingestText:    (content, subject = 'Computer Science', pin = '') =>
     req('POST', '/api/v1/ingest-text', { content, subject, pin }),
   spellcheck:       (text) => req('POST', '/api/v1/spellcheck', { text }),
   previewQuestions: (content, subject = 'Computer Science', custom_cos = null, paper_mode = 'theory') =>
     req('POST', '/api/v1/preview-questions', { content, subject, custom_cos, paper_mode }),
-  previewUpload: async (files, subject = null, custom_cos = null, paper_mode = 'theory') => {
+  previewUpload: async (files, subject = null, custom_cos = null, paper_mode = 'theory', timeoutMs = 120000) => {
     const formData = new FormData();
     const fileList = Array.isArray(files) ? files : [files];
     fileList.forEach(f => formData.append('files', f));
     if (subject) formData.append('subject', subject);
     if (custom_cos) formData.append('custom_cos', JSON.stringify(custom_cos));
     if (paper_mode) formData.append('paper_mode', paper_mode);
-    const tok = getTeacherToken() || getOperatorToken();
-    const res = await fetch(`${BASE}/api/v1/preview-upload`, {
-      method: 'POST',
-      headers: tok ? { Authorization: `Bearer ${tok}` } : {},
-      body: formData,
-    });
+    const tok = getCoeToken() || getTeacherToken() || getOperatorToken();
+    const controller = new AbortController();
+    const timerId = setTimeout(() => controller.abort(), timeoutMs);
+    let res;
+    try {
+      res = await fetch(`${BASE}/api/v1/preview-upload`, {
+        method: 'POST',
+        headers: tok ? { Authorization: `Bearer ${tok}` } : {},
+        body: formData,
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        throw new Error(`Document extraction timed out after ${Math.round(timeoutMs / 1000)}s. Try fewer pages or clearer images.`);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timerId);
+    }
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(err.detail || 'Preview upload failed');
+      const msg = typeof err.detail === 'string'
+        ? err.detail
+        : (err.detail?.message || (err.detail ? JSON.stringify(err.detail) : 'Preview upload failed'));
+      throw new Error(msg || 'Preview upload failed');
     }
     return res.json();
   },
-  confirmVault: (questions, subject = 'Computer Science', pin = '1234', verified = true, author_id = 'TR-101', author_name = 'Faculty', department = '', class_year = 'BE', semester = 'Semester VII') =>
+  confirmVault: (questions, subject = 'Computer Science', pin = '', verified = true, author_id = '', author_name = 'Faculty', department = '', class_year = 'BE', semester = 'Semester VII') =>
     req('POST', '/api/v1/confirm-vault', { questions, subject, pin, verified, author_id, author_name, department, class_year, semester }),
   scanDuplicates: (questions, threshold = 85.0) =>
     req('POST', '/api/v1/dedup/scan', { questions, threshold }),
@@ -164,13 +211,10 @@ export const api = {
     req('GET', '/api/v1/patterns'),
   getPatterns: () =>
     req('GET', '/api/v1/patterns'),
-  saveBlueprintPreset: async (subject, blueprint, adminPassword = '1234') => {
+  saveBlueprintPreset: async (subject, blueprint, adminPassword = '') => {
     const res = await fetch(`${BASE}/api/v1/patterns`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Admin-Password': adminPassword,
-      },
+      headers: coeAuthHeaders(adminPassword, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ subject, blueprint }),
     });
     if (!res.ok) {
@@ -179,10 +223,10 @@ export const api = {
     }
     return res.json();
   },
-  deleteBlueprintPreset: async (patternId, adminPassword = '1234') => {
+  deleteBlueprintPreset: async (patternId, adminPassword = '') => {
     const res = await fetch(`${BASE}/api/v1/blueprints/presets/${encodeURIComponent(patternId)}`, {
       method: 'DELETE',
-      headers: { 'X-Admin-Password': adminPassword },
+      headers: coeAuthHeaders(adminPassword),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -190,9 +234,9 @@ export const api = {
     }
     return res.json();
   },
-  listProvisionDrives: async (adminPassword = '1234') => {
+  listProvisionDrives: async (adminPassword = '') => {
     const res = await fetch(`${BASE}/admin/provision/drives`, {
-      headers: { 'X-Admin-Password': adminPassword }
+      headers: coeAuthHeaders(adminPassword),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -200,9 +244,9 @@ export const api = {
     }
     return res.json();
   },
-  getProvisionTopics: async (adminPassword = '1234') => {
+  getProvisionTopics: async (adminPassword = '') => {
     const res = await fetch(`${BASE}/admin/provision/topics`, {
-      headers: { 'X-Admin-Password': adminPassword }
+      headers: coeAuthHeaders(adminPassword),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -210,13 +254,10 @@ export const api = {
     }
     return res.json();
   },
-  provisionPhysicalKey: async (drivePath, adminPassword = '1234', userId = 'COE-CHIEF', printJob = null, extra = {}) => {
+  provisionPhysicalKey: async (drivePath, adminPassword = '', userId = 'COE-CHIEF', printJob = null, extra = {}) => {
     const res = await fetch(`${BASE}/admin/provision/provision`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Admin-Password': adminPassword
-      },
+      headers: coeAuthHeaders(adminPassword, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         drive_path: drivePath,
         user_id: userId,
@@ -230,11 +271,9 @@ export const api = {
     }
     return res.json();
   },
-  debugProvisionDrive: async (drivePath, adminPassword = '1234') => {
+  debugProvisionDrive: async (drivePath, adminPassword = '') => {
     const res = await fetch(`${BASE}/admin/provision/debug?drive_path=${encodeURIComponent(drivePath)}`, {
-      headers: {
-        'X-Admin-Password': adminPassword
-      }
+      headers: coeAuthHeaders(adminPassword),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -242,9 +281,9 @@ export const api = {
     }
     return res.json();
   },
-  listOperators: async (adminPassword = '1234') => {
+  listOperators: async (adminPassword = '') => {
     const res = await fetch(`${BASE}/admin/operators`, {
-      headers: { 'X-Admin-Password': adminPassword }
+      headers: coeAuthHeaders(adminPassword),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -252,13 +291,10 @@ export const api = {
     }
     return res.json();
   },
-  createOperator: async ({ username, full_name = '', password }, adminPassword = '1234') => {
+  createOperator: async ({ username, full_name = '', password }, adminPassword = '') => {
     const res = await fetch(`${BASE}/admin/operators`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Admin-Password': adminPassword
-      },
+      headers: coeAuthHeaders(adminPassword, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ username, full_name, password })
     });
     if (!res.ok) {
@@ -267,10 +303,10 @@ export const api = {
     }
     return res.json();
   },
-  deactivateOperator: async (username, adminPassword = '1234') => {
+  deactivateOperator: async (username, adminPassword = '') => {
     const res = await fetch(`${BASE}/admin/operators/${encodeURIComponent(username)}`, {
       method: 'DELETE',
-      headers: { 'X-Admin-Password': adminPassword }
+      headers: coeAuthHeaders(adminPassword),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -278,10 +314,10 @@ export const api = {
     }
     return res.json();
   },
-  reactivateOperator: async (username, adminPassword = '1234') => {
+  reactivateOperator: async (username, adminPassword = '') => {
     const res = await fetch(`${BASE}/admin/operators/${encodeURIComponent(username)}/reactivate`, {
       method: 'POST',
-      headers: { 'X-Admin-Password': adminPassword }
+      headers: coeAuthHeaders(adminPassword),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -289,13 +325,10 @@ export const api = {
     }
     return res.json();
   },
-  createPrintJob: async (payload, adminPassword = '1234') => {
+  createPrintJob: async (payload, adminPassword = '') => {
     const res = await fetch(`${BASE}/admin/print-jobs`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Admin-Password': adminPassword
-      },
+      headers: coeAuthHeaders(adminPassword, { 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload)
     });
     if (!res.ok) {
@@ -523,9 +556,9 @@ export const api = {
     }
     return res.json();
   },
-  listAllPrintJobs: async (adminPassword = '1234') => {
+  listAllPrintJobs: async (adminPassword = '') => {
     const res = await fetch(`${BASE}/admin/print-jobs`, {
-      headers: { 'X-Admin-Password': adminPassword }
+      headers: coeAuthHeaders(adminPassword),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -533,10 +566,10 @@ export const api = {
     }
     return res.json();
   },
-  unassignPrintJob: async (jobId, adminPassword = '1234') => {
+  unassignPrintJob: async (jobId, adminPassword = '') => {
     const res = await fetch(`${BASE}/admin/print-jobs/${encodeURIComponent(jobId)}/unassign`, {
       method: 'POST',
-      headers: { 'X-Admin-Password': adminPassword }
+      headers: coeAuthHeaders(adminPassword),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -544,13 +577,10 @@ export const api = {
     }
     return res.json();
   },
-  assignPrintJob: async (jobId, assignedOperator, adminPassword = '1234') => {
+  assignPrintJob: async (jobId, assignedOperator, adminPassword = '') => {
     const res = await fetch(`${BASE}/admin/print-jobs/${encodeURIComponent(jobId)}/assign`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Admin-Password': adminPassword
-      },
+      headers: coeAuthHeaders(adminPassword, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ assigned_operator: assignedOperator })
     });
     if (!res.ok) {
@@ -559,10 +589,10 @@ export const api = {
     }
     return res.json();
   },
-  syncCloud: async (adminPassword = '1234') => {
+  syncCloud: async (adminPassword = '') => {
     const res = await fetch(`${BASE}/admin/sync-cloud`, {
       method: 'POST',
-      headers: { 'X-Admin-Password': adminPassword }
+      headers: coeAuthHeaders(adminPassword),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -570,9 +600,9 @@ export const api = {
     }
     return res.json();
   },
-  getTestPaperPreviewStatus: async (adminPassword = '1234') => {
+  getTestPaperPreviewStatus: async (adminPassword = '') => {
     const res = await fetch(`${BASE}/api/v1/papers/preview-status`, {
-      headers: { 'X-Admin-Password': adminPassword }
+      headers: coeAuthHeaders(adminPassword),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -596,11 +626,11 @@ export const api = {
     }
     return res.blob();
   },
-  fetchTestPaperPdfBlob: async (jobId, adminPassword = '1234', oneTime = true) => {
+  fetchTestPaperPdfBlob: async (jobId, adminPassword = '', oneTime = true) => {
     const res = await fetch(
       `${BASE}/api/v1/papers/${encodeURIComponent(jobId)}/pdf?one_time=${oneTime ? '1' : '0'}`,
       {
-        headers: { 'X-Admin-Password': adminPassword }
+        headers: coeAuthHeaders(adminPassword),
       }
     );
     if (!res.ok) {
@@ -609,9 +639,9 @@ export const api = {
     }
     return res.blob();
   },
-  listFingerprints: async (adminPassword = '1234') => {
+  listFingerprints: async (adminPassword = '') => {
     const res = await fetch(`${BASE}/api/fingerprints`, {
-      headers: { 'X-Admin-Password': adminPassword }
+      headers: coeAuthHeaders(adminPassword),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -619,9 +649,9 @@ export const api = {
     }
     return res.json();
   },
-  getFingerprint: async (fingerprintId, adminPassword = '1234') => {
+  getFingerprint: async (fingerprintId, adminPassword = '') => {
     const res = await fetch(`${BASE}/api/fingerprints/${encodeURIComponent(fingerprintId)}`, {
-      headers: { 'X-Admin-Password': adminPassword }
+      headers: coeAuthHeaders(adminPassword),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -629,7 +659,7 @@ export const api = {
     }
     return res.json();
   },
-  traceForensicDocument: async (file, { enableExperimentalText = false, investigatorId = 'COE-CHIEF', persist = true } = {}, adminPassword = '1234') => {
+  traceForensicDocument: async (file, { enableExperimentalText = false, investigatorId = 'COE-CHIEF', persist = true } = {}, adminPassword = '') => {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('enable_experimental_text', enableExperimentalText ? 'true' : 'false');
@@ -637,7 +667,7 @@ export const api = {
     formData.append('persist', persist ? 'true' : 'false');
     const res = await fetch(`${BASE}/api/forensics/trace`, {
       method: 'POST',
-      headers: { 'X-Admin-Password': adminPassword },
+      headers: coeAuthHeaders(adminPassword),
       body: formData,
     });
     if (!res.ok) {
@@ -646,10 +676,10 @@ export const api = {
     }
     return res.json();
   },
-  deleteForensicInvestigation: async (investigationId, adminPassword = '1234') => {
+  deleteForensicInvestigation: async (investigationId, adminPassword = '') => {
     const res = await fetch(`${BASE}/api/forensics/${encodeURIComponent(investigationId)}`, {
       method: 'DELETE',
-      headers: { 'X-Admin-Password': adminPassword }
+      headers: coeAuthHeaders(adminPassword),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -657,11 +687,11 @@ export const api = {
     }
     return res.json();
   },
-  clearForensicHistory: async (verificationStatus = '', adminPassword = '1234') => {
+  clearForensicHistory: async (verificationStatus = '', adminPassword = '') => {
     const qs = verificationStatus ? `?verification_status=${encodeURIComponent(verificationStatus)}` : '';
     const res = await fetch(`${BASE}/api/forensics${qs}`, {
       method: 'DELETE',
-      headers: { 'X-Admin-Password': adminPassword }
+      headers: coeAuthHeaders(adminPassword),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -669,7 +699,7 @@ export const api = {
     }
     return res.json();
   },
-  getForensicHistory: async (filters = {}, adminPassword = '1234') => {
+  getForensicHistory: async (filters = {}, adminPassword = '') => {
     const params = new URLSearchParams();
     Object.entries(filters || {}).forEach(([k, v]) => {
       if (v !== undefined && v !== null && String(v).trim() !== '') {
@@ -678,7 +708,7 @@ export const api = {
     });
     const qs = params.toString();
     const res = await fetch(`${BASE}/api/forensics/history${qs ? `?${qs}` : ''}`, {
-      headers: { 'X-Admin-Password': adminPassword }
+      headers: coeAuthHeaders(adminPassword),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -686,9 +716,9 @@ export const api = {
     }
     return res.json();
   },
-  getForensicInvestigation: async (investigationId, adminPassword = '1234') => {
+  getForensicInvestigation: async (investigationId, adminPassword = '') => {
     const res = await fetch(`${BASE}/api/forensics/${encodeURIComponent(investigationId)}`, {
-      headers: { 'X-Admin-Password': adminPassword }
+      headers: coeAuthHeaders(adminPassword),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -696,11 +726,11 @@ export const api = {
     }
     return res.json();
   },
-  downloadForensicReport: async (investigationId, format = 'html', adminPassword = '1234') => {
+  downloadForensicReport: async (investigationId, format = 'html', adminPassword = '') => {
     const res = await fetch(
       `${BASE}/api/forensics/${encodeURIComponent(investigationId)}/report?format=${encodeURIComponent(format)}`,
       {
-        headers: { 'X-Admin-Password': adminPassword }
+        headers: coeAuthHeaders(adminPassword),
       }
     );
     if (!res.ok) {
@@ -760,6 +790,21 @@ export const api = {
     instReq('POST', '/api/v1/institute-admin/catalog-subjects', payload),
   deleteCatalogSubject: (subjectId) =>
     instReq('DELETE', `/api/v1/institute-admin/catalog-subjects/${encodeURIComponent(subjectId)}`),
+  coeLogin: async (username, password) => {
+    const res = await req('POST', '/api/v1/auth/login', {
+      username,
+      password,
+      expected_role: 'COE',
+    });
+    if (res?.access_token) {
+      setOperatorToken('');
+      setTeacherToken('');
+      setInstituteAdminToken('');
+      setCoeToken(res.access_token);
+    }
+    return res;
+  },
+  getMe: () => req('GET', '/api/v1/auth/me'),
   teacherLogin: async (username, password) => {
     const res = await req('POST', '/api/v1/auth/login', {
       username,

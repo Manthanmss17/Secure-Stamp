@@ -3191,9 +3191,13 @@ def require_coe(
         if u_row is None:
             raise HTTPException(status_code=401, detail="COE account no longer exists.")
         _validate_user_access_window(u_row, token_claims=claims)
-        return {"role": "admin", "username": u_row["username"]}
+        return {
+            "role": "COE",
+            "username": u_row["username"],
+            "full_name": u_row.get("full_name", u_row["username"]),
+        }
     verify_admin_localhost(request, x_admin_password)
-    return {"role": "admin"}
+    return {"role": "COE", "username": "coe_local_admin", "full_name": "COE Workstation"}
 
 
 def require_coe_or_teacher(
@@ -3202,17 +3206,79 @@ def require_coe_or_teacher(
     authorization: Optional[str] = Header(None, alias="Authorization"),
     x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
 ) -> Dict[str, Any]:
-    """Shared COE/Teacher dependency: rejects Print Operator and INSTITUTE_ADMIN tokens with HTTP 403."""
+    """Shared COE/Teacher dependency: requires valid TEACHER/COE session token (or configured COE password); rejects others."""
     _ensure_not_operator_token(authorization, x_operator_token)
+    tok = _extract_operator_token(authorization, None)
+    if tok:
+        claims = decode_role_token(tok)
+        role = str(claims.get("role") or "")
+        if role not in ("TEACHER", "COE"):
+            raise HTTPException(status_code=403, detail="Forbidden: TEACHER or COE role required.")
+        u_row = _db_get_institute_user(claims["username"])
+        if u_row is None:
+            raise HTTPException(status_code=401, detail="User account no longer exists.")
+        _validate_user_access_window(u_row, token_claims=claims)
+        return {
+            "role": role,
+            "username": u_row["username"],
+            "full_name": u_row.get("full_name", u_row["username"]),
+            "department_code": u_row.get("department_code", ""),
+        }
     if x_admin_password is not None:
-        expected_pwd = os.environ.get("ADMIN_PASSWORD", "1234")
+        expected_pwd = (os.environ.get("ADMIN_PASSWORD") or "").strip()
+        if not expected_pwd or _sec_cfg.is_weak_or_placeholder(expected_pwd):
+            raise HTTPException(
+                status_code=503,
+                detail="COE workstation password is not configured or uses a forbidden weak default.",
+            )
         if not hmac.compare_digest(x_admin_password, expected_pwd):
             raise HTTPException(
                 status_code=401,
                 detail="Unauthorized: Invalid Controller of Examinations (COE) Admin credentials.",
             )
-        return {"role": "admin"}
-    return {"role": "teacher_or_coe"}
+        return {"role": "COE", "username": "coe_local_admin", "full_name": "COE Workstation"}
+    raise HTTPException(status_code=401, detail="Authentication required (TEACHER or COE session token).")
+
+
+def require_authenticated_actor(
+    request: Request,
+    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password"),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
+) -> Dict[str, Any]:
+    """Validates any authenticated SecureStamp role against DB state and token_version."""
+    tok = _extract_operator_token(authorization, x_operator_token)
+    if tok:
+        claims = decode_role_token(tok)
+        role = str(claims.get("role") or "")
+        uname = str(claims.get("username") or "").strip().lower()
+        if role in ("operator", "PRINT_OPERATOR"):
+            op = _db_get_operator(uname)
+            if not op or not op.get("active", False):
+                raise HTTPException(status_code=403, detail="Print Operator account is deactivated or missing.")
+            u_row = _db_get_institute_user(uname)
+            if u_row is not None:
+                _validate_user_access_window(u_row, token_claims=claims)
+            return {
+                "username": op["username"],
+                "full_name": op.get("full_name", op["username"]),
+                "role": "PRINT_OPERATOR",
+                "department_code": "PRINT_ROOM",
+            }
+        u_row = _db_get_institute_user(uname)
+        if u_row is None:
+            raise HTTPException(status_code=401, detail="Account no longer exists.")
+        _validate_user_access_window(u_row, token_claims=claims)
+        return {
+            "username": u_row["username"],
+            "full_name": u_row.get("full_name", u_row["username"]),
+            "role": _canonical_role(u_row.get("role") or role),
+            "department_code": u_row.get("department_code", ""),
+        }
+    if x_admin_password is not None:
+        verify_admin_localhost(request, x_admin_password)
+        return {"username": "coe_local_admin", "full_name": "COE Workstation", "role": "COE", "department_code": "EXAM_CELL"}
+    raise HTTPException(status_code=401, detail="Authentication required.")
 
 
 def require_operator(
@@ -3709,7 +3775,7 @@ def fetch_paper(request: PaperFetchRequest, _rbac: Any = Depends(require_coe_or_
 
 
 @app.get("/api/v1/entropy")
-def get_entropy():
+def get_entropy(_actor: Dict[str, Any] = Depends(require_authenticated_actor)):
     """Runs multi-round OS CSPRNG + CPU jitter harvester and [check Noise] health validator."""
     from edge_node import selection as _sel
     import audit_log as _al
@@ -4164,7 +4230,10 @@ class SpellcheckRequest(BaseModel):
 
 
 @app.post("/api/v1/spellcheck")
-def spellcheck_endpoint(req: SpellcheckRequest):
+def spellcheck_endpoint(
+    req: SpellcheckRequest,
+    _rbac: Any = Depends(require_coe_or_teacher),
+):
     """Live auto-spellcheck endpoint for teachers typing questions."""
     import spell_corrector as sc
     corrected, fixes = sc.autocorrect_text(req.text)
@@ -4419,15 +4488,19 @@ class ConfirmVaultRequest(BaseModel):
 
 @app.get("/api/v1/teacher/my-submissions")
 def get_teacher_submissions_endpoint(
-    teacher_id: str = "TR-101",
-    authorization: Optional[str] = Header(None, alias="Authorization"),
-    x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
+    teacher_id: Optional[str] = None,
+    actor: Dict[str, Any] = Depends(require_coe_or_teacher),
 ):
-    """Fetches ONLY the questions/papers submitted by the specified teacher. Isolated from other teachers."""
-    _ensure_not_operator_token(authorization, x_operator_token)
+    """Fetches ONLY the questions/papers submitted by the authenticated teacher (COE may filter by teacher_id)."""
     import ingestion as ing
-    submissions = ing.get_teacher_submissions(teacher_id)
-    return {"status": "SUCCESS", "teacher_id": teacher_id, "submissions": submissions}
+    if actor.get("role") == "TEACHER":
+        eff_teacher_id = str(actor.get("username") or "").strip().lower()
+    else:
+        eff_teacher_id = (teacher_id or actor.get("username") or "").strip()
+    if not eff_teacher_id:
+        raise HTTPException(status_code=400, detail="teacher_id is required.")
+    submissions = ing.get_teacher_submissions(eff_teacher_id)
+    return {"status": "SUCCESS", "teacher_id": eff_teacher_id, "submissions": submissions}
 
 
 @app.get("/api/v1/controller/all-submissions")
@@ -4445,7 +4518,7 @@ def get_controller_all_submissions_endpoint(_rbac: Any = Depends(require_coe_or_
 def confirm_vault_endpoint(
     req: ConfirmVaultRequest,
     authorization: Optional[str] = Header(None, alias="Authorization"),
-    _rbac: Any = Depends(require_coe_or_teacher),
+    actor: Dict[str, Any] = Depends(require_coe_or_teacher),
 ):
     """
     Teacher Confirms & Signs Verification Checkbox:
@@ -4453,7 +4526,13 @@ def confirm_vault_endpoint(
     """
     import ingestion as ing
 
-    _enforce_teacher_subject_scope(authorization, req.subject, req.author_id)
+    eff_author_id = actor["username"] if actor.get("role") == "TEACHER" else (req.author_id or actor.get("username") or "COE")
+    eff_author_name = (
+        actor.get("full_name") or actor["username"]
+        if actor.get("role") == "TEACHER"
+        else (req.author_name or actor.get("full_name") or "Faculty")
+    )
+    _enforce_teacher_subject_scope(authorization, req.subject, eff_author_id)
 
     if not req.verified:
         raise HTTPException(
@@ -4492,21 +4571,21 @@ def confirm_vault_endpoint(
             subject=req.subject,
             clear_existing=False,
             pin=req.pin,
-            author_id=req.author_id or "TR-101",
-            author_name=req.author_name or "Faculty",
+            author_id=eff_author_id,
+            author_name=eff_author_name,
             department=req.department or "",
             class_year=req.class_year or "BE",
             semester=req.semester or "Semester VII"
         )
-        steps.append({"step": "VAULT_ENCRYPT", "status": "ok", "msg": f"Teacher-verified exam '{req.subject}' vaulted by {req.author_name} ({res['questions_count']} questions, {res['total_marks']} marks)."})
+        steps.append({"step": "VAULT_ENCRYPT", "status": "ok", "msg": f"Teacher-verified exam '{req.subject}' vaulted by {eff_author_name} ({res['questions_count']} questions, {res['total_marks']} marks)."})
         steps.append({"step": "MEMORY_PURGE", "status": "ok", "msg": "Plaintext question buffers wiped from process heap via zero-knowledge purge."})
         _SUPABASE_SHORT_NOTE_CACHE.clear()
 
         return {
             "status": "SUCCESS",
             "subject": res["subject"],
-            "author_id": res.get("author_id", req.author_id),
-            "author_name": res.get("author_name", req.author_name),
+            "author_id": res.get("author_id", eff_author_id),
+            "author_name": res.get("author_name", eff_author_name),
             "department": req.department,
             "class_year": req.class_year,
             "semester": req.semester,
@@ -4531,12 +4610,16 @@ class BlueprintSaveRequest(BaseModel):
 
 
 @app.post("/api/v1/save-blueprint")
-def save_blueprint_endpoint(req: BlueprintSaveRequest):
-    """Saves examination blueprint (sections, compulsory/choice rules, difficulty ratios) for a subject."""
+def save_blueprint_endpoint(
+    req: BlueprintSaveRequest,
+    coe: Dict[str, Any] = Depends(require_coe),
+):
+    """COE-only route: Saves examination blueprint (sections, compulsory/choice rules, difficulty ratios) for a subject."""
     import ingestion as ing
+    actor_name = str(coe.get("username") or "COE").strip()
     try:
         normalized = _pattern_schema.normalize_blueprint_payload(req.blueprint, subject=req.subject)
-        saved_rec = _db_upsert_blueprint(normalized, subject=req.subject, created_by="COE-CHIEF")
+        saved_rec = _db_upsert_blueprint(normalized, subject=req.subject, created_by=actor_name)
     except Exception as ve:
         raise HTTPException(status_code=400, detail=f"Invalid blueprint payload: {ve}")
     try:
@@ -4553,7 +4636,10 @@ def save_blueprint_endpoint(req: BlueprintSaveRequest):
 
 
 @app.get("/api/v1/get-blueprint")
-def get_blueprint_endpoint(subject: str = "Computer Science"):
+def get_blueprint_endpoint(
+    subject: str = "Computer Science",
+    _rbac: Any = Depends(require_coe_or_teacher),
+):
     """Fetches active examination blueprint for a subject (cloud-first with local fallback)."""
     import ingestion as ing
     bp = _db_get_subject_blueprint(subject)
@@ -4775,13 +4861,18 @@ def verify_admin_localhost(
             detail="Forbidden: Physical Key Provisioning is strictly restricted to local workstation access (127.0.0.1) only."
         )
 
+    if not x_admin_password:
+        raise HTTPException(
+            status_code=401,
+            detail="Unauthorized: Valid Controller of Examinations (COE) Admin credentials required."
+        )
     expected_pwd = (os.environ.get("ADMIN_PASSWORD") or "").strip()
     if not expected_pwd or _sec_cfg.is_weak_or_placeholder(expected_pwd):
         raise HTTPException(
             status_code=503,
             detail="COE workstation password is not configured or uses a forbidden weak default.",
         )
-    if not x_admin_password or not hmac.compare_digest(x_admin_password, expected_pwd):
+    if not hmac.compare_digest(x_admin_password, expected_pwd):
         raise HTTPException(
             status_code=401,
             detail="Unauthorized: Valid Controller of Examinations (COE) Admin credentials required."
@@ -8119,6 +8210,18 @@ def _read_all_audit_entries_for_admin(limit: int = 500) -> List[Dict[str, Any]]:
             "prev_hash": str(e.get("prev_hash") or ""),
         })
     return list(reversed(out))
+
+
+@app.get("/api/v1/auth/me")
+def get_authenticated_me(actor: Dict[str, Any] = Depends(require_authenticated_actor)):
+    """Returns server-verified session identity and role."""
+    return {
+        "status": "SUCCESS",
+        "username": actor["username"],
+        "full_name": actor.get("full_name", actor["username"]),
+        "role": actor["role"],
+        "department_code": actor.get("department_code", ""),
+    }
 
 
 @app.post("/api/v1/auth/institute-admin/login")

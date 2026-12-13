@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { Toaster, toast } from 'react-hot-toast';
-import { api, getTeacherToken, setTeacherToken, setOperatorToken, setInstituteAdminToken } from './lib/api';
+import { api, getTeacherToken, setTeacherToken, setOperatorToken, setInstituteAdminToken, setCoeToken, getCoeToken, getOperatorToken, getInstituteAdminToken } from './lib/api';
 import CoePatternBuilder, { BUILTIN_PATTERN_PRESETS, formatPatternSummaryChip, getPatternMaxMarks, getPatternTotalSubquestions, getSectionQuestionCount, normalizePatternShape } from './components/CoePatternBuilder';
 import LivePrintConsole from './components/operator/LivePrintConsole';
 import EdgePrintDispatch from './components/coe/EdgePrintDispatch';
@@ -1207,8 +1207,10 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
     customSubject: 'Information Retrieval'
   });
   const [isCustom, setIsCustom] = useState(false);
-  const [pin, setPin] = useState('1234');
-  const [adminKey, setAdminKey] = useState('1234');
+  const [pin, setPin] = useState('');
+  const [coeUsername, setCoeUsername] = useState('');
+  const [adminKey, setAdminKey] = useState('');
+  const [coeLoading, setCoeLoading] = useState(false);
   const [opUsername, setOpUsername] = useState('');
   const [opPassword, setOpPassword] = useState('');
   const [opLoading, setOpLoading] = useState(false);
@@ -1334,22 +1336,31 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
     });
   };
 
-  const handleAdminSubmit = (e) => {
+  const handleAdminSubmit = async (e) => {
     e.preventDefault();
-    if (adminKey !== '1234' && adminKey.toLowerCase() !== 'admin') {
-      setErrorMsg('Invalid Controller of Examinations Security Key. (Default Key: 1234)');
+    setErrorMsg('');
+    if (!coeUsername.trim() || !adminKey) {
+      setErrorMsg('Please enter your COE username and password.');
       return;
     }
-    setOperatorToken('');
-    setTeacherToken('');
-    onLogin({
-      role: 'admin',
-      id: 'COE-CHIEF',
-      name: 'Dr. Exam Controller',
-      dept: 'Examination & Evaluation Cell',
-      college: "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts",
-      academicRole: 'Controller of Examinations (COE)'
-    });
+    setCoeLoading(true);
+    try {
+      const res = await api.coeLogin(coeUsername.trim(), adminKey);
+      onLogin({
+        role: 'admin',
+        id: res.username,
+        username: res.username,
+        name: res.full_name || res.username,
+        dept: 'Examination & Evaluation Cell',
+        college: "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts",
+        academicRole: 'Controller of Examinations (COE)',
+      });
+    } catch (err) {
+      setCoeToken('');
+      setErrorMsg(err.message || 'COE authentication failed.');
+    } finally {
+      setCoeLoading(false);
+    }
   };
 
   const handleOperatorSubmit = async (e) => {
@@ -1783,22 +1794,36 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
             </div>
 
             <div className="form-group">
-              <label className="input-label">COE Master Key / Passcode</label>
+              <label className="input-label">COE Username</label>
+              <input
+                className="inp"
+                type="text"
+                value={coeUsername}
+                onChange={e => setCoeUsername(e.target.value)}
+                placeholder="Enter provisioned COE username"
+                required
+              />
+            </div>
+
+            <div className="form-group">
+              <label className="input-label">COE Password</label>
               <input
                 className="inp"
                 type="password"
                 value={adminKey}
                 onChange={e => setAdminKey(e.target.value)}
-                placeholder="Enter COE Security Key (default: 1234)"
+                placeholder="Enter COE password"
                 required
               />
-              <span style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 4 }}>
-                Default COE Key: <strong style={{ color: 'var(--cyan)' }}>1234</strong>
-              </span>
             </div>
 
-            <button type="submit" className="btn btn-primary" style={{ padding: '13px 20px', fontSize: 14, fontWeight: 700, justifyContent: 'center', background: 'linear-gradient(135deg, #6366F1, #3B82F6)' }}>
-              <span>🛡️</span> Access Controller of Examinations Console
+            <button
+              type="submit"
+              disabled={coeLoading || !serverOnline}
+              className="btn btn-primary"
+              style={{ padding: '13px 20px', fontSize: 14, fontWeight: 700, justifyContent: 'center', background: 'linear-gradient(135deg, #6366F1, #3B82F6)' }}
+            >
+              <span>🛡️</span> {coeLoading ? 'Verifying...' : 'Access Controller of Examinations Console'}
             </button>
           </form>
         )}
@@ -2013,7 +2038,7 @@ export default function App() {
   const [autoDurationEnabled, setAutoDurationEnabled] = useState(true);
   const [coeActivePattern, setCoeActivePattern] = useState(null);
   const [patternSyncTick, setPatternSyncTick] = useState(0);
-  const [coeAdminPassword, setCoeAdminPassword] = useState('1234');
+  const [coeAdminPassword, setCoeAdminPassword] = useState('');
   const [coeAssignedOperator, setCoeAssignedOperator] = useState('');
 
   // Modern Interface Theme State: 'edtech' (Studyhub Mint) | 'bento' | 'light' | 'emerald' | 'indigo' | 'dark'
@@ -2093,16 +2118,16 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (serverOnline && currentUser?.role !== 'operator') {
+    if (serverOnline && (currentUser?.role === 'teacher' || currentUser?.role === 'admin')) {
       refreshSecurityLogs();
       const interval = setInterval(refreshSecurityLogs, 5000);
       return () => clearInterval(interval);
     }
   }, [serverOnline, currentUser, refreshSecurityLogs]);
 
-  // Load vault stats (skip for Print Operators to respect strict RBAC)
+  // Load vault stats (skip for Print Operators and unauthenticated state to respect strict RBAC)
   const refreshVault = useCallback(async () => {
-    if (currentUser?.role === 'operator') return;
+    if (!currentUser || currentUser.role === 'operator' || currentUser.role === 'institute_admin') return;
     try {
       const data = await api.getVaultStats();
       setVaultStats(data);
@@ -2112,8 +2137,48 @@ export default function App() {
   }, [addLog, currentUser]);
 
   useEffect(() => {
-    if (serverOnline && currentUser?.role !== 'operator') refreshVault();
+    if (serverOnline && (currentUser?.role === 'teacher' || currentUser?.role === 'admin')) refreshVault();
   }, [serverOnline, currentUser, refreshVault]);
+
+  const handleLogout = useCallback(() => {
+    setCurrentUser(null);
+    localStorage.removeItem('securestamp_auth_user');
+    setOperatorToken('');
+    setTeacherToken('');
+    setInstituteAdminToken('');
+    setCoeToken('');
+    toast('Logged out of session', { icon: '👋' });
+    addLog('SYSTEM', 'User session terminated. Logged out.');
+  }, [addLog]);
+
+  // Verify any restored localStorage session against backend /api/v1/auth/me (R-01)
+  useEffect(() => {
+    if (!serverOnline || !currentUser) return;
+    const activeTok = getCoeToken() || getOperatorToken() || getTeacherToken() || getInstituteAdminToken();
+    if (!activeTok) {
+      handleLogout();
+      return;
+    }
+    let cancelled = false;
+    api.getMe()
+      .then((me) => {
+        if (cancelled || !me?.role) return;
+        const roleMap = {
+          COE: 'admin',
+          TEACHER: 'teacher',
+          PRINT_OPERATOR: 'operator',
+          INSTITUTE_ADMIN: 'institute_admin',
+        };
+        const expectedUiRole = roleMap[me.role];
+        if (!expectedUiRole || expectedUiRole !== currentUser.role) {
+          handleLogout();
+        }
+      })
+      .catch(() => {
+        if (!cancelled) handleLogout();
+      });
+    return () => { cancelled = true; };
+  }, [serverOnline, currentUser, handleLogout]);
 
   const handleLogin = (user) => {
     setCurrentUser(user);
@@ -2125,16 +2190,6 @@ export default function App() {
     }
     toast.success(`Welcome, ${user.name}!`);
     addLog('SYSTEM', `${user.role.toUpperCase()} authenticated: ${user.name} [${user.id}], ${user.dept}`);
-  };
-
-  const handleLogout = () => {
-    setCurrentUser(null);
-    localStorage.removeItem('securestamp_auth_user');
-    setOperatorToken('');
-    setTeacherToken('');
-    setInstituteAdminToken('');
-    toast('Logged out of session', { icon: '👋' });
-    addLog('SYSTEM', 'User session terminated. Logged out.');
   };
 
   // Admin tabs (COE Console: Department Submissions, Blueprint, Blind Vault, Entropy & Server, Edge Print Node, Print Operators, Queued Print Jobs, Backtracking Engine)
@@ -3368,14 +3423,19 @@ function IngestionTab({
   const [dedupSummary, setDedupSummary] = useState(null);
   const [dedupLoading, setDedupLoading] = useState(false);
   const dedupTimerRef = useRef(null);
+  const progressTimerRef = useRef(null);
+  const reviewedQuestionsRef = useRef([]);
+  const [showRawExtractedText, setShowRawExtractedText] = useState(false);
   const [spellingCorrections, setSpellingCorrections] = useState([]);
   const [verifiedChecked, setVerifiedChecked] = useState(false);
   const [stages, setStages] = useState([
-    { name: 'Spell & Grammar Correction', status: 'idle', icon: '📝' },
-    { name: 'NLP Bloom & Difficulty Analysis', status: 'idle', icon: '🧠' },
-    { name: 'Zero-Knowledge AES-256 Encryption', status: 'idle', icon: '🔒' },
-    { name: 'RSA-2048 Station Key Wrapping', status: 'idle', icon: '🔑' },
-    { name: 'Volatile RAM Buffers Wiped', status: 'idle', icon: '🧹' }
+    { id: 'rsa', label: 'RSA-2048 Station Keypair Init', status: 'idle', icon: '🔑' },
+    { id: 'ocr', label: 'Document & Text Validation', status: 'idle', icon: '📝' },
+    { id: 'nlp', label: 'NLP Bloom & CO Mapping Confirmed', status: 'idle', icon: '🧠' },
+    { id: 'aes', label: 'Zero-Knowledge AES-256 Encryption', status: 'idle', icon: '🔒' },
+    { id: 'wrap', label: 'RSA-2048 Station Key Wrapping', status: 'idle', icon: '🛡️' },
+    { id: 'vault', label: 'Vault Persistence & Cloud Sync', status: 'idle', icon: '🗄️' },
+    { id: 'purge', label: 'Volatile RAM Buffers Wiped', status: 'idle', icon: '🧹' }
   ]);
   const [running, setRunning] = useState(false);
   const [cipherPreview, setCipherPreview] = useState('');
@@ -3395,13 +3455,36 @@ function IngestionTab({
   const setStageStatus = (id, status) =>
     setStages(prev => prev.map(s => s.id === id ? { ...s, status } : s));
 
-  // Multi-File & Multi-Page selection handler
+  useEffect(() => {
+    reviewedQuestionsRef.current = reviewedQuestions;
+  }, [reviewedQuestions]);
+
+  useEffect(() => {
+    return () => {
+      if (dedupTimerRef.current) clearTimeout(dedupTimerRef.current);
+      if (progressTimerRef.current) clearInterval(progressTimerRef.current);
+    };
+  }, []);
+
+  // Multi-File & Multi-Page selection handler (deduplicates & resets input so re-selecting works)
   const handleFileChange = (e) => {
     if (e.target.files && e.target.files.length > 0) {
       const filesArr = Array.from(e.target.files);
-      setSelectedFiles(prev => [...prev, ...filesArr]);
-      toast.success(`Added ${filesArr.length} file(s) to upload pool!`);
+      const unsupportedDoc = filesArr.filter(f => f.name.toLowerCase().endsWith('.doc'));
+      if (unsupportedDoc.length > 0) {
+        toast.error(`Legacy .doc is unsupported (${unsupportedDoc.map(f => f.name).join(', ')}). Save as .docx or .pdf first.`);
+      }
+      const supported = filesArr.filter(f => !f.name.toLowerCase().endsWith('.doc'));
+      if (supported.length > 0) {
+        setSelectedFiles(prev => {
+          const existingKeys = new Set(prev.map(f => `${f.name}::${f.size}::${f.lastModified}`));
+          const uniqueNew = supported.filter(f => !existingKeys.has(`${f.name}::${f.size}::${f.lastModified}`));
+          return [...prev, ...uniqueNew];
+        });
+        toast.success(`Added ${supported.length} file(s) to upload pool!`);
+      }
     }
+    e.target.value = '';
   };
 
   const removeFile = (idx) => {
@@ -3460,6 +3543,7 @@ function IngestionTab({
     setExtractMessage('Loading document & deskewing pages at 200 DPI...');
     addLog('SYSTEM', `Teacher ${teacherUser?.name || 'Faculty'} requested 'Last Glimpse' preview...`);
 
+    if (progressTimerRef.current) clearInterval(progressTimerRef.current);
     const progressTimer = setInterval(() => {
       setExtractProgress(prev => {
         if (prev < 25) {
@@ -3482,6 +3566,7 @@ function IngestionTab({
         return prev;
       });
     }, 180);
+    progressTimerRef.current = progressTimer;
 
     try {
       let data;
@@ -3570,7 +3655,8 @@ function IngestionTab({
       await sleep(350);
 
       setPreviewData(data);
-      if (data.subject) {
+      setShowRawExtractedText(Boolean(data.raw_ocr_fallback_count > 0));
+      if (data.subject && !scopeRestricted && (!typedSubject || typedSubject === 'Computer Science' || typedSubject === 'General Engineering')) {
         setTypedSubject(data.subject);
         if (setControllerSubject) setControllerSubject(data.subject);
       }
@@ -3594,12 +3680,17 @@ function IngestionTab({
         }
       });
       const uniqueCorrections = Array.from(uniqueMap.values());
+      const fixesCount = uniqueCorrections.length;
       setSpellingCorrections(uniqueCorrections);
       setWizardStep(2);
       setPreviewModalOpen(false);
 
-      const fixesCount = uniqueCorrections.length;
-      if (fixesCount > 0) {
+      if (Array.isArray(data.file_warnings) && data.file_warnings.length > 0) {
+        toast(`Upload note: ${data.file_warnings[0]}`, { icon: '⚠️' });
+      }
+      if (data.raw_ocr_fallback_count > 0) {
+        toast('Showing detected document text for manual review & question splitting.', { icon: '📝' });
+      } else if (fixesCount > 0) {
         toast.success(`Preview ready! ${fixesCount} spelling typo${fixesCount > 1 ? 's' : ''} auto-corrected.`);
         addLog('SYSTEM', `Spell Corrector detected ${fixesCount} typos: ${uniqueCorrections.map(c => `${c.original} → ${c.corrected}`).join(', ')}`);
       } else {
@@ -3610,6 +3701,7 @@ function IngestionTab({
       addLog('ERROR', e.message);
     } finally {
       clearInterval(progressTimer);
+      progressTimerRef.current = null;
       setPreviewLoading(false);
     }
   };
@@ -3717,7 +3809,7 @@ function IngestionTab({
     setDedupThreshold(val);
     if (dedupTimerRef.current) clearTimeout(dedupTimerRef.current);
     dedupTimerRef.current = setTimeout(() => {
-      runDedupScan(reviewedQuestions, val);
+      runDedupScan(reviewedQuestionsRef.current, val);
     }, 220);
   };
 
@@ -3977,6 +4069,10 @@ function IngestionTab({
         activeCourse?.semester || teacherUser?.semester || 'Semester VII'
       );
 
+      if (result?.status === 'ERROR') {
+        throw new Error(result?.detail || result?.steps?.find(s => s.status === 'error')?.msg || 'Vault encryption failed.');
+      }
+
       await sleep(300);
       setStageStatus('vault', 'done');
 
@@ -3990,12 +4086,19 @@ function IngestionTab({
           subject: result.subject,
           count: result.questions_count,
           marks: result.total_marks,
-          filename: inputMode === 'text' ? 'Direct System Typed' : (selectedFiles && selectedFiles.length > 0 ? selectedFiles.map(f => f.name).join(', ') : 'sample_exam.png')
+          supabaseSynced: result.supabase_synced ?? 0,
+          supabaseSyncError: result.supabase_sync_error || null,
+          filename: inputMode === 'text' ? 'Direct System Typed' : (selectedFiles && selectedFiles.length > 0 ? selectedFiles.map(f => f.name).join(', ') : 'Uploaded Paper')
         });
       }
 
       setWizardStep(3);
-      toast.success(`Exam questions verified & locked in Zero-Knowledge Vault!`);
+      if (result?.supabase_sync_error) {
+        toast(`Saved to local vault.db, but Supabase cloud sync failed: ${result.supabase_sync_error}`, { icon: '⚠️', duration: 6000 });
+        addLog('ERROR', `Cloud sync warning: ${result.supabase_sync_error}`);
+      } else {
+        toast.success(`Exam questions verified & locked in Zero-Knowledge Vault (${result?.supabase_synced || 0} synced to Supabase)!`);
+      }
       await refreshVault();
     } catch (e) {
       if (String(e.message || '').includes('Duplicate Gate Blocked')) {
@@ -4848,7 +4951,7 @@ function IngestionTab({
                     ref={fileInputRef}
                     onChange={handleFileChange}
                     multiple
-                    accept=".pdf,.docx,.doc,image/*,.txt"
+                    accept=".pdf,.docx,image/*,.txt,.md"
                     style={{ display: 'none' }}
                   />
                   <div
@@ -5576,6 +5679,55 @@ function IngestionTab({
               </button>
             </div>
           </div>
+
+          {/* Raw OCR Detected Text Review Panel (for manual correction / verification) */}
+          {(previewData?.raw_extracted_text || previewData?.raw_ocr_fallback_count > 0) && (
+            <div style={{
+              background: previewData?.raw_ocr_fallback_count > 0 ? 'rgba(245, 158, 11, 0.08)' : 'var(--bg-panel)',
+              border: `1px solid ${previewData?.raw_ocr_fallback_count > 0 ? 'rgba(245, 158, 11, 0.35)' : 'var(--border)'}`,
+              borderRadius: 12,
+              padding: '10px 14px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: previewData?.raw_ocr_fallback_count > 0 ? '#B45309' : 'var(--text-primary)' }}>
+                  {previewData?.raw_ocr_fallback_count > 0
+                    ? '⚠️ Showing actual detected document text (standard numbering was not auto-matched — edit or split below before vaulting).'
+                    : `📄 Detected Document Text Preview (${previewData?.filename || 'Uploaded Document'})`}
+                </div>
+                {previewData?.raw_extracted_text && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ fontSize: 11, padding: '3px 10px' }}
+                    onClick={() => setShowRawExtractedText(v => !v)}
+                  >
+                    {showRawExtractedText ? '▲ Hide Raw Extracted Text' : '👁️ View Raw Extracted Text'}
+                  </button>
+                )}
+              </div>
+              {showRawExtractedText && previewData?.raw_extracted_text && (
+                <pre style={{
+                  margin: 0,
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  background: 'rgba(15, 23, 42, 0.05)',
+                  border: '1px solid var(--border)',
+                  fontSize: 11.5,
+                  lineHeight: 1.5,
+                  maxHeight: 200,
+                  overflowY: 'auto',
+                  whiteSpace: 'pre-wrap',
+                  fontFamily: 'monospace',
+                  color: 'var(--text-primary)',
+                }}>
+                  {previewData.raw_extracted_text}
+                </pre>
+              )}
+            </div>
+          )}
 
           {/* Auto-Spellcheck Banner with Delete / Revert Controls */}
           {spellingCorrections.length > 0 && (
@@ -6626,7 +6778,11 @@ function IngestionTab({
               onClick={() => {
                 setWizardStep(1);
                 setReviewedQuestions([]);
+                setSelectedFiles([]);
+                setPreviewData(null);
+                setUploadedMeta(null);
                 setVerifiedChecked(false);
+                setShowRawExtractedText(false);
               }}
             >
               ➕ Add Another Question Pool
