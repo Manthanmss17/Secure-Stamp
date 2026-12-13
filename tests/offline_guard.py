@@ -102,3 +102,22 @@ def isolated_storage_context():
             server._create_supabase_client = orig["sb"]
             server._RBAC_SUPABASE_TABLES_MISSING.clear()
             server._RBAC_SUPABASE_TABLES_MISSING.update(orig["missing"])
+
+
+def make_coe_headers(server_mod, username: str = "coe_chief") -> dict:
+    """Ensure a per-user COE account exists in isolated DB and return Bearer auth headers."""
+    server_mod._ensure_rbac_sqlite_tables()
+    existing = server_mod._db_get_institute_user(username)
+    tok_ver = int(existing.get("token_version") or 1) if existing else 1
+    if existing is None:
+        server_mod._db_upsert_institute_user({
+            "username": username,
+            "full_name": "COE Chief",
+            "role": "COE",
+            "department_code": "EXAM_CELL",
+            "password_hash": server_mod.hash_operator_password("StrongCoePassword!2026"),
+            "is_active": True,
+            "token_version": 1,
+        })
+    tok = server_mod.create_role_token(username, "COE", full_name="COE Chief", token_version=tok_ver)
+    return {"Authorization": f"Bearer {tok}"}

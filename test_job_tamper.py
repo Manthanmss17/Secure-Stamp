@@ -217,11 +217,13 @@ def test_queue_job_tamper_and_rbac():
 
         try:
             client = TestClient(server.app)
+            from tests.offline_guard import make_coe_headers
+            coe_hdr = make_coe_headers(server)
 
             # Create 2 operators as COE
             r1 = client.post(
                 "/admin/operators",
-                headers={"X-Admin-Password": admin_pwd},
+                headers=coe_hdr,
                 json={"username": "op_alpha", "full_name": "Operator Alpha", "password": "secret-alpha"},
             )
             assert r1.status_code == 200, f"Create operator failed: {r1.text}"
@@ -229,7 +231,7 @@ def test_queue_job_tamper_and_rbac():
 
             r2 = client.post(
                 "/admin/operators",
-                headers={"X-Admin-Password": admin_pwd},
+                headers=coe_hdr,
                 json={"username": "op_beta", "full_name": "Operator Beta", "password": "secret-beta"},
             )
             assert r2.status_code == 200, f"Create operator 2 failed: {r2.text}"
@@ -237,7 +239,7 @@ def test_queue_job_tamper_and_rbac():
             # Queue 1 job for op_alpha and 1 job for op_beta (no USB drive_path!)
             p1 = client.post(
                 "/admin/provision/provision",
-                headers={"X-Admin-Password": admin_pwd},
+                headers=coe_hdr,
                 json={
                     "exam_title": "SEM-V ALGORITHMS MIDTERM",
                     "topics": ["General"],
@@ -258,7 +260,7 @@ def test_queue_job_tamper_and_rbac():
             time.sleep(1.05)
             p2 = client.post(
                 "/admin/provision/provision",
-                headers={"X-Admin-Password": admin_pwd},
+                headers=coe_hdr,
                 json={
                     "exam_title": "OTHER OPERATOR EXAM",
                     "topics": ["General"],
@@ -413,7 +415,7 @@ def test_queue_job_tamper_and_rbac():
 
             # COE Queued Print Jobs list + Unassign / Reassign + RBAC checks
             assert client.get("/admin/print-jobs", headers=op_headers).status_code == 403
-            all_jobs_res = client.get("/admin/print-jobs", headers={"X-Admin-Password": admin_pwd})
+            all_jobs_res = client.get("/admin/print-jobs", headers=coe_hdr)
             assert all_jobs_res.status_code == 200
             all_jobs = all_jobs_res.json()["jobs"]
             assert len(all_jobs) == 2
@@ -421,7 +423,7 @@ def test_queue_job_tamper_and_rbac():
             # Completed job cannot be unassigned
             assert client.post(
                 f"/admin/print-jobs/{job_alpha['job_id']}/unassign",
-                headers={"X-Admin-Password": admin_pwd},
+                headers=coe_hdr,
             ).status_code == 409
 
             # Unassign pending job assigned to op_beta -> removes from op_beta's queue and keeps HMAC valid
@@ -429,7 +431,7 @@ def test_queue_job_tamper_and_rbac():
             assert client.post(f"/admin/print-jobs/{job_beta['job_id']}/unassign", headers=op_headers).status_code == 403
             unassign_res = client.post(
                 f"/admin/print-jobs/{job_beta['job_id']}/unassign",
-                headers={"X-Admin-Password": admin_pwd},
+                headers=coe_hdr,
             )
             assert unassign_res.status_code == 200, f"Unassign failed: {unassign_res.text}"
             assert unassign_res.json()["job"]["assigned_operator"] == ""
@@ -447,7 +449,7 @@ def test_queue_job_tamper_and_rbac():
             # Reassign unassigned job back to op_alpha
             reassign_res = client.post(
                 f"/admin/print-jobs/{job_beta['job_id']}/assign",
-                headers={"X-Admin-Password": admin_pwd},
+                headers=coe_hdr,
                 json={"assigned_operator": "op_alpha"},
             )
             assert reassign_res.status_code == 200
@@ -457,7 +459,7 @@ def test_queue_job_tamper_and_rbac():
             print("  [PASS] COE GET /admin/print-jobs, unassign, reassign & RBAC isolation verified")
 
             # Deactivating op_alpha blocks subsequent queue access
-            deact = client.delete("/admin/operators/op_alpha", headers={"X-Admin-Password": admin_pwd})
+            deact = client.delete("/admin/operators/op_alpha", headers=coe_hdr)
             assert deact.status_code == 200
             revoked = client.get("/api/v1/operator/jobs", headers=op_headers)
             assert revoked.status_code == 403
@@ -550,7 +552,7 @@ def test_queue_job_tamper_and_rbac():
                 server._create_supabase_client = lambda: _MockSupabase()
                 __import__("audit_log")._get_supabase_client = lambda: _MockSupabase()
 
-                sync_res = client.post("/admin/sync-cloud", headers={"X-Admin-Password": admin_pwd})
+                sync_res = client.post("/admin/sync-cloud", headers=coe_hdr)
                 assert sync_res.status_code == 200, sync_res.text
                 sync_data = sync_res.json()
                 assert sync_data["storage_backend"] == "supabase"
@@ -559,7 +561,7 @@ def test_queue_job_tamper_and_rbac():
                 assert len(mock_tables["print_operators"]) >= 2
                 assert len(mock_tables["print_jobs"]) >= 2
 
-                audit_res = client.get("/admin/audit-logs?limit=10", headers={"X-Admin-Password": admin_pwd})
+                audit_res = client.get("/admin/audit-logs?limit=10", headers=coe_hdr)
                 assert audit_res.status_code == 200, audit_res.text
                 audit_data = audit_res.json()
                 assert audit_data["storage_backend"] == "supabase"

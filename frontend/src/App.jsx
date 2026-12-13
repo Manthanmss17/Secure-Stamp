@@ -9391,7 +9391,7 @@ function PhysicalKeyProvisioningCard({
   const [scanning, setScanning] = useState(false);
   const [provisioning, setProvisioning] = useState(false);
   const [testMode, setTestMode] = useState(false);
-  const [adminPassword, setAdminPassword] = useState('1234');
+  const [adminPassword, setAdminPassword] = useState('');
   const [confirmModal, setConfirmModal] = useState(false);
   const [result, setResult] = useState(null);
   const [errorMsg, setErrorMsg] = useState('');
@@ -11694,7 +11694,7 @@ function QueuedPrintJobsTab({ serverOnline, addLog, onGoToEdge }) {
   const [operators, setOperators] = useState([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
-  const [adminPassword, setAdminPassword] = useState('1234');
+  const [adminPassword, setAdminPassword] = useState('');
   const [filterMode, setFilterMode] = useState('all'); // all | pending | unassigned | completed
   const [searchQuery, setSearchQuery] = useState('');
   const [busyJobId, setBusyJobId] = useState('');
@@ -12183,7 +12183,7 @@ function resolveFinalAttribution(report) {
 }
 
 function ForensicBacktrackingTab({ serverOnline, addLog, currentUser }) {
-  const [adminPassword, setAdminPassword] = useState('1234');
+  const [adminPassword, setAdminPassword] = useState('');
   const [selectedFile, setSelectedFile] = useState(null);
   const [dragActive, setDragActive] = useState(false);
   const [persistToHistory, setPersistToHistory] = useState(false);
@@ -12751,7 +12751,7 @@ function EdgeNodeTab({
   vaultStats,
   controllerSubject,
   currentUser,
-  adminPassword = '1234',
+  adminPassword = '',
   onAdminPasswordChange = null,
   assignedOperator = '',
   onAssignedOperatorChange = null,

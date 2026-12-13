@@ -100,7 +100,7 @@ app.add_middleware(
     allow_origins=_sec_cfg.get_cors_allowed_origins(),
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Operator-Token", "X-Admin-Password", "X-CSRF-Token"],
+    allow_headers=["Authorization", "Content-Type", "X-Operator-Token", "X-CSRF-Token"],
 )
 
 
@@ -448,27 +448,115 @@ def _get_session_token_secret() -> str:
     return _sec_cfg.get_session_token_secret()
 
 
+_ARGON2_MEMORY_COST = 65536
+_ARGON2_TIME_COST = 3
+_ARGON2_PARALLELISM = 1
+_ARGON2_HASH_LEN = 32
+_LOGIN_RATE_LIMIT_MAX_ATTEMPTS = 5
+_LOGIN_RATE_LIMIT_MAX_BACKOFF_SECS = 300
+
+
 def hash_operator_password(password: str) -> str:
-    """Create salted PBKDF2-SHA256 password hash."""
+    """Create salted Argon2id password hash with encoded parameters."""
+    from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+
     salt = secrets.token_bytes(16)
-    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120000)
-    return f"pbkdf2_sha256${salt.hex()}${dk.hex()}"
+    kdf = Argon2id(
+        salt=salt,
+        length=_ARGON2_HASH_LEN,
+        iterations=_ARGON2_TIME_COST,
+        lanes=_ARGON2_PARALLELISM,
+        memory_cost=_ARGON2_MEMORY_COST,
+    )
+    dk = kdf.derive(password.encode("utf-8"))
+    salt_b64 = base64.b64encode(salt).decode("ascii")
+    dk_b64 = base64.b64encode(dk).decode("ascii")
+    return (
+        f"argon2id$m={_ARGON2_MEMORY_COST},t={_ARGON2_TIME_COST},p={_ARGON2_PARALLELISM}"
+        f"${salt_b64}${dk_b64}"
+    )
 
 
 def verify_operator_password(password: str, stored_hash: str) -> bool:
-    """Verify salted PBKDF2-SHA256 password hash in constant time."""
+    """Verify Argon2id (or legacy PBKDF2-SHA256 for transparent rehash) password hash."""
     if not stored_hash or not password:
         return False
     parts = stored_hash.split("$")
-    if len(parts) != 3 or parts[0] != "pbkdf2_sha256":
-        return False
+    if len(parts) == 4 and parts[0] == "argon2id":
+        from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+        from cryptography.exceptions import InvalidKey
+
+        try:
+            params = {}
+            for item in parts[1].split(","):
+                k, v = item.split("=", 1)
+                params[k.strip()] = int(v.strip())
+            mem = params["m"]
+            iters = params["t"]
+            lanes = params["p"]
+            salt = base64.b64decode(parts[2], validate=True)
+            expected_dk = base64.b64decode(parts[3], validate=True)
+        except Exception:
+            return False
+        if mem < 1024 or iters < 1 or lanes < 1 or len(expected_dk) < 16:
+            return False
+        try:
+            kdf = Argon2id(
+                salt=salt,
+                length=len(expected_dk),
+                iterations=iters,
+                lanes=lanes,
+                memory_cost=mem,
+            )
+            kdf.verify(password.encode("utf-8"), expected_dk)
+            return True
+        except InvalidKey:
+            return False
+        except Exception:
+            return False
+
+    # Legacy PBKDF2-SHA256 verification (rehashed to Argon2id on login)
+    if len(parts) == 3 and parts[0] == "pbkdf2_sha256":
+        try:
+            salt = bytes.fromhex(parts[1])
+            expected_hex = parts[2]
+        except ValueError:
+            return False
+        dk_hex = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120000).hex()
+        return hmac.compare_digest(dk_hex, expected_hex)
+    if len(parts) == 4 and parts[0] == "pbkdf2_sha256":
+        try:
+            iters = int(parts[1])
+            salt = bytes.fromhex(parts[2])
+            expected_hex = parts[3]
+        except ValueError:
+            return False
+        if iters < 10000:
+            return False
+        dk_hex = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iters).hex()
+        return hmac.compare_digest(dk_hex, expected_hex)
+    return False
+
+
+def needs_password_rehash(stored_hash: str) -> bool:
+    """Return True if stored_hash uses legacy PBKDF2 or weaker Argon2id parameters."""
+    if not stored_hash:
+        return True
+    parts = stored_hash.split("$")
+    if len(parts) != 4 or parts[0] != "argon2id":
+        return True
     try:
-        salt = bytes.fromhex(parts[1])
-        expected_hex = parts[2]
-    except ValueError:
-        return False
-    dk_hex = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 120000).hex()
-    return hmac.compare_digest(dk_hex, expected_hex)
+        params = {}
+        for item in parts[1].split(","):
+            k, v = item.split("=", 1)
+            params[k.strip()] = int(v.strip())
+        return (
+            params.get("m", 0) < _ARGON2_MEMORY_COST
+            or params.get("t", 0) < _ARGON2_TIME_COST
+            or params.get("p", 0) < _ARGON2_PARALLELISM
+        )
+    except Exception:
+        return True
 
 
 def create_role_token(
@@ -549,22 +637,172 @@ def _extract_operator_token(authorization: Optional[str], x_operator_token: Opti
     return None
 
 
-def _ensure_not_institute_admin_token(authorization: Optional[str], x_operator_token: Optional[str] = None) -> None:
-    """Cryptographic Blindness Guard: blocks INSTITUTE_ADMIN tokens with HTTP 403 on all vault/paper/print routes."""
-    tok = _extract_operator_token(authorization, x_operator_token)
-    if tok is None:
-        return
+def _resolve_client_ip(request: Optional[Request]) -> str:
+    """Resolve client IP without trusting X-Forwarded-For unless peer is in TRUSTED_PROXY_IPS."""
+    if request is None or request.client is None:
+        return ""
+    peer_ip = str(request.client.host or "").strip()
+    trusted_raw = os.environ.get("TRUSTED_PROXY_IPS", "")
+    trusted_proxies = {ip.strip() for ip in trusted_raw.split(",") if ip.strip()}
+    if peer_ip and peer_ip in trusted_proxies:
+        fwd = str(request.headers.get("X-Forwarded-For") or "").strip()
+        if fwd:
+            hops = [h.strip() for h in fwd.split(",") if h.strip()]
+            for hop in reversed(hops):
+                if hop not in trusted_proxies:
+                    return hop
+            return hops[0]
+    return peer_ip
+
+
+def _check_login_rate_limit(request: Optional[Request], username: str) -> None:
+    """Enforce persistent exponential backoff after failed login attempts."""
+    _ensure_rbac_sqlite_tables()
+    client_ip = _resolve_client_ip(request) or "unknown"
+    uname = (username or "").strip().lower() or "_blank"
+    now_ts = time.time()
+    keys = [f"user:{uname}", f"ip_user:{client_ip}|{uname}"]
+    conn = sqlite3.connect(VAULT_DB_PATH)
     try:
-        claims = decode_role_token(tok)
-    except HTTPException as exc:
-        if exc.status_code in (401, 403):
-            return
-        raise
-    if claims.get("role") == "INSTITUTE_ADMIN":
+        max_wait = 0
+        for key in keys:
+            row = conn.execute(
+                "SELECT fail_count, locked_until FROM auth_login_attempts WHERE attempt_key = ?",
+                (key,),
+            ).fetchone()
+            if row is not None:
+                locked_until = float(row[1] or 0.0)
+                if locked_until > now_ts:
+                    max_wait = max(max_wait, int(math.ceil(locked_until - now_ts)))
+        if max_wait > 0:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Too many failed login attempts. Retry after {max_wait} seconds.",
+                headers={"Retry-After": str(max_wait)},
+            )
+    finally:
+        conn.close()
+
+
+def _record_login_failure(request: Optional[Request], username: str) -> None:
+    """Record a failed login attempt and apply exponential backoff once threshold is reached."""
+    _ensure_rbac_sqlite_tables()
+    client_ip = _resolve_client_ip(request) or "unknown"
+    uname = (username or "").strip().lower() or "_blank"
+    now_ts = time.time()
+    keys = [f"user:{uname}", f"ip_user:{client_ip}|{uname}"]
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        for key in keys:
+            row = conn.execute(
+                "SELECT fail_count FROM auth_login_attempts WHERE attempt_key = ?",
+                (key,),
+            ).fetchone()
+            fails = int(row[0] or 0) + 1 if row else 1
+            locked_until = 0.0
+            if fails >= _LOGIN_RATE_LIMIT_MAX_ATTEMPTS:
+                backoff = min(_LOGIN_RATE_LIMIT_MAX_BACKOFF_SECS, 5 * (2 ** (fails - _LOGIN_RATE_LIMIT_MAX_ATTEMPTS)))
+                locked_until = now_ts + float(backoff)
+            conn.execute(
+                """
+                INSERT INTO auth_login_attempts (attempt_key, fail_count, locked_until, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(attempt_key) DO UPDATE SET
+                    fail_count = excluded.fail_count,
+                    locked_until = excluded.locked_until,
+                    updated_at = excluded.updated_at
+                """,
+                (key, fails, locked_until, now_ts),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _clear_login_failures(request: Optional[Request], username: str) -> None:
+    """Clear login failure counters after a verified authentication."""
+    _ensure_rbac_sqlite_tables()
+    client_ip = _resolve_client_ip(request) or "unknown"
+    uname = (username or "").strip().lower() or "_blank"
+    keys = (f"user:{uname}", f"ip_user:{client_ip}|{uname}")
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        conn.execute(
+            "DELETE FROM auth_login_attempts WHERE attempt_key IN (?, ?)",
+            keys,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _enforce_role_guard(
+    allowed_roles: Tuple[str, ...],
+    authorization: Optional[str],
+    x_operator_token: Optional[str] = None,
+    *,
+    allow_operator_header: bool = False,
+    reject_operator_msg: str = "Forbidden: Print Operators are strictly blocked from accessing COE/Teacher routes or exam content.",
+    reject_institute_admin_msg: str = "Forbidden: Institute Admin is cryptographically blind and cannot access vault content, previews, or print execution routes.",
+    reject_role_msg: Optional[str] = None,
+    missing_auth_detail: str = "Authentication required.",
+) -> Dict[str, Any]:
+    """Unified fail-closed role and active-user guard (replaces silent token checks)."""
+    auth_val = authorization if isinstance(authorization, str) else None
+    x_op_val = x_operator_token if isinstance(x_operator_token, str) else None
+    if not allow_operator_header and x_op_val and x_op_val.strip():
+        raise HTTPException(status_code=403, detail=reject_operator_msg)
+    tok = _extract_operator_token(auth_val, x_op_val if allow_operator_header else None)
+    if not tok:
+        raise HTTPException(status_code=401, detail=missing_auth_detail)
+
+    claims = decode_role_token(tok)
+    raw_role = str(claims.get("role") or "")
+    canon_role = _canonical_role("PRINT_OPERATOR" if raw_role == "operator" else raw_role)
+    allowed_canon = {_canonical_role("PRINT_OPERATOR" if r == "operator" else r) for r in allowed_roles}
+
+    if canon_role == "INSTITUTE_ADMIN" and "INSTITUTE_ADMIN" not in allowed_canon:
+        raise HTTPException(status_code=403, detail=reject_institute_admin_msg)
+    if canon_role == "PRINT_OPERATOR" and "PRINT_OPERATOR" not in allowed_canon:
+        raise HTTPException(status_code=403, detail=reject_operator_msg)
+    if canon_role not in allowed_canon:
         raise HTTPException(
             status_code=403,
-            detail="Forbidden: Institute Admin is cryptographically blind and cannot access vault content, previews, or print execution routes.",
+            detail=reject_role_msg or f"Forbidden: Role '{canon_role}' is not authorized for this resource.",
         )
+
+    uname = str(claims.get("username") or "").strip().lower()
+    if canon_role == "PRINT_OPERATOR":
+        op = _db_get_operator(uname)
+        if not op or not op.get("active", False):
+            raise HTTPException(status_code=403, detail="Print Operator account is deactivated or missing.")
+        u_row = _db_get_institute_user(uname)
+        if u_row is not None:
+            _validate_user_access_window(u_row, token_claims=claims)
+        return {
+            "username": op["username"],
+            "full_name": op.get("full_name", op["username"]),
+            "role": "operator" if raw_role == "operator" and "PRINT_OPERATOR" in allowed_canon and len(allowed_canon) == 1 else "PRINT_OPERATOR",
+            "department_code": "PRINT_ROOM",
+        }
+
+    u_row = _db_get_institute_user(uname)
+    if u_row is None:
+        raise HTTPException(status_code=401, detail="Account no longer exists.")
+    _validate_user_access_window(u_row, token_claims=claims)
+    db_canon_role = _canonical_role(u_row.get("role") or canon_role)
+    if db_canon_role not in allowed_canon:
+        raise HTTPException(
+            status_code=403,
+            detail=reject_role_msg or f"Forbidden: Account role '{db_canon_role}' is not authorized.",
+        )
+    return {
+        "user_id": u_row.get("user_id"),
+        "username": u_row["username"],
+        "full_name": u_row.get("full_name", u_row["username"]),
+        "role": db_canon_role,
+        "department_code": u_row.get("department_code", ""),
+    }
 
 
 def _ensure_not_operator_token(authorization: Optional[str], x_operator_token: Optional[str]) -> None:
@@ -812,6 +1050,16 @@ def _ensure_rbac_sqlite_tables() -> None:
                     (sid, dc, yl, sem, scode, sname, now_iso),
                 )
         conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS auth_login_attempts (
+                attempt_key TEXT PRIMARY KEY,
+                fail_count INTEGER NOT NULL DEFAULT 0,
+                locked_until REAL NOT NULL DEFAULT 0.0,
+                updated_at REAL NOT NULL DEFAULT 0.0
+            )
+            """
+        )
+        conn.execute(
             "INSERT OR IGNORE INTO system_controls (control_key, control_value, updated_by, updated_at) VALUES (?, ?, ?, ?)",
             ("EMERGENCY_PRINT_FREEZE", "false", "SYSTEM", now_iso),
         )
@@ -837,6 +1085,27 @@ def _ensure_rbac_sqlite_tables() -> None:
                 logger.warning(
                     "No INSTITUTE_ADMIN user bootstrapped: set explicit INSTITUTE_ADMIN_PASSWORD (>= 12 chars) in environment."
                 )
+        # Bootstrap initial COE account ONLY if explicit strong credentials are provided
+        coe_user = os.environ.get("COE_BOOTSTRAP_USER", "coe_chief").strip().lower() or "coe_chief"
+        coe_pwd = (os.environ.get("COE_BOOTSTRAP_PASSWORD") or "").strip()
+        if coe_pwd:
+            existing_coe = conn.execute(
+                "SELECT user_id FROM institute_users WHERE username = ?",
+                (coe_user,),
+            ).fetchone()
+            if existing_coe is None:
+                if not _sec_cfg.is_weak_or_placeholder(coe_pwd) and len(coe_pwd) >= 12:
+                    conn.execute(
+                        """
+                        INSERT INTO institute_users (
+                            user_id, username, full_name, role, department_code, password_hash,
+                            is_active, access_valid_from, access_valid_until, token_version, created_by, created_at
+                        ) VALUES (?, ?, ?, 'COE', 'EXAM_CELL', ?, 1, NULL, NULL, 1, 'SYSTEM', ?)
+                        """,
+                        (f"COE-{uuid.uuid4().hex[:8].upper()}", coe_user, "Controller of Examinations", hash_operator_password(coe_pwd), now_iso),
+                    )
+                else:
+                    logger.warning("Ignoring weak/placeholder COE_BOOTSTRAP_PASSWORD during bootstrap.")
         conn.commit()
     finally:
         conn.close()
@@ -1479,6 +1748,43 @@ def _db_list_institute_users() -> List[Dict[str, Any]]:
                 "security_violations": int(op.get("security_violations") or 0),
             })
     return list(by_uname.values())
+
+
+def _db_rehash_user_password(
+    username: str,
+    raw_password: str,
+    *,
+    update_operator: bool = False,
+    update_institute_user: bool = False,
+) -> Optional[str]:
+    """Transparently upgrade legacy PBKDF2 password hashes to Argon2id on successful login."""
+    uname = (username or "").strip().lower()
+    if not uname or not raw_password:
+        return None
+    new_hash = hash_operator_password(raw_password)
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        if update_operator:
+            conn.execute("UPDATE print_operators SET password_hash = ? WHERE username = ?", (new_hash, uname))
+        if update_institute_user:
+            conn.execute("UPDATE institute_users SET password_hash = ? WHERE username = ?", (new_hash, uname))
+        conn.commit()
+    finally:
+        conn.close()
+
+    sb = _create_supabase_client()
+    if sb is not None:
+        if update_operator and not _RBAC_SUPABASE_TABLES_MISSING.get("print_operators", False):
+            try:
+                sb.table("print_operators").update({"password_hash": new_hash}).eq("username", uname).execute()
+            except Exception as e:
+                logger.warning("Rehash sync warning (print_operators): %s", e)
+        if update_institute_user and not _RBAC_SUPABASE_TABLES_MISSING.get("institute_users", False):
+            try:
+                sb.table("institute_users").update({"password_hash": new_hash}).eq("username", uname).execute()
+            except Exception as e:
+                logger.warning("Rehash sync warning (institute_users): %s", e)
+    return new_hash
 
 
 def _db_upsert_institute_user(record: Dict[str, Any]) -> Dict[str, Any]:
@@ -3173,112 +3479,52 @@ def _fetch_vault_ciphertext_rows_in_ram() -> List[Dict[str, Any]]:
 
 def require_coe(
     request: Request,
-    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password"),
     authorization: Optional[str] = Header(None, alias="Authorization"),
     x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
 ) -> Dict[str, Any]:
-    """Strict COE Admin dependency: blocks operator/INSTITUTE_ADMIN tokens (403) and enforces COE auth + localhost."""
-    _ensure_not_operator_token(authorization, x_operator_token)
-    tok = _extract_operator_token(authorization, None)
-    if tok and x_admin_password is None:
-        claims = decode_role_token(tok)
-        if claims.get("role") != "COE":
-            raise HTTPException(status_code=403, detail="Forbidden: COE role required.")
-        client_host = request.client.host if request.client else ""
-        if client_host not in ["127.0.0.1", "::1", "localhost", "testclient"]:
+    """Strict COE Admin dependency: per-user COE JWT required; blocks operators and INSTITUTE_ADMIN (403)."""
+    actor = _enforce_role_guard(
+        ("COE",),
+        authorization,
+        x_operator_token,
+        allow_operator_header=False,
+        missing_auth_detail="Authentication required: COE Bearer session token missing.",
+    )
+    if os.environ.get("COE_LOCALHOST_ONLY", "").strip() == "1":
+        client_ip = _resolve_client_ip(request)
+        if client_ip not in ("127.0.0.1", "::1"):
             raise HTTPException(status_code=403, detail="Forbidden: COE workstation access restricted to localhost.")
-        u_row = _db_get_institute_user(claims["username"])
-        if u_row is None:
-            raise HTTPException(status_code=401, detail="COE account no longer exists.")
-        _validate_user_access_window(u_row, token_claims=claims)
-        return {
-            "role": "COE",
-            "username": u_row["username"],
-            "full_name": u_row.get("full_name", u_row["username"]),
-        }
-    verify_admin_localhost(request, x_admin_password)
-    return {"role": "COE", "username": "coe_local_admin", "full_name": "COE Workstation"}
+    return actor
 
 
 def require_coe_or_teacher(
     request: Request,
-    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password"),
     authorization: Optional[str] = Header(None, alias="Authorization"),
     x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
 ) -> Dict[str, Any]:
-    """Shared COE/Teacher dependency: requires valid TEACHER/COE session token (or configured COE password); rejects others."""
-    _ensure_not_operator_token(authorization, x_operator_token)
-    tok = _extract_operator_token(authorization, None)
-    if tok:
-        claims = decode_role_token(tok)
-        role = str(claims.get("role") or "")
-        if role not in ("TEACHER", "COE"):
-            raise HTTPException(status_code=403, detail="Forbidden: TEACHER or COE role required.")
-        u_row = _db_get_institute_user(claims["username"])
-        if u_row is None:
-            raise HTTPException(status_code=401, detail="User account no longer exists.")
-        _validate_user_access_window(u_row, token_claims=claims)
-        return {
-            "role": role,
-            "username": u_row["username"],
-            "full_name": u_row.get("full_name", u_row["username"]),
-            "department_code": u_row.get("department_code", ""),
-        }
-    if x_admin_password is not None:
-        expected_pwd = (os.environ.get("ADMIN_PASSWORD") or "").strip()
-        if not expected_pwd or _sec_cfg.is_weak_or_placeholder(expected_pwd):
-            raise HTTPException(
-                status_code=503,
-                detail="COE workstation password is not configured or uses a forbidden weak default.",
-            )
-        if not hmac.compare_digest(x_admin_password, expected_pwd):
-            raise HTTPException(
-                status_code=401,
-                detail="Unauthorized: Invalid Controller of Examinations (COE) Admin credentials.",
-            )
-        return {"role": "COE", "username": "coe_local_admin", "full_name": "COE Workstation"}
-    raise HTTPException(status_code=401, detail="Authentication required (TEACHER or COE session token).")
+    """Shared COE/Teacher dependency: requires valid TEACHER or COE session token; rejects others."""
+    return _enforce_role_guard(
+        ("TEACHER", "COE"),
+        authorization,
+        x_operator_token,
+        allow_operator_header=False,
+        missing_auth_detail="Authentication required (TEACHER or COE session token).",
+    )
 
 
 def require_authenticated_actor(
     request: Request,
-    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password"),
     authorization: Optional[str] = Header(None, alias="Authorization"),
     x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
 ) -> Dict[str, Any]:
     """Validates any authenticated SecureStamp role against DB state and token_version."""
-    tok = _extract_operator_token(authorization, x_operator_token)
-    if tok:
-        claims = decode_role_token(tok)
-        role = str(claims.get("role") or "")
-        uname = str(claims.get("username") or "").strip().lower()
-        if role in ("operator", "PRINT_OPERATOR"):
-            op = _db_get_operator(uname)
-            if not op or not op.get("active", False):
-                raise HTTPException(status_code=403, detail="Print Operator account is deactivated or missing.")
-            u_row = _db_get_institute_user(uname)
-            if u_row is not None:
-                _validate_user_access_window(u_row, token_claims=claims)
-            return {
-                "username": op["username"],
-                "full_name": op.get("full_name", op["username"]),
-                "role": "PRINT_OPERATOR",
-                "department_code": "PRINT_ROOM",
-            }
-        u_row = _db_get_institute_user(uname)
-        if u_row is None:
-            raise HTTPException(status_code=401, detail="Account no longer exists.")
-        _validate_user_access_window(u_row, token_claims=claims)
-        return {
-            "username": u_row["username"],
-            "full_name": u_row.get("full_name", u_row["username"]),
-            "role": _canonical_role(u_row.get("role") or role),
-            "department_code": u_row.get("department_code", ""),
-        }
-    if x_admin_password is not None:
-        verify_admin_localhost(request, x_admin_password)
-        return {"username": "coe_local_admin", "full_name": "COE Workstation", "role": "COE", "department_code": "EXAM_CELL"}
-    raise HTTPException(status_code=401, detail="Authentication required.")
+    return _enforce_role_guard(
+        ("TEACHER", "COE", "PRINT_OPERATOR", "INSTITUTE_ADMIN"),
+        authorization,
+        x_operator_token,
+        allow_operator_header=True,
+        missing_auth_detail="Authentication required.",
+    )
 
 
 def require_operator(
@@ -3286,58 +3532,31 @@ def require_operator(
     x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
 ) -> Dict[str, Any]:
     """Print Operator dependency: validates signed role='operator' session token, active DB status, and time window."""
-    tok = _extract_operator_token(authorization, x_operator_token)
-    if not tok:
-        raise HTTPException(status_code=401, detail="Print Operator authentication required.")
-    claims = decode_operator_token(tok)
-    op = _db_get_operator(claims["username"])
-    if not op or not op.get("active", False):
-        raise HTTPException(status_code=403, detail="Print Operator account is deactivated or missing.")
-    u_row = _db_get_institute_user(op["username"])
-    if u_row is not None:
-        _validate_user_access_window(u_row, token_claims=claims)
-    return {
-        "username": op["username"],
-        "full_name": op.get("full_name", op["username"]),
-        "role": "operator",
-    }
+    return _enforce_role_guard(
+        ("PRINT_OPERATOR",),
+        authorization,
+        x_operator_token,
+        allow_operator_header=True,
+        reject_role_msg="Forbidden: Role is not authorized as a Print Operator.",
+        missing_auth_detail="Print Operator authentication required.",
+    )
 
 
 def require_institute_admin(
     authorization: Optional[str] = Header(None, alias="Authorization"),
-    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password"),
     x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
 ) -> Dict[str, Any]:
     """Strict Institute Admin governance dependency: rejects non-INSTITUTE_ADMIN callers cleanly."""
-    if x_operator_token and x_operator_token.strip():
-        raise HTTPException(
-            status_code=403,
-            detail="Only the Institute Admin is authorized to reactivate locked-out or deactivated Print Operators.",
-        )
-    tok = _extract_operator_token(authorization, None)
-    if not tok:
-        if x_admin_password is not None:
-            raise HTTPException(
-                status_code=403,
-                detail="Only the Institute Admin is authorized to reactivate locked-out or deactivated Print Operators.",
-            )
-        raise HTTPException(status_code=401, detail="Institute Admin authentication required.")
-    claims = decode_role_token(tok)
-    if claims.get("role") != "INSTITUTE_ADMIN":
-        raise HTTPException(
-            status_code=403,
-            detail="Only the Institute Admin is authorized to reactivate locked-out or deactivated Print Operators.",
-        )
-    u_row = _db_get_institute_user(claims["username"])
-    if not u_row:
-        raise HTTPException(status_code=401, detail="Institute Admin account missing.")
-    _validate_user_access_window(u_row, token_claims=claims)
-    return {
-        "user_id": u_row.get("user_id"),
-        "username": u_row["username"],
-        "full_name": u_row.get("full_name", u_row["username"]),
-        "role": "INSTITUTE_ADMIN",
-    }
+    msg = "Only the Institute Admin is authorized to reactivate locked-out or deactivated Print Operators."
+    return _enforce_role_guard(
+        ("INSTITUTE_ADMIN",),
+        authorization,
+        x_operator_token,
+        allow_operator_header=False,
+        reject_operator_msg=msg,
+        reject_role_msg=msg,
+        missing_auth_detail="Institute Admin authentication required.",
+    )
 
 
 @app.get("/")
@@ -4846,37 +5065,23 @@ def simulate_edge_print(
 
 def verify_admin_localhost(
     request: Request,
-    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password")
-):
-    """
-    Security Gate:
-    1. Localhost only (127.0.0.1, ::1, testclient).
-    2. Admin authentication via X-Admin-Password header (matching ADMIN_PASSWORD env var).
-       Placeholder for enterprise JWT/RBAC auth.
-    """
-    client_host = request.client.host if request.client else ""
-    if client_host not in ["127.0.0.1", "::1", "localhost", "testclient"]:
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
+) -> Dict[str, Any]:
+    """Strict localhost + per-user COE JWT gate (never trusts 'testclient' or shared X-Admin-Password)."""
+    client_ip = _resolve_client_ip(request)
+    if client_ip not in ("127.0.0.1", "::1"):
         raise HTTPException(
             status_code=403,
-            detail="Forbidden: Physical Key Provisioning is strictly restricted to local workstation access (127.0.0.1) only."
+            detail="Forbidden: Localhost workstation access (127.0.0.1 / ::1) required.",
         )
-
-    if not x_admin_password:
-        raise HTTPException(
-            status_code=401,
-            detail="Unauthorized: Valid Controller of Examinations (COE) Admin credentials required."
-        )
-    expected_pwd = (os.environ.get("ADMIN_PASSWORD") or "").strip()
-    if not expected_pwd or _sec_cfg.is_weak_or_placeholder(expected_pwd):
-        raise HTTPException(
-            status_code=503,
-            detail="COE workstation password is not configured or uses a forbidden weak default.",
-        )
-    if not hmac.compare_digest(x_admin_password, expected_pwd):
-        raise HTTPException(
-            status_code=401,
-            detail="Unauthorized: Valid Controller of Examinations (COE) Admin credentials required."
-        )
+    return _enforce_role_guard(
+        ("COE",),
+        authorization,
+        x_operator_token,
+        allow_operator_header=False,
+        missing_auth_detail="Unauthorized: Valid Controller of Examinations (COE) session token required.",
+    )
 
 
 @app.get("/admin/provision/drives")
@@ -5221,21 +5426,33 @@ def assign_print_job(
 
 
 @app.post("/api/v1/operator/login")
-def operator_login(req: OperatorLoginRequest):
-    """Authenticate a Print Operator and issue a signed role='operator' session token."""
+def operator_login(req: OperatorLoginRequest, request: Request):
+    """Authenticate a Print Operator with rate-limiting and transparent Argon2id rehash."""
     uname = (req.username or "").strip().lower()
+    _check_login_rate_limit(request, uname)
     op = _db_get_operator(uname)
     if not op:
+        _record_login_failure(request, uname)
         raise HTTPException(status_code=401, detail="Invalid operator username or password.")
     if not op.get("active", False):
         raise HTTPException(status_code=403, detail="Print Operator account is locked/deactivated. Institute Admin reactivation required.")
-    if not verify_operator_password(req.password or "", op.get("password_hash", "")):
+    stored_hash = op.get("password_hash", "")
+    if not verify_operator_password(req.password or "", stored_hash):
+        _record_login_failure(request, uname)
         raise HTTPException(status_code=401, detail="Invalid operator username or password.")
+    _clear_login_failures(request, uname)
     u_row = _db_get_institute_user(uname)
     tok_ver = 1
     if u_row is not None:
         _validate_user_access_window(u_row, token_claims=None)
         tok_ver = int(u_row.get("token_version") or 1)
+    if needs_password_rehash(stored_hash):
+        _db_rehash_user_password(
+            uname,
+            req.password or "",
+            update_operator=True,
+            update_institute_user=(u_row is not None),
+        )
     token = create_operator_token(op["username"], op.get("full_name", op["username"]), token_version=tok_ver)
     return {
         "status": "SUCCESS",
@@ -7482,61 +7699,52 @@ def get_test_paper_preview_status(_coe: Dict[str, Any] = Depends(require_coe)):
 
 def _authorize_test_paper_preview(
     job_id: str,
-    request: Request,
-    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password"),
     authorization: Optional[str] = Header(None, alias="Authorization"),
     x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
 ) -> None:
-    """Allows COE admin or the assigned Print Operator (strictly when ALLOW_TEST_PAPER_PREVIEW=1). Blocks INSTITUTE_ADMIN (403)."""
-    _ensure_not_institute_admin_token(authorization, x_operator_token)
+    """Allows authenticated COE user or the assigned Print Operator (strictly when ALLOW_TEST_PAPER_PREVIEW=1). Blocks INSTITUTE_ADMIN (403)."""
     if not _is_test_paper_preview_enabled():
         raise HTTPException(
             status_code=403,
             detail="Testing paper preview is disabled. Set ALLOW_TEST_PAPER_PREVIEW=1 to enable.",
         )
-    if x_admin_password is not None:
-        verify_admin_localhost(request, x_admin_password)
+    actor = _enforce_role_guard(
+        ("COE", "PRINT_OPERATOR"),
+        authorization,
+        x_operator_token,
+        allow_operator_header=True,
+        missing_auth_detail="Authentication required (COE or assigned Print Operator token).",
+    )
+    if _canonical_role(actor.get("role")) == "COE":
         return
-    tok = _extract_operator_token(authorization, x_operator_token)
-    if tok:
-        claims = decode_operator_token(tok)
-        op = _db_get_operator(claims["username"])
-        if not op or not op.get("active", False):
-            raise HTTPException(status_code=403, detail="Print Operator account is deactivated or missing.")
-        job = _db_get_print_job((job_id or "").strip())
-        if not job or job.get("assigned_operator", "").strip().lower() != op["username"].strip().lower():
-            raise HTTPException(status_code=403, detail="Forbidden: Print job is not assigned to this operator.")
-        return
-    verify_admin_localhost(request, x_admin_password)
+    job = _db_get_print_job((job_id or "").strip())
+    if not job or job.get("assigned_operator", "").strip().lower() != actor["username"].strip().lower():
+        raise HTTPException(status_code=403, detail="Forbidden: Print job is not assigned to this operator.")
 
 
 @app.get("/api/v1/papers/{job_id}/pdf")
 def preview_generated_paper_pdf(
     job_id: str,
-    request: Request,
     background_tasks: BackgroundTasks,
     one_time: bool = True,
-    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password"),
     authorization: Optional[str] = Header(None, alias="Authorization"),
     x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
 ):
     """Testing-only endpoint: Streams out/<job_id>.pdf once when ALLOW_TEST_PAPER_PREVIEW=1."""
-    _authorize_test_paper_preview(job_id, request, x_admin_password, authorization, x_operator_token)
+    _authorize_test_paper_preview(job_id, authorization, x_operator_token)
     return _serve_test_paper_pdf(job_id, background_tasks, one_time=one_time)
 
 
 @app.get("/api/v1/edge/latest-paper/{job_id}")
 def preview_edge_latest_paper_pdf(
     job_id: str,
-    request: Request,
     background_tasks: BackgroundTasks,
     one_time: bool = True,
-    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password"),
     authorization: Optional[str] = Header(None, alias="Authorization"),
     x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
 ):
     """Testing-only alias: Streams out/<job_id>.pdf once when ALLOW_TEST_PAPER_PREVIEW=1."""
-    _authorize_test_paper_preview(job_id, request, x_admin_password, authorization, x_operator_token)
+    _authorize_test_paper_preview(job_id, authorization, x_operator_token)
     return _serve_test_paper_pdf(job_id, background_tasks, one_time=one_time)
 
 
@@ -8226,24 +8434,29 @@ def get_authenticated_me(actor: Dict[str, Any] = Depends(require_authenticated_a
 
 @app.post("/api/v1/auth/institute-admin/login")
 @app.post("/api/v1/auth/login")
-def governance_portal_login(req: InstituteAuthLoginRequest):
-    """Authenticates INSTITUTE_ADMIN or provisioned COE/TEACHER/PRINT_OPERATOR accounts against institute_users."""
+def governance_portal_login(req: InstituteAuthLoginRequest, request: Request):
+    """Authenticates INSTITUTE_ADMIN or provisioned COE/TEACHER/PRINT_OPERATOR accounts with rate-limiting and Argon2id rehash."""
     import audit_log as _al
 
     _ensure_rbac_sqlite_tables()
     uname = (req.username or "").strip().lower()
     if not uname or not req.password:
         raise HTTPException(status_code=400, detail="Username and password are required.")
+    _check_login_rate_limit(request, uname)
 
     u_row = _db_get_institute_user(uname)
     if not u_row:
         # Fallback for print_operators created strictly via COE legacy path
         op = _db_get_operator(uname)
-        if op and verify_operator_password(req.password, op.get("password_hash", "")):
+        op_hash = op.get("password_hash", "") if op else ""
+        if op and verify_operator_password(req.password, op_hash):
             if not op.get("active", False):
                 raise HTTPException(status_code=403, detail="Account is deactivated. Institute Admin reactivation required.")
             if req.expected_role and _canonical_role(req.expected_role) != "PRINT_OPERATOR":
                 raise HTTPException(status_code=403, detail="Role mismatch for this portal.")
+            _clear_login_failures(request, uname)
+            if needs_password_rehash(op_hash):
+                _db_rehash_user_password(uname, req.password, update_operator=True, update_institute_user=False)
             tok = create_operator_token(uname, op.get("full_name", uname), token_version=1)
             return {
                 "status": "SUCCESS",
@@ -8254,9 +8467,12 @@ def governance_portal_login(req: InstituteAuthLoginRequest):
                 "full_name": op.get("full_name", uname),
                 "department_code": "PRINT_ROOM",
             }
+        _record_login_failure(request, uname)
         raise HTTPException(status_code=401, detail="Invalid username or password.")
 
-    if not verify_operator_password(req.password, u_row.get("password_hash", "")):
+    stored_hash = u_row.get("password_hash", "")
+    if not verify_operator_password(req.password, stored_hash):
+        _record_login_failure(request, uname)
         raise HTTPException(status_code=401, detail="Invalid username or password.")
 
     canon_role = _canonical_role(u_row.get("role"))
@@ -8264,12 +8480,23 @@ def governance_portal_login(req: InstituteAuthLoginRequest):
         raise HTTPException(status_code=403, detail=f"Account role '{canon_role}' cannot sign in as '{req.expected_role}'.")
 
     _validate_user_access_window(u_row, token_claims=None)
+    _clear_login_failures(request, uname)
 
     token_role = "operator" if canon_role == "PRINT_OPERATOR" else canon_role
     if canon_role == "PRINT_OPERATOR":
         op = _db_get_operator(uname)
         if op is not None and not op.get("active", False):
             raise HTTPException(status_code=403, detail="Print Operator account is locked/deactivated. Institute Admin reactivation required.")
+    else:
+        op = None
+
+    if needs_password_rehash(stored_hash):
+        _db_rehash_user_password(
+            uname,
+            req.password,
+            update_operator=(op is not None),
+            update_institute_user=True,
+        )
 
     token = create_role_token(
         username=uname,
@@ -8834,31 +9061,14 @@ def bulk_save_teacher_subject_assignments(
 @app.get("/api/v1/teacher/my-subjects")
 def get_my_teacher_subjects(
     username: Optional[str] = None,
-    x_admin_password: Optional[str] = Header(None, alias="X-Admin-Password"),
-    authorization: Optional[str] = Header(None, alias="Authorization"),
     actor: Dict[str, Any] = Depends(require_coe_or_teacher),
 ):
-    uname = ""
-    role_out = actor.get("role")
-    full_name = ""
-    tok = _extract_operator_token(authorization, None)
-    if tok:
-        claims = decode_role_token(tok)
-        tok_role = str(claims.get("role") or "")
-        if tok_role not in ("TEACHER", "COE"):
-            raise HTTPException(
-                status_code=403,
-                detail="Forbidden: Only authenticated TEACHER or COE accounts may query assigned teacher subjects.",
-            )
-        uname = str(claims.get("username") or "").strip().lower()
-        role_out = tok_role
-        full_name = str(claims.get("full_name") or "")
-    elif x_admin_password is not None:
-        role_out = "COE"
-        if username:
-            uname = str(username).strip().lower()
-    else:
-        raise HTTPException(status_code=401, detail="Teacher authentication token required.")
+    role_out = _canonical_role(actor.get("role"))
+    uname = str(actor.get("username") or "").strip().lower()
+    full_name = str(actor.get("full_name") or uname)
+    if role_out == "COE" and username:
+        uname = str(username).strip().lower()
+        full_name = uname
 
     if uname:
         u_row = _db_get_institute_user(uname)

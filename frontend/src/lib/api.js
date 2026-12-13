@@ -25,13 +25,11 @@ export const setCoeToken = (token) => {
   }
 };
 
-const coeAuthHeaders = (adminPassword = '', extra = {}) => {
+const coeAuthHeaders = (_unused = '', extra = {}) => {
   const headers = { ...extra };
   const coeTok = getCoeToken();
   if (coeTok) {
     headers['Authorization'] = `Bearer ${coeTok}`;
-  } else if (adminPassword) {
-    headers['X-Admin-Password'] = adminPassword;
   }
   return headers;
 };
@@ -107,7 +105,7 @@ const instReq = async (method, path, body = null) => {
 const req = async (method, path, body = null, extraHeaders = {}) => {
   const headers = { 'Content-Type': 'application/json', ...extraHeaders };
   const roleToken = getCoeToken() || getOperatorToken() || getTeacherToken() || getInstituteAdminToken();
-  if (roleToken && !headers['X-Admin-Password'] && !headers['Authorization']) {
+  if (roleToken && !headers['Authorization']) {
     headers['Authorization'] = `Bearer ${roleToken}`;
   }
   const opts = {

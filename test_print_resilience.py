@@ -128,7 +128,8 @@ class TestPrintResilience(unittest.TestCase):
 
             try:
                 client = TestClient(server.app)
-                coe_hdr = {"X-Admin-Password": TEST_SECRETS["ADMIN_PASSWORD"]}
+                from tests.offline_guard import make_coe_headers
+                coe_hdr = make_coe_headers(server)
                 client.post("/admin/operators", headers=coe_hdr, json={"username": "op_dev", "full_name": "Op Dev", "password": "pw123"})
                 wrapped = crypto_core.wrap_private_key(sk_buf, "pw123")
                 conn = sqlite3.connect(server.VAULT_DB_PATH)
@@ -259,7 +260,8 @@ class TestPrintResilience(unittest.TestCase):
 
             try:
                 client = TestClient(server.app)
-                coe_hdr = {"X-Admin-Password": TEST_SECRETS["ADMIN_PASSWORD"]}
+                from tests.offline_guard import make_coe_headers
+                coe_hdr = make_coe_headers(server)
                 client.post("/admin/operators", headers=coe_hdr, json={"username": "op_pwr", "full_name": "Op Pwr", "password": "pw123"})
                 wrapped = crypto_core.wrap_private_key(sk_buf, "pw123")
                 conn = sqlite3.connect(server.VAULT_DB_PATH)
@@ -532,7 +534,8 @@ class TestPrintResilience(unittest.TestCase):
 
             try:
                 client = TestClient(server.app)
-                coe_hdr = {"X-Admin-Password": TEST_SECRETS["ADMIN_PASSWORD"]}
+                from tests.offline_guard import make_coe_headers
+                coe_hdr = make_coe_headers(server)
                 client.post("/admin/operators", headers=coe_hdr, json={"username": "op_wd1", "full_name": "WD1", "password": "pw123"})
                 wrapped = crypto_core.wrap_private_key(sk_buf, "pw123")
                 conn = sqlite3.connect(server.VAULT_DB_PATH)
@@ -720,7 +723,8 @@ class TestPrintResilience(unittest.TestCase):
 
             try:
                 client = TestClient(server.app)
-                coe_hdr = {"X-Admin-Password": TEST_SECRETS["ADMIN_PASSWORD"]}
+                from tests.offline_guard import make_coe_headers
+                coe_hdr = make_coe_headers(server)
                 client.post("/admin/operators", headers=coe_hdr, json={"username": "op_wd2", "full_name": "WD2", "password": "pw123"})
                 wrapped = crypto_core.wrap_private_key(sk_buf, "pw123")
                 conn = sqlite3.connect(server.VAULT_DB_PATH)

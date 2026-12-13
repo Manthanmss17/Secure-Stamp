@@ -229,7 +229,8 @@ class TestOperatorChecklist(unittest.TestCase):
 
             try:
                 client = TestClient(server.app)
-                coe_hdr = {"X-Admin-Password": TEST_SECRETS["ADMIN_PASSWORD"]}
+                from tests.offline_guard import make_coe_headers
+                coe_hdr = make_coe_headers(server)
                 self.assertEqual(
                     client.post("/admin/operators", headers=coe_hdr, json={"username": "op_chk", "full_name": "Op Chk", "password": "pw123"}).status_code,
                     200,

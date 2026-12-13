@@ -104,8 +104,8 @@ def test_difficulty_rounding_and_vault_rejection():
         conn.close()
 
         client = TestClient(server.app, client=("127.0.0.1", 50000))
-        admin_pwd = TEST_SECRETS["ADMIN_PASSWORD"]
-        headers = {"X-Admin-Password": admin_pwd}
+        from tests.offline_guard import make_coe_headers
+        headers = make_coe_headers(server)
 
         # Verify /api/v1/vault-stats & /admin/provision/topics return (topic, difficulty) counts
         stats_res = client.get("/api/v1/vault-stats", headers=headers)
@@ -144,6 +144,7 @@ def test_difficulty_rounding_and_vault_rejection():
         # Insufficient stock rejection on POST /api/v1/fetch-paper preview parity
         fetch_fail = client.post(
             "/api/v1/fetch-paper",
+            headers=headers,
             json={
                 "subject": "Operating Systems",
                 "total_questions": 10,
@@ -155,11 +156,13 @@ def test_difficulty_rounding_and_vault_rejection():
         assert fetch_fail.status_code == 400, f"Expected 400 on fetch-paper shortfall, got {fetch_fail.status_code}"
 
         # Valid quota provisioning succeeds & writes signed difficulty_quota
+        tmp_sim = os.path.join(tmp_dir, "sim_drive")
+        os.makedirs(tmp_sim, exist_ok=True)
         ok_res = client.post(
             "/admin/provision/provision",
             headers=headers,
             json={
-                "drive_path": SIM_DIR,
+                "drive_path": tmp_sim,
                 "user_id": "COE-CHIEF",
                 "total_questions": 4,
                 "easy_pct": 50,
@@ -170,7 +173,7 @@ def test_difficulty_rounding_and_vault_rejection():
             },
         )
         assert ok_res.status_code == 200, f"Expected 200 on valid quota, got {ok_res.status_code}: {ok_res.text}"
-        with open(os.path.join(SIM_DIR, "print_job.json"), "r", encoding="utf-8") as f:
+        with open(os.path.join(tmp_sim, "print_job.json"), "r", encoding="utf-8") as f:
             written_job = json.load(f)
         assert written_job["difficulty_quota"] == {"easy": 2, "medium": 1, "hard": 1}
         assert written_job["total_questions"] == 4
@@ -201,6 +204,12 @@ def test_difficulty_rounding_and_vault_rejection():
             def select(self, *_args, **_kwargs):
                 return self
 
+            def eq(self, *_args, **_kwargs):
+                return self
+
+            def limit(self, *_args, **_kwargs):
+                return self
+
             def order(self, *_args, **_kwargs):
                 return self
 
@@ -214,6 +223,17 @@ def test_difficulty_rounding_and_vault_rejection():
 
         class _FakeSB:
             def table(self, name):
+                if name == "institute_users":
+                    return _FakeQuery([{
+                        "user_id": "COE-TEST",
+                        "username": "coe_chief",
+                        "full_name": "COE Chief",
+                        "role": "COE",
+                        "department_code": "EXAM_CELL",
+                        "password_hash": "",
+                        "is_active": True,
+                        "token_version": 1,
+                    }])
                 assert name == "questions"
                 return _FakeQuery(mock_sb_rows)
 
@@ -258,96 +278,96 @@ def run_suite():
     print("SECURESTAMP PHYSICAL KEY + PRINT JOB PROVISIONING TEST SUITE")
     print("=" * 60)
 
-    # 1. Clean simulation target folder
-    if os.path.exists(SIM_DIR):
-        shutil.rmtree(SIM_DIR)
-    os.makedirs(SIM_DIR, exist_ok=True)
+    from unittest.mock import patch as _patch
+    from tests.offline_guard import isolated_storage_context
+    with _patch.dict(os.environ, {"PROVISION_TEST_MODE": "1"}, clear=False), isolated_storage_context() as tmp_root:
+        sim_dir = os.path.join(tmp_root, "test_drive_sim")
+        os.makedirs(sim_dir, exist_ok=True)
 
-    # 2. Test failure when JOB_SIGNING_KEY is missing
-    print("\n[TEST 1] Missing JOB_SIGNING_KEY must fail loudly...")
-    original_key = os.environ.get("JOB_SIGNING_KEY")
-    try:
-        os.environ["JOB_SIGNING_KEY"] = ""
-        sample_job = {"layout": "autonomous", "sections": [{"topic": "General", "easy": 2, "medium": 3, "hard": 1}]}
+        # 2. Test failure when JOB_SIGNING_KEY is missing
+        print("\n[TEST 1] Missing JOB_SIGNING_KEY must fail loudly...")
+        original_key = os.environ.get("JOB_SIGNING_KEY")
         try:
-            provision_key.provision_drive(SIM_DIR, user_id="COE-CHIEF", print_job=sample_job)
-            raise AssertionError("FAIL: Provisioning should have raised ValueError when JOB_SIGNING_KEY is empty!")
-        except ValueError as ve:
-            print(f"  [PASS] Successfully failed loudly: {ve}")
-    finally:
-        if original_key:
-            os.environ["JOB_SIGNING_KEY"] = original_key
-        else:
-            os.environ["JOB_SIGNING_KEY"] = TEST_SECRETS["JOB_SIGNING_KEY"]
+            os.environ["JOB_SIGNING_KEY"] = ""
+            sample_job = {"layout": "autonomous", "sections": [{"topic": "General", "easy": 2, "medium": 3, "hard": 1}]}
+            try:
+                provision_key.provision_drive(sim_dir, user_id="COE-CHIEF", print_job=sample_job)
+                raise AssertionError("FAIL: Provisioning should have raised ValueError when JOB_SIGNING_KEY is empty!")
+            except ValueError as ve:
+                print(f"  [PASS] Successfully failed loudly: {ve}")
+        finally:
+            if original_key:
+                os.environ["JOB_SIGNING_KEY"] = original_key
+            else:
+                os.environ["JOB_SIGNING_KEY"] = TEST_SECRETS["JOB_SIGNING_KEY"]
 
-    signing_key = os.environ["JOB_SIGNING_KEY"]
+        signing_key = os.environ["JOB_SIGNING_KEY"]
 
-    # 3. Provisioning Run 1
-    print("\n[TEST 2] Provisioning Run 1 to ./test_drive_sim...")
-    job_1 = {
-        "layout": "autonomous",
-        "exam_title": "MID-TERM EXAM 2026",
-        "institute": "Vasantdada Patil Pratishthan's College",
-        "duration": "1 Hour",
-        "instructions": "All questions compulsory.",
-        "semester_name": "BE / VII",
-        "branch_name": "IT",
-        "copies": 2,
-        "sections": [
-            {"topic": "Data Mining & Analytics", "easy": 2, "medium": 3, "hard": 1}
-        ]
-    }
-    res_1 = provision_key.provision_drive(SIM_DIR, user_id="COE-CHIEF", print_job=job_1)
-    assert res_1["status"] == "SUCCESS", f"FAIL: Provisioning failed: {res_1}"
-    assert res_1["sha256_verified"] is True
-    assert res_1["hmac_verified"] is True
-    assert res_1["job_id"] is not None
-    print(f"  [PASS] Provision 1 Success! Key ID: {res_1['key_id']} | Job ID: {res_1['job_id']}")
+        # 3. Provisioning Run 1
+        print(f"\n[TEST 2] Provisioning Run 1 to {sim_dir}...")
+        job_1 = {
+            "layout": "autonomous",
+            "exam_title": "MID-TERM EXAM 2026",
+            "institute": "Vasantdada Patil Pratishthan's College",
+            "duration": "1 Hour",
+            "instructions": "All questions compulsory.",
+            "semester_name": "BE / VII",
+            "branch_name": "IT",
+            "copies": 2,
+            "sections": [
+                {"topic": "Data Mining & Analytics", "easy": 2, "medium": 3, "hard": 1}
+            ]
+        }
+        res_1 = provision_key.provision_drive(sim_dir, user_id="COE-CHIEF", print_job=job_1)
+        assert res_1["status"] == "SUCCESS", f"FAIL: Provisioning failed: {res_1}"
+        assert res_1["sha256_verified"] is True
+        assert res_1["hmac_verified"] is True
+        assert res_1["job_id"] is not None
+        print(f"  [PASS] Provision 1 Success! Key ID: {res_1['key_id']} | Job ID: {res_1['job_id']}")
 
-    # Check files on disk
-    f_sk = os.path.join(SIM_DIR, "secret_key.json")
-    f_meta = os.path.join(SIM_DIR, "key_metadata.json")
-    f_job = os.path.join(SIM_DIR, "print_job.json")
+        f_sk = os.path.join(sim_dir, "secret_key.json")
+        f_meta = os.path.join(sim_dir, "key_metadata.json")
+        f_job = os.path.join(sim_dir, "print_job.json")
 
-    assert os.path.exists(f_sk), "secret_key.json missing!"
-    assert os.path.exists(f_meta), "key_metadata.json missing!"
-    assert os.path.exists(f_job), "print_job.json missing!"
-    print(f"  [PASS] All 3 files exist on disk in {SIM_DIR}")
+        assert os.path.exists(f_sk), "secret_key.json missing!"
+        assert os.path.exists(f_meta), "key_metadata.json missing!"
+        assert os.path.exists(f_job), "print_job.json missing!"
+        print(f"  [PASS] All 3 files exist on disk in {sim_dir}")
 
-    with open(f_job, "r", encoding="utf-8") as f:
-        job_data = json.load(f)
-    assert job_spec.verify_job_hmac(job_data, signing_key) is True
-    print("  [PASS] print_job.json on disk contains verified HMAC-SHA256 signature!")
+        with open(f_job, "r", encoding="utf-8") as f:
+            job_data = json.load(f)
+        assert job_spec.verify_job_hmac(job_data, signing_key) is True
+        print("  [PASS] print_job.json on disk contains verified HMAC-SHA256 signature!")
 
-    # 4. Provisioning Run 2 (Testing audit chain linkage)
-    print("\n[TEST 3] Provisioning Run 2 (testing hash-chain prev_hash linkage)...")
-    job_2 = {
-        "layout": "thermal",
-        "exam_title": "FINAL ASSESSMENT 2026",
-        "institute": "Vasantdada Patil Pratishthan's College",
-        "duration": "2 Hours",
-        "instructions": "Attempt any 3 questions.",
-        "semester_name": "BE / VII",
-        "branch_name": "IT",
-        "copies": 1,
-        "sections": [
-            {"topic": "Operating Systems", "easy": 3, "medium": 2, "hard": 1}
-        ]
-    }
-    res_2 = provision_key.provision_drive(SIM_DIR, user_id="COE-CHIEF", print_job=job_2)
-    assert res_2["status"] == "SUCCESS"
-    print(f"  [PASS] Provision 2 Success! Job ID: {res_2['job_id']}")
+        # 4. Provisioning Run 2 (Testing audit chain linkage)
+        print("\n[TEST 3] Provisioning Run 2 (testing hash-chain prev_hash linkage)...")
+        job_2 = {
+            "layout": "thermal",
+            "exam_title": "FINAL ASSESSMENT 2026",
+            "institute": "Vasantdada Patil Pratishthan's College",
+            "duration": "2 Hours",
+            "instructions": "Attempt any 3 questions.",
+            "semester_name": "BE / VII",
+            "branch_name": "IT",
+            "copies": 1,
+            "sections": [
+                {"topic": "Operating Systems", "easy": 3, "medium": 2, "hard": 1}
+            ]
+        }
+        res_2 = provision_key.provision_drive(sim_dir, user_id="COE-CHIEF", print_job=job_2)
+        assert res_2["status"] == "SUCCESS"
+        print(f"  [PASS] Provision 2 Success! Job ID: {res_2['job_id']}")
 
-    # 5. Verify local audit log cryptographic chain
-    print("\n[TEST 4] Verifying complete audit log cryptographic chain...")
-    assert audit_log.verify_audit_log() is True
-    print("  [PASS] Audit log hash-chain verification -> 100% INTACT & TAMPER-EVIDENT!")
+        # 5. Verify isolated audit log cryptographic chain
+        print("\n[TEST 4] Verifying complete audit log cryptographic chain...")
+        assert audit_log.verify_audit_log() is True
+        print("  [PASS] Audit log hash-chain verification -> 100% INTACT & TAMPER-EVIDENT!")
 
-    # 6. Verify keys/ directory is completely untouched
-    print("\n[TEST 5] Verifying master keys/ directory integrity...")
-    git_res = subprocess.run(["git", "status", "-s", "keys/"], capture_output=True, text=True)
-    assert git_res.stdout.strip() == "", f"FAIL: keys/ directory modified! {git_res.stdout}"
-    print("  [PASS] git status keys/ -> CLEAN! Master keys byte-identical (never moved/modified).")
+        # 6. Verify keys/ directory is completely untouched
+        print("\n[TEST 5] Verifying master keys/ directory integrity...")
+        git_res = subprocess.run(["git", "status", "-s", "keys/"], capture_output=True, text=True)
+        assert git_res.stdout.strip() == "", f"FAIL: keys/ directory modified! {git_res.stdout}"
+        print("  [PASS] git status keys/ -> CLEAN! Master keys byte-identical (never moved/modified).")
 
     # 7. Percentage-to-quota rounding & insufficient-stock rejection
     test_difficulty_rounding_and_vault_rejection()

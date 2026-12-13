@@ -667,7 +667,7 @@ export default function CoePatternBuilder({
   onChange,
   subject = 'General',
   serverOnline = true,
-  adminPassword = '1234',
+  adminPassword = '',
   addLog = null,
   onPatternSaved = null,
   vaultStats = null,

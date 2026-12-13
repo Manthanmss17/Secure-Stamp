@@ -111,7 +111,8 @@ class TestInstituteAdminGovernance(unittest.TestCase):
             st = self._setup_isolated_env(tmpdir)
             try:
                 client = TestClient(server.app)
-                coe_hdr = {"X-Admin-Password": TEST_SECRETS["ADMIN_PASSWORD"]}
+                from tests.offline_guard import make_coe_headers
+                coe_hdr = make_coe_headers(server)
                 ia_hdr = self._login_ia(client)
 
                 r_op = client.post(
@@ -183,7 +184,8 @@ class TestInstituteAdminGovernance(unittest.TestCase):
             server._fetch_vault_ciphertext_rows_in_ram = lambda: list(rows)
             try:
                 client = TestClient(server.app)
-                coe_hdr = {"X-Admin-Password": TEST_SECRETS["ADMIN_PASSWORD"]}
+                from tests.offline_guard import make_coe_headers
+                coe_hdr = make_coe_headers(server)
                 ia_hdr = self._login_ia(client)
 
                 client.post("/admin/operators", headers=coe_hdr, json={"username": "op_frz", "full_name": "Freeze Op", "password": "pw123"})
@@ -538,9 +540,11 @@ class TestInstituteAdminGovernance(unittest.TestCase):
                 self.assertEqual(r_ia.status_code, 403)
 
                 # PRINT_OPERATOR rejected with 403
+                from tests.offline_guard import make_coe_headers
+                coe_hdr_sc = make_coe_headers(server)
                 client.post(
                     "/admin/operators",
-                    headers={"X-Admin-Password": TEST_SECRETS["ADMIN_PASSWORD"]},
+                    headers=coe_hdr_sc,
                     json={"username": "op_scope_chk", "full_name": "Op Scope", "password": "pw123"},
                 )
                 op_tok = client.post(

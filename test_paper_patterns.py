@@ -606,7 +606,8 @@ class TestPaperPatternsVPPCOE(unittest.TestCase):
 
             try:
                 client = TestClient(server.app)
-                coe_hdr = {"X-Admin-Password": os.environ.get("ADMIN_PASSWORD", "1234")}
+                from tests.offline_guard import make_coe_headers
+                coe_hdr = make_coe_headers(server)
                 r_op = client.post("/admin/operators", headers=coe_hdr, json={"username": "op_pre", "full_name": "Op Pre", "password": "pw123"})
                 self.assertEqual(r_op.status_code, 200)
                 wrapped = crypto_core.wrap_private_key(sk_buf, "pw123")
@@ -802,7 +803,8 @@ class TestPaperPatternsVPPCOE(unittest.TestCase):
 
             try:
                 client = TestClient(server.app)
-                coe_hdr = {"X-Admin-Password": os.environ.get("ADMIN_PASSWORD", "1234")}
+                from tests.offline_guard import make_coe_headers
+                coe_hdr = make_coe_headers(server)
                 r_op = client.post(
                     "/admin/operators",
                     headers=coe_hdr,

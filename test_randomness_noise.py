@@ -204,42 +204,44 @@ def test_unbiased_randbelow_and_stratified_scrubbing():
 def test_server_entropy_and_fail_closed_endpoint():
     from fastapi.testclient import TestClient
     import server
+    from tests.offline_guard import isolated_storage_context, make_coe_headers
 
-    client = TestClient(server.app, client=("127.0.0.1", 50000))
-    auth_hdr = {"X-Admin-Password": TEST_SECRETS["ADMIN_PASSWORD"]}
+    with isolated_storage_context():
+        client = TestClient(server.app, client=("127.0.0.1", 50000))
+        auth_hdr = make_coe_headers(server)
 
-    # 1. GET /api/v1/entropy returns health telemetry without raw seed (requires auth)
-    assert client.get("/api/v1/entropy").status_code == 401
-    r_ent = client.get("/api/v1/entropy", headers=auth_hdr)
-    assert r_ent.status_code == 200, r_ent.text
-    ent_data = r_ent.json()
-    assert ent_data["noise_check"] == "PASS"
-    assert ent_data["shannon_entropy"] >= 7.4
-    assert 0.43 <= ent_data["monobit_ratio"] <= 0.57
-    assert "seed_commitment" in ent_data and len(ent_data["seed_commitment"]) == 64
+        # 1. GET /api/v1/entropy returns health telemetry without raw seed (requires auth)
+        assert client.get("/api/v1/entropy").status_code == 401
+        r_ent = client.get("/api/v1/entropy", headers=auth_hdr)
+        assert r_ent.status_code == 200, r_ent.text
+        ent_data = r_ent.json()
+        assert ent_data["noise_check"] == "PASS"
+        assert ent_data["shannon_entropy"] >= 7.4
+        assert 0.43 <= ent_data["monobit_ratio"] <= 0.57
+        assert "seed_commitment" in ent_data and len(ent_data["seed_commitment"]) == 64
 
-    # 2. Simulate NoiseHealthError on GET /api/v1/entropy -> HTTP 500 + audit alert
-    orig_harvest = selection.harvest_and_validate_entropy
-    orig_log_path = audit_log.DEFAULT_AUDIT_LOG_PATH
-    with tempfile.TemporaryDirectory() as tmpdir:
-        tmp_audit = os.path.join(tmpdir, "server_noise_audit.jsonl")
-        audit_log.DEFAULT_AUDIT_LOG_PATH = tmp_audit
+        # 2. Simulate NoiseHealthError on GET /api/v1/entropy -> HTTP 500 + audit alert
+        orig_harvest = selection.harvest_and_validate_entropy
+        orig_log_path = audit_log.DEFAULT_AUDIT_LOG_PATH
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_audit = os.path.join(tmpdir, "server_noise_audit.jsonl")
+            audit_log.DEFAULT_AUDIT_LOG_PATH = tmp_audit
 
-        def _failing_harvest(*_a, **_kw):
-            raise selection.NoiseHealthError("Simulated hardware clock freeze fault")
+            def _failing_harvest(*_a, **_kw):
+                raise selection.NoiseHealthError("Simulated hardware clock freeze fault")
 
-        selection.harvest_and_validate_entropy = _failing_harvest
-        try:
-            r_fail = client.get("/api/v1/entropy", headers=auth_hdr)
-            assert r_fail.status_code == 500, f"Expected 500 on NoiseHealthError, got {r_fail.status_code}"
-            assert "[check Noise]" in r_fail.text
-            assert os.path.exists(tmp_audit)
-            with open(tmp_audit, "r", encoding="utf-8") as fh:
-                events = [json.loads(line) for line in fh if line.strip()]
-            assert any(ev.get("event") == "NOISE_HEALTH_FAILED" for ev in events)
-        finally:
-            selection.harvest_and_validate_entropy = orig_harvest
-            audit_log.DEFAULT_AUDIT_LOG_PATH = orig_log_path
+            selection.harvest_and_validate_entropy = _failing_harvest
+            try:
+                r_fail = client.get("/api/v1/entropy", headers=auth_hdr)
+                assert r_fail.status_code == 500, f"Expected 500 on NoiseHealthError, got {r_fail.status_code}"
+                assert "[check Noise]" in r_fail.text
+                assert os.path.exists(tmp_audit)
+                with open(tmp_audit, "r", encoding="utf-8") as fh:
+                    events = [json.loads(line) for line in fh if line.strip()]
+                assert any(ev.get("event") == "NOISE_HEALTH_FAILED" for ev in events)
+            finally:
+                selection.harvest_and_validate_entropy = orig_harvest
+                audit_log.DEFAULT_AUDIT_LOG_PATH = orig_log_path
 
     print("  [PASS] GET /api/v1/entropy telemetry & fail-closed HTTP 500 + NOISE_HEALTH_FAILED audit alert verified")
 
@@ -305,14 +307,16 @@ def test_print_endpoint_noise_audit_and_fail_closed():
         paper_builder.print_pdf_ram_silently = lambda buf, copies, printer_name=None: {"method": "mock", "copies": copies}
         try:
             client = TestClient(server.app)
+            from tests.offline_guard import make_coe_headers
+            coe_hdr = make_coe_headers(server)
             assert client.post(
                 "/admin/operators",
-                headers={"X-Admin-Password": admin_pwd},
+                headers=coe_hdr,
                 json={"username": "op_noise", "full_name": "Op Noise", "password": "noise-pass-123"},
             ).status_code == 200
             j_res = client.post(
                 "/admin/provision/provision",
-                headers={"X-Admin-Password": admin_pwd},
+                headers=coe_hdr,
                 json={
                     "exam_title": "NOISE HEALTH AUDIT TEST",
                     "topics": ["General"],
