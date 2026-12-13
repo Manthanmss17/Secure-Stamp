@@ -17,6 +17,10 @@ import io
 
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".pdf"}
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB
+MAX_PDF_PAGES = 50
+MAX_PDF_DIM_PT = 3000.0
+MAX_IMAGE_PIXELS = 16_000_000
+MAX_IMAGE_DIM_PX = 4096
 LOCAL_FORENSIC_STORAGE_DIR = "./forensic_storage"
 SUPABASE_FORENSIC_BUCKET = "forensic-uploads"
 INVESTIGATION_ID_RE = re.compile(r"^INV-[A-F0-9]{12}$")
@@ -132,22 +136,60 @@ def load_pages_as_bgr(raw_bytes: bytes, file_type: str, pdf_dpi: int = 250) -> T
     meta: Dict[str, Any] = {"file_type": file_type, "pdf_dpi": pdf_dpi if file_type == "pdf" else None}
 
     if file_type == "pdf":
-        doc = fitz.open(stream=raw_bytes, filetype="pdf")
+        doc = None
         try:
+            doc = fitz.open(stream=raw_bytes, filetype="pdf")
             if len(doc) == 0:
                 raise ValueError("Uploaded PDF contains zero pages.")
+            if len(doc) > MAX_PDF_PAGES:
+                raise ValueError(
+                    f"Uploaded PDF has {len(doc)} pages (max {MAX_PDF_PAGES} allowed)."
+                )
             meta["page_count"] = len(doc)
-            for page in doc:
+            for p_idx, page in enumerate(doc, start=1):
+                rect = page.rect
+                if (
+                    rect.width <= 0
+                    or rect.height <= 0
+                    or rect.width > MAX_PDF_DIM_PT
+                    or rect.height > MAX_PDF_DIM_PT
+                ):
+                    raise ValueError(
+                        f"Uploaded PDF page {p_idx} dimensions ({rect.width:.1f}x{rect.height:.1f} pt) exceed safety limit."
+                    )
                 pix = page.get_pixmap(dpi=pdf_dpi, colorspace=fitz.csRGB, alpha=False)
+                if pix.width > MAX_IMAGE_DIM_PX * 2 or pix.height > MAX_IMAGE_DIM_PX * 2 or (pix.width * pix.height) > MAX_IMAGE_PIXELS * 2:
+                    raise ValueError(f"Uploaded PDF page {p_idx} raster exceeds pixel limit.")
                 rgb = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3)
                 pages.append(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(f"Corrupted or unsupported PDF document: {exc}") from exc
         finally:
-            doc.close()
+            if doc is not None:
+                doc.close()
         return pages, meta
 
-    pil_img = Image.open(io.BytesIO(raw_bytes))
-    pil_img = ImageOps.exif_transpose(pil_img).convert("RGB")
-    rgb = np.array(pil_img, dtype=np.uint8)
+    prev_limit = Image.MAX_IMAGE_PIXELS
+    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as img_probe:
+            img_probe.verify()
+        with Image.open(io.BytesIO(raw_bytes)) as pil_opened:
+            pil_img = ImageOps.exif_transpose(pil_opened).convert("RGB")
+            w, h = pil_img.size
+            if w <= 0 or h <= 0 or w > MAX_IMAGE_DIM_PX or h > MAX_IMAGE_DIM_PX or (w * h) > MAX_IMAGE_PIXELS:
+                raise ValueError(
+                    f"Uploaded image dimensions ({w}x{h}) exceed safety limit ({MAX_IMAGE_DIM_PX}px)."
+                )
+            rgb = np.array(pil_img, dtype=np.uint8)
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"Corrupted or unsupported image upload: {exc}") from exc
+    finally:
+        Image.MAX_IMAGE_PIXELS = prev_limit
     bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
     pages.append(bgr)
     meta["page_count"] = 1

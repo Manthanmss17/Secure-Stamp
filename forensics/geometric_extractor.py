@@ -944,11 +944,18 @@ def _try_verified_interior_correlation(
 
         for y_sc, pk, d_list in sweep_cfgs:
             for row_i, pr_buf in enumerate(p_rows):
+                import math as _math
                 best_ratio = 0.0
                 best_match_cnt = 0
                 best_valid_cnt = 0
                 best_idx = -1
                 best_dy = 0.0
+                best_z = 0.0
+                best_margin = 0
+                best_obs_bits: List[bool] = []
+                best_valid_mask: List[bool] = []
+                n_cands = len(qfp_meta)
+                bonf_z = max(4.5, 4.0 + _math.sqrt(2.0 * _math.log(max(2, n_cands))))
                 for dy in d_list:
                     sc, vl = _sample_question_strip(
                         None,
@@ -974,29 +981,50 @@ def _try_verified_interior_correlation(
                     m_cnts = ((dots + eff_valid) * 0.5).astype(np.int32)
                     top_idx = int(np.argmax(m_cnts))
                     m_cnt = int(m_cnts[top_idx])
+                    if n_cands > 1:
+                        runner_up = int(np.partition(m_cnts, -2)[-2])
+                        margin_bits = m_cnt - runner_up
+                        min_margin = max(6, int(0.06 * eff_valid))
+                    else:
+                        margin_bits = eff_valid
+                        min_margin = 0
+                    z_stat = (m_cnt - 0.5 * eff_valid) / max(1e-6, _math.sqrt(0.25 * eff_valid))
                     ratio = m_cnt / max(1, eff_valid)
-                    if ratio >= 0.90 and (ratio > best_ratio or (ratio == best_ratio and m_cnt > best_match_cnt)):
+                    if (
+                        ratio >= 0.90
+                        and z_stat >= bonf_z
+                        and margin_bits >= min_margin
+                        and (ratio > best_ratio or (ratio == best_ratio and m_cnt > best_match_cnt))
+                    ):
                         best_ratio = ratio
                         best_match_cnt = m_cnt
                         best_valid_cnt = eff_valid
                         best_idx = top_idx
                         best_dy = dy
+                        best_z = z_stat
+                        best_margin = margin_bits
+                        best_obs_bits = [bool(x) for x in (sc > 0.0)]
+                        best_valid_mask = [bool(x) for x in use_mask]
                 if best_idx >= 0:
-                    qfp_rec, q_hmac = qfp_meta[best_idx]
+                    qfp_rec, _q_hmac = qfp_meta[best_idx]
                     qfp_id = str(qfp_rec["question_fingerprint_id"])
                     if qfp_id not in seen_qfps:
                         seen_qfps.add(qfp_id)
                         results.append({
                             "version": 4,
+                            "verification_mode": "bit_correlation",
                             "question_fingerprint_id": qfp_id,
                             "question_fingerprint_id_prefix": qfp_id.replace("-", "").lower()[:22],
-                            "hmac_prefix": q_hmac[:8],
+                            "observed_bits": best_obs_bits,
+                            "valid_mask": best_valid_mask,
                             "row_index": row_i,
                             "ecc_telemetry": {
                                 "ok": True,
                                 "errors_corrected": best_valid_cnt - best_match_cnt,
                                 "erasures_used": Q_BITS_PER_COPY - best_valid_cnt,
                                 "matched_bits": f"{best_match_cnt}/{best_valid_cnt}",
+                                "z_score": round(best_z, 2),
+                                "runner_up_margin_bits": best_margin,
                                 "alignment": f"question_v4_corr:{rot_tag}:{pass_tag}:row_{row_i}:dy={best_dy}:ys={y_sc}:k={pk}",
                                 "rows_used": len(warped_rows),
                             },
@@ -1110,27 +1138,45 @@ def _try_verified_interior_correlation(
                     continue
                 scored_cands.append((ratio, mc, nv, int(k)))
 
+        best_z_leg = 0.0
+        best_margin_leg = 0
+        best_obs_leg: List[bool] = []
+        best_valid_leg: List[bool] = []
         if scored_cands:
+            import math as _math
             scored_cands.sort(key=lambda t: (t[0], t[1]), reverse=True)
             top_ratio, top_mc, top_nv, top_k = scored_cands[0]
             runner_up_mc = scored_cands[1][1] if len(scored_cands) > 1 else -1
-            if top_nv >= 145 or runner_up_mc < 0 or (top_mc - runner_up_mc) >= max(8, int(0.14 * top_nv)):
+            bonf_leg_z = max(4.5, 4.0 + _math.sqrt(2.0 * _math.log(max(2, len(leg_meta)))))
+            z_leg = (top_mc - 0.5 * top_nv) / max(1e-6, _math.sqrt(0.25 * top_nv))
+            if (
+                z_leg >= bonf_leg_z
+                and (top_nv >= 145 or runner_up_mc < 0 or (top_mc - runner_up_mc) >= max(8, int(0.14 * top_nv)))
+            ):
                 best_ratio = top_ratio
                 best_match_cnt = top_mc
                 best_valid_cnt = top_nv
-                best_fp, best_hmac = leg_meta[top_k]
+                best_z_leg = z_leg
+                best_margin_leg = (top_mc - runner_up_mc) if runner_up_mc >= 0 else top_nv
+                best_obs_leg = [bool(x) for x in (acc_s[top_k] > 0.0)]
+                best_valid_leg = [bool(x) for x in acc_v[top_k]]
+                best_fp, _best_hmac = leg_meta[top_k]
 
         if best_fp is not None:
             return [{
                 "version": 3 if ver_tag == "v3" else 2,
+                "verification_mode": "bit_correlation",
                 "fingerprint_id": best_fp["fingerprint_id"],
-                "hmac_prefix": best_hmac[:8],
+                "observed_bits": best_obs_leg,
+                "valid_mask": best_valid_leg,
                 "row_index": 0,
                 "ecc_telemetry": {
                     "ok": True,
                     "errors_corrected": best_valid_cnt - best_match_cnt,
                     "erasures_used": nbits - best_valid_cnt,
                     "matched_bits": f"{best_match_cnt}/{best_valid_cnt}",
+                    "z_score": round(best_z_leg, 2),
+                    "runner_up_margin_bits": best_margin_leg,
                     "alignment": f"question_interior_corr_{ver_tag}:{rot_tag}:{pass_tag}",
                     "rows_used": len(warped_rows),
                 },

@@ -5,13 +5,52 @@ HMAC-SHA256 and checks the fingerprint registry (including revocation status).
 """
 
 import hmac
-from typing import Any, Dict, List, Optional
+import math
+from typing import Any, Dict, List, Optional, Tuple
 from fingerprinting.fingerprint_generator import (
     compute_fingerprint_hash,
     compute_payload_hmac,
     compute_question_payload_hmac,
     verify_payload_hmac,
 )
+from fingerprinting.geometric_watermark import (
+    encode_question_v2_bits,
+    encode_question_v4_watermark_bits,
+    encode_question_watermark_bits,
+)
+from fingerprinting.image_watermark import encode_question_image_v5_bits
+
+
+def _verify_observed_correlation_bits(
+    expected_bits: List[int] | List[bool],
+    observed_bits: Any,
+    valid_mask: Any,
+    *,
+    min_agreement: float = 0.85,
+    min_z: float = 4.5,
+) -> Tuple[bool, str]:
+    """
+    Independently verifies bit-correlation evidence from actual observed extracted bits
+    against expected HMAC-keyed bits without ever copying a DB hmac_prefix (F-03).
+    """
+    if not isinstance(observed_bits, list) or not isinstance(valid_mask, list):
+        return False, "Bit-correlation evidence is missing observed_bits/valid_mask."
+    if len(observed_bits) != len(expected_bits) or len(valid_mask) != len(expected_bits):
+        return False, "Bit-correlation observed vector length mismatch."
+    pairs = [
+        (bool(observed_bits[i]), bool(expected_bits[i]))
+        for i, v in enumerate(valid_mask)
+        if v
+    ]
+    n_valid = len(pairs)
+    if n_valid < 60:
+        return False, f"Insufficient valid correlation bits ({n_valid} < 60)."
+    matched = sum(1 for obs_b, exp_b in pairs if obs_b == exp_b)
+    ratio = matched / n_valid
+    z_stat = (matched - 0.5 * n_valid) / max(1e-6, math.sqrt(0.25 * n_valid))
+    if ratio < min_agreement or z_stat < min_z:
+        return False, f"Bit-correlation check failed (agree={ratio:.3f}, z={z_stat:.2f})."
+    return True, "OK"
 from fingerprinting.fingerprint_registry import (
     DEFAULT_DB_PATH,
     get_fingerprint_by_id,
@@ -137,7 +176,7 @@ def verify_geometric_evidence(
     dec = geo_result["decoded"]
     fp_id = dec.get("fingerprint_id")
     fp_prefix = dec.get("fingerprint_id_prefix")
-    hmac_prefix = dec["hmac_prefix"]
+    hmac_prefix = dec.get("hmac_prefix")
     ecc_tel = geo_result.get("ecc_telemetry") or {}
     erasures_used = int(ecc_tel.get("erasures_used") or 0)
     if fp_id:
@@ -170,19 +209,46 @@ def verify_geometric_evidence(
         }
 
     expected_hmac = compute_payload_hmac(reg["canonical_payload"], secret=secret)
-    clean_prefix = str(hmac_prefix or "").strip().lower()
-    if not clean_prefix or not hmac.compare_digest(expected_hmac[: len(clean_prefix)].lower(), clean_prefix):
-        return {
-            "authenticated": False,
-            "tampered": True,
-            "revoked": False,
-            "fingerprint_id": fp_id,
-            "batch_id": reg.get("batch_id"),
-            "job_id": reg.get("job_id"),
-            "payload_hash": reg.get("fingerprint_hash", ""),
-            "registry_record": reg,
-            "reason": "Geometric HMAC-SHA256 authentication failed against registered payload.",
-        }
+    if str(dec.get("verification_mode") or "") == "bit_correlation":
+        ver_i = int(dec.get("version") or 3)
+        exp_bits = (
+            encode_question_watermark_bits(reg["canonical_payload"], expected_hmac)
+            if ver_i == 3
+            else encode_question_v2_bits(reg["canonical_payload"], expected_hmac)
+        )
+        ok_corr, reason_corr = _verify_observed_correlation_bits(
+            exp_bits,
+            dec.get("observed_bits"),
+            dec.get("valid_mask"),
+            min_agreement=0.90,
+            min_z=4.5,
+        )
+        if not ok_corr:
+            return {
+                "authenticated": False,
+                "tampered": True,
+                "revoked": False,
+                "fingerprint_id": fp_id,
+                "batch_id": reg.get("batch_id"),
+                "job_id": reg.get("job_id"),
+                "payload_hash": reg.get("fingerprint_hash", ""),
+                "registry_record": reg,
+                "reason": reason_corr,
+            }
+    else:
+        clean_prefix = str(hmac_prefix or "").strip().lower()
+        if len(clean_prefix) < 8 or not hmac.compare_digest(expected_hmac[: len(clean_prefix)].lower(), clean_prefix):
+            return {
+                "authenticated": False,
+                "tampered": True,
+                "revoked": False,
+                "fingerprint_id": fp_id,
+                "batch_id": reg.get("batch_id"),
+                "job_id": reg.get("job_id"),
+                "payload_hash": reg.get("fingerprint_hash", ""),
+                "registry_record": reg,
+                "reason": "Geometric HMAC-SHA256 authentication failed against registered payload.",
+            }
 
     if str(reg.get("status") or "").lower() != "active":
         return {
@@ -265,7 +331,20 @@ def verify_question_geometric_evidence(
                 continue
 
             expected_q_hmac = compute_question_payload_hmac(reg_q["canonical_payload"], secret=secret)
-            if not clean_hmac_prefix or not hmac.compare_digest(
+            if str(item.get("verification_mode") or "") == "bit_correlation":
+                exp_bits_v4 = encode_question_v4_watermark_bits(reg_q["canonical_payload"], expected_q_hmac)
+                ok_corr, reason_corr = _verify_observed_correlation_bits(
+                    exp_bits_v4,
+                    item.get("observed_bits"),
+                    item.get("valid_mask"),
+                    min_agreement=0.88,
+                    min_z=4.5,
+                )
+                if not ok_corr:
+                    any_tampered = True
+                    last_reason = reason_corr
+                    continue
+            elif len(clean_hmac_prefix) < 8 or not hmac.compare_digest(
                 expected_q_hmac[: len(clean_hmac_prefix)].lower(), clean_hmac_prefix
             ):
                 any_tampered = True
@@ -339,7 +418,7 @@ def verify_question_geometric_evidence(
         first = verified_list[0]
         return {
             "authenticated": True,
-            "tampered": False,
+            "tampered": bool(any_tampered),
             "revoked": False,
             "conflict": len(distinct_batches) > 1,
             "distinct_batches": sorted(distinct_batches),
@@ -415,18 +494,36 @@ def verify_question_image_evidence(
             continue
 
         canon_q = reg_q.get("canonical_payload") or {}
-        if not canon_q or len(clean_hmac_prefix) < 6:
+        if not canon_q:
             any_tampered = True
-            last_reason = "Layer 2B QIMG missing canonical payload or HMAC prefix."
+            last_reason = "Layer 2B QIMG missing canonical payload."
             continue
 
         expected_hmac = compute_question_payload_hmac(canon_q, secret=secret).lower()
-        if not hmac.compare_digest(expected_hmac[: len(clean_hmac_prefix)], clean_hmac_prefix):
-            any_tampered = True
-            last_reason = (
-                f"Layer 2B QIMG HMAC verification failed for question '{reg_q.get('question_label')}'."
+        if str(dec.get("verification_mode") or "") == "bit_correlation":
+            exp_bits_v5 = encode_question_image_v5_bits(canon_q, expected_hmac)
+            ok_corr, reason_corr = _verify_observed_correlation_bits(
+                exp_bits_v5,
+                dec.get("observed_bits"),
+                dec.get("valid_mask"),
+                min_agreement=0.80,
+                min_z=4.2,
             )
-            continue
+            if not ok_corr:
+                any_tampered = True
+                last_reason = reason_corr
+                continue
+        else:
+            if len(clean_hmac_prefix) < 8:
+                any_tampered = True
+                last_reason = "Layer 2B QIMG missing or short HMAC prefix (<8 hex chars)."
+                continue
+            if not hmac.compare_digest(expected_hmac[: len(clean_hmac_prefix)], clean_hmac_prefix):
+                any_tampered = True
+                last_reason = (
+                    f"Layer 2B QIMG HMAC verification failed for question '{reg_q.get('question_label')}'."
+                )
+                continue
 
         q_status = str(reg_q.get("status") or "active").lower()
         parent_fp = get_fingerprint_by_id(reg_q["document_fingerprint_id"], db_path=db_path)
@@ -457,7 +554,7 @@ def verify_question_image_evidence(
         first = verified_list[0]
         return {
             "authenticated": True,
-            "tampered": False,
+            "tampered": bool(any_tampered),
             "revoked": False,
             "conflict": len(distinct_batches) > 1,
             "distinct_batches": sorted(distinct_batches),

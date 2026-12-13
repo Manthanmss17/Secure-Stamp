@@ -186,9 +186,11 @@ def _try_decode_or_match_scores(
         return {
             "decoded": {
                 "version": 5,
+                "verification_mode": "bit_correlation",
                 "question_fingerprint_id_prefix": best_cand["qfp_hex"][:14],
-                "hmac_prefix": best_cand["hmac_hex"][:8],
                 "question_fingerprint_id": best_cand["qfp_id"],
+                "observed_bits": [bool(x) for x in (scores >= 0.0)],
+                "valid_mask": [bool(x) for x in valid],
                 "correlation_verified_match": True,
             },
             "decode_mode": "signal_gated_vector_correlation",

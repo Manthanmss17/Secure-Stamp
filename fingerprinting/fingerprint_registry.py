@@ -60,23 +60,37 @@ def _resolve_safe_storage_dir(
     return cand_real
 
 
+import logging
+import threading
+
+_logger = logging.getLogger("fingerprinting.registry")
+_REGISTRY_THREAD_LOCK = threading.RLock()
+
+
 def _get_sb(db_path: Optional[str] = None):
     if db_path and os.path.abspath(db_path) != os.path.abspath(DEFAULT_DB_PATH):
         return None
     url = (os.environ.get("SUPABASE_URL") or "").strip()
+    if not url or url.startswith("mock"):
+        return None
     key = (
         os.environ.get("SUPABASE_SERVICE_KEY")
         or os.environ.get("SUPABASE_KEY")
-        or os.environ.get("SUPABASE_ANON_KEY")
         or ""
     ).strip()
-    if not url or not key:
-        return None
+    if not key:
+        _logger.error(
+            "SUPABASE_URL is set without SUPABASE_SERVICE_KEY / SUPABASE_KEY (anon key is forbidden in backend registry)."
+        )
+        raise RuntimeError(
+            "FATAL (F-06): SUPABASE_URL configured without SUPABASE_SERVICE_KEY; refusing silent local SQLite split."
+        )
     try:
         from supabase import create_client
         return create_client(url, key)
-    except Exception:
-        return None
+    except Exception as exc:
+        _logger.error("Failed initializing Supabase client in fingerprint_registry: %s", exc)
+        raise RuntimeError(f"Failed initializing Supabase client in fingerprint_registry: {exc}") from exc
 
 
 def ensure_fingerprint_sqlite_tables(db_path: str = DEFAULT_DB_PATH) -> None:
@@ -183,7 +197,7 @@ def ensure_fingerprint_sqlite_tables(db_path: str = DEFAULT_DB_PATH) -> None:
             """
         )
         conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_qfp_batch_seq ON question_fingerprints (batch_id, question_sequence)"
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_qfp_unique_batch_seq ON question_fingerprints (batch_id, question_sequence)"
         )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_qfp_doc ON question_fingerprints (document_fingerprint_id)"
@@ -433,14 +447,44 @@ def get_fingerprint_by_id(fingerprint_id: str, db_path: str = DEFAULT_DB_PATH) -
 
 
 def get_fingerprint_by_prefix(prefix_hex: str, db_path: str = DEFAULT_DB_PATH) -> Optional[Dict[str, Any]]:
-    """Finds a registered fingerprint matching an 88-bit (22-hex) hyphenless UUID prefix."""
+    """Finds a registered fingerprint matching an >=64-bit (16+ hex) hyphenless UUID prefix without row caps (F-10/F-11)."""
     clean = str(prefix_hex or "").replace("-", "").strip().lower()
-    if len(clean) < 16:
+    if len(clean) < 16 or not all(c in "0123456789abcdef" for c in clean):
         return None
-    for item in list_active_fingerprints(db_path=db_path, include_inactive=True, limit=250):
-        fid_hex = str(item.get("fingerprint_id") or "").replace("-", "").strip().lower()
-        if fid_hex.startswith(clean):
-            return item
+    ensure_fingerprint_sqlite_tables(db_path)
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        r = conn.execute(
+            "SELECT * FROM document_fingerprints WHERE lower(replace(fingerprint_id, '-', '')) LIKE ? LIMIT 1",
+            (f"{clean}%",),
+        ).fetchone()
+        if r:
+            return _serialize_fp_row(dict(r))
+    finally:
+        conn.close()
+
+    sb = _get_sb(db_path)
+    if sb is not None:
+        page_size = 1000
+        offset = 0
+        while True:
+            res = (
+                sb.table("document_fingerprints")
+                .select("*")
+                .order("created_at", desc=True)
+                .range(offset, offset + page_size - 1)
+                .execute()
+            )
+            rows = res.data or []
+            for raw in rows:
+                item = _serialize_fp_row(dict(raw))
+                fid_hex = str(item.get("fingerprint_id") or "").replace("-", "").strip().lower()
+                if fid_hex.startswith(clean):
+                    return item
+            if len(rows) < page_size:
+                break
+            offset += page_size
     return None
 
 
@@ -498,11 +542,32 @@ def get_or_create_batch_for_print(
     db_path: str = DEFAULT_DB_PATH,
 ) -> Dict[str, Any]:
     """
-    Implements the batch fingerprint generation rule:
+    Implements the batch fingerprint generation rule atomically under thread lock (F-07):
     - Retrying or resuming an existing uncompleted batch reuses its original fingerprint
       and records a new printing attempt separately.
     - A new intentional submission creates a new unique batch + fingerprint.
     """
+    with _REGISTRY_THREAD_LOCK:
+        return _get_or_create_batch_for_print_locked(
+            job_id=job_id,
+            copies_requested=copies_requested,
+            printer_id=printer_id,
+            operator_id=operator_id,
+            retry_batch_id=retry_batch_id,
+            force_new_batch=force_new_batch,
+            db_path=db_path,
+        )
+
+
+def _get_or_create_batch_for_print_locked(
+    job_id: str,
+    copies_requested: int = 1,
+    printer_id: str = "",
+    operator_id: str = "",
+    retry_batch_id: Optional[str] = None,
+    force_new_batch: bool = False,
+    db_path: str = DEFAULT_DB_PATH,
+) -> Dict[str, Any]:
     existing_batch = None
     if not force_new_batch:
         if retry_batch_id:
@@ -1149,97 +1214,113 @@ def get_or_create_question_fingerprints_for_batch(
     db_path: str = DEFAULT_DB_PATH,
 ) -> List[Dict[str, Any]]:
     """
-    Reuses existing question-level fingerprints when retrying a batch, or creates
-    one unique canonical payload + HMAC record per identifiable question/subquestion.
-    Never stores question plaintext or sensitive data.
+    Atomically reuses existing question-level fingerprints when retrying a batch, or creates
+    one unique canonical payload + HMAC record per identifiable question/subquestion under
+    SQLite BEGIN IMMEDIATE + UNIQUE(batch_id, question_sequence) (F-07).
     """
-    existing = list_question_fingerprints_for_batch(batch_id, db_path=db_path)
-    if existing and len(existing) == len(question_specs):
-        for item in existing:
-            item["hmac"] = compute_question_payload_hmac(item["canonical_payload"], secret=secret)
-        return existing
+    with _REGISTRY_THREAD_LOCK:
+        now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        created_rows: List[Dict[str, Any]] = []
+        sb_rows: List[Dict[str, Any]] = []
 
-    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    created_rows: List[Dict[str, Any]] = []
-    sb_rows: List[Dict[str, Any]] = []
-
-    ensure_fingerprint_sqlite_tables(db_path)
-    conn = sqlite3.connect(db_path)
-    try:
-        for seq_idx, spec in enumerate(question_specs, start=1):
-            qid = str(spec.get("question_id") or spec.get("qid") or f"Q-{seq_idx}").strip()
-            qlabel = str(spec.get("question_label") or f"Q{seq_idx}").strip()
-            payload = create_question_fingerprint_payload(
-                exam_id=exam_id,
-                job_id=job_id,
-                batch_id=batch_id,
-                document_fingerprint_id=document_fingerprint_id,
-                question_id=qid,
-                question_label=qlabel,
-                printer_id=printer_id or "",
-                timestamp=now_iso,
-                version=QUESTION_FP_VERSION,
-            )
-            fp_hash = compute_question_fingerprint_hash(payload)
-            q_hmac = compute_question_payload_hmac(payload, secret=secret)
-            row = {
-                "question_fingerprint_id": payload["question_fingerprint_id"],
-                "document_fingerprint_id": str(document_fingerprint_id),
-                "batch_id": str(batch_id),
-                "job_id": str(job_id),
-                "exam_id": str(exam_id or ""),
-                "question_id": qid,
-                "question_label": qlabel,
-                "question_sequence": int(seq_idx),
-                "printer_id": str(printer_id or ""),
-                "fingerprint_version": QUESTION_FP_VERSION,
-                "fingerprint_hash": fp_hash,
-                "canonical_payload": payload,
-                "created_at": now_iso,
-                "status": "active",
-            }
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO question_fingerprints (
-                    question_fingerprint_id, document_fingerprint_id, batch_id, job_id,
-                    exam_id, question_id, question_label, question_sequence, printer_id,
-                    fingerprint_version, fingerprint_hash, canonical_payload, created_at, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    row["question_fingerprint_id"],
-                    row["document_fingerprint_id"],
-                    row["batch_id"],
-                    row["job_id"],
-                    row["exam_id"],
-                    row["question_id"],
-                    row["question_label"],
-                    row["question_sequence"],
-                    row["printer_id"],
-                    row["fingerprint_version"],
-                    row["fingerprint_hash"],
-                    json.dumps(payload, sort_keys=True),
-                    row["created_at"],
-                    row["status"],
-                ),
-            )
-            sb_rows.append(dict(row))
-            row["hmac"] = q_hmac
-            created_rows.append(row)
-        conn.commit()
-    finally:
-        conn.close()
-
-    sb = _get_sb(db_path)
-    if sb is not None and sb_rows:
+        ensure_fingerprint_sqlite_tables(db_path)
+        conn = sqlite3.connect(db_path, isolation_level=None)
+        conn.row_factory = sqlite3.Row
         try:
-            sb.table("question_fingerprints").upsert(
-                sb_rows, on_conflict="question_fingerprint_id"
-            ).execute()
-        except Exception as e:
-            print(f"[QUESTION FINGERPRINT SUPABASE WARN] {e}")
+            conn.execute("BEGIN IMMEDIATE")
+            cur_rows = conn.execute(
+                "SELECT * FROM question_fingerprints WHERE batch_id = ? ORDER BY question_sequence ASC",
+                (batch_id,),
+            ).fetchall()
+            if cur_rows and len(cur_rows) == len(question_specs):
+                existing = [_serialize_qfp_row(dict(r)) for r in cur_rows]
+                conn.execute("COMMIT")
+                for item in existing:
+                    item["hmac"] = compute_question_payload_hmac(item["canonical_payload"], secret=secret)
+                return existing
 
-    return created_rows
+            for seq_idx, spec in enumerate(question_specs, start=1):
+                qid = str(spec.get("question_id") or spec.get("qid") or f"Q-{seq_idx}").strip()
+                qlabel = str(spec.get("question_label") or f"Q{seq_idx}").strip()
+                payload = create_question_fingerprint_payload(
+                    exam_id=exam_id,
+                    job_id=job_id,
+                    batch_id=batch_id,
+                    document_fingerprint_id=document_fingerprint_id,
+                    question_id=qid,
+                    question_label=qlabel,
+                    printer_id=printer_id or "",
+                    timestamp=now_iso,
+                    version=QUESTION_FP_VERSION,
+                )
+                fp_hash = compute_question_fingerprint_hash(payload)
+                q_hmac = compute_question_payload_hmac(payload, secret=secret)
+                row = {
+                    "question_fingerprint_id": payload["question_fingerprint_id"],
+                    "document_fingerprint_id": str(document_fingerprint_id),
+                    "batch_id": str(batch_id),
+                    "job_id": str(job_id),
+                    "exam_id": str(exam_id or ""),
+                    "question_id": qid,
+                    "question_label": qlabel,
+                    "question_sequence": int(seq_idx),
+                    "printer_id": str(printer_id or ""),
+                    "fingerprint_version": QUESTION_FP_VERSION,
+                    "fingerprint_hash": fp_hash,
+                    "canonical_payload": payload,
+                    "created_at": now_iso,
+                    "status": "active",
+                }
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO question_fingerprints (
+                        question_fingerprint_id, document_fingerprint_id, batch_id, job_id,
+                        exam_id, question_id, question_label, question_sequence, printer_id,
+                        fingerprint_version, fingerprint_hash, canonical_payload, created_at, status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        row["question_fingerprint_id"],
+                        row["document_fingerprint_id"],
+                        row["batch_id"],
+                        row["job_id"],
+                        row["exam_id"],
+                        row["question_id"],
+                        row["question_label"],
+                        row["question_sequence"],
+                        row["printer_id"],
+                        row["fingerprint_version"],
+                        row["fingerprint_hash"],
+                        json.dumps(payload, sort_keys=True),
+                        row["created_at"],
+                        row["status"],
+                    ),
+                )
+                sb_rows.append(dict(row))
+                row["hmac"] = q_hmac
+                created_rows.append(row)
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
+
+        sb = _get_sb(db_path)
+        if sb is not None and sb_rows:
+            try:
+                sb.table("question_fingerprints").upsert(
+                    sb_rows, on_conflict="question_fingerprint_id"
+                ).execute()
+            except Exception as e:
+                _logger.error("Supabase question_fingerprints upsert failed: %s", e)
+                if os.environ.get("STRICT_CLOUD_REGISTRY", "").strip() == "1":
+                    raise
+
+        return created_rows
 
 
 def list_active_question_fingerprints(
@@ -1323,14 +1404,44 @@ def get_question_fingerprint_by_prefix(
     prefix_hex: str,
     db_path: str = DEFAULT_DB_PATH,
 ) -> Optional[Dict[str, Any]]:
-    """Finds a registered question fingerprint matching an >=48-bit (12+ hex, e.g. 14-hex v5 or 22-hex v4) prefix."""
+    """Finds a registered question fingerprint matching an >=56-bit (14+ hex) prefix without row caps (F-10/F-11)."""
     clean = str(prefix_hex or "").replace("-", "").strip().lower()
-    if len(clean) < 12:
+    if len(clean) < 14 or not all(c in "0123456789abcdef" for c in clean):
         return None
-    for item in list_active_question_fingerprints(db_path=db_path, include_inactive=True, limit=1500):
-        qfp_hex = str(item.get("question_fingerprint_id") or "").replace("-", "").strip().lower()
-        if qfp_hex.startswith(clean):
-            return item
+    ensure_fingerprint_sqlite_tables(db_path)
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        r = conn.execute(
+            "SELECT * FROM question_fingerprints WHERE lower(replace(question_fingerprint_id, '-', '')) LIKE ? LIMIT 1",
+            (f"{clean}%",),
+        ).fetchone()
+        if r:
+            return _serialize_qfp_row(dict(r))
+    finally:
+        conn.close()
+
+    sb = _get_sb(db_path)
+    if sb is not None:
+        page_size = 1000
+        offset = 0
+        while True:
+            res = (
+                sb.table("question_fingerprints")
+                .select("*")
+                .order("created_at", desc=True)
+                .range(offset, offset + page_size - 1)
+                .execute()
+            )
+            rows = res.data or []
+            for raw in rows:
+                item = _serialize_qfp_row(dict(raw))
+                qfp_hex = str(item.get("question_fingerprint_id") or "").replace("-", "").strip().lower()
+                if qfp_hex.startswith(clean):
+                    return item
+            if len(rows) < page_size:
+                break
+            offset += page_size
     return None
 
 

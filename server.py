@@ -5111,8 +5111,15 @@ def save_blueprint_endpoint(
     import ingestion as ing
     actor_name = str(coe.get("username") or "COE").strip()
     try:
-        normalized = _pattern_schema.normalize_blueprint_payload(req.blueprint, subject=req.subject)
+        raw_bp = dict(req.blueprint) if isinstance(req.blueprint, dict) else {}
+        if raw_bp.get("is_system_preset") is True:
+            raise HTTPException(status_code=403, detail="Forbidden: is_system_preset cannot be set by clients.")
+        raw_bp["is_system_preset"] = False
+        normalized = _pattern_schema.normalize_blueprint_payload(raw_bp, subject=req.subject)
+        normalized["is_system_preset"] = False
         saved_rec = _db_upsert_blueprint(normalized, subject=req.subject, created_by=actor_name)
+    except HTTPException:
+        raise
     except Exception as ve:
         raise HTTPException(status_code=400, detail=f"Invalid blueprint payload: {ve}")
     try:
@@ -5173,16 +5180,21 @@ def save_blueprint_preset(
     _coe: Dict[str, Any] = Depends(require_coe),
 ):
     """COE-only route: Validates and saves a custom named Paper Pattern preset to Supabase + vault.db."""
+    actor_name = str(_coe.get("username") or "COE").strip()
     try:
         raw = dict(req.blueprint)
+        if raw.get("is_system_preset") is True:
+            raise HTTPException(status_code=403, detail="Forbidden: is_system_preset cannot be set by clients.")
         raw["is_system_preset"] = False
         if not raw.get("pattern_id") or raw.get("pattern_id") in _pattern_schema.SYSTEM_PRESET_IDS:
             slug = re.sub(r"[^a-z0-9]+", "_", str(raw.get("name") or "custom").lower()).strip("_") or "custom"
             raw["pattern_id"] = f"pat_{slug}_{uuid.uuid4().hex[:6]}"
         normalized = _pattern_schema.normalize_blueprint_payload(raw, subject=req.subject)
         normalized["is_system_preset"] = False
-        saved_rec = _db_upsert_blueprint(normalized, subject=req.subject, created_by="COE-CHIEF")
+        saved_rec = _db_upsert_blueprint(normalized, subject=req.subject, created_by=actor_name)
         return {"status": "SUCCESS", "preset": saved_rec, **_get_cloud_sync_status()}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Invalid blueprint preset: {e}")
 
@@ -7576,6 +7588,28 @@ def api_get_fingerprint(
     return {"status": "SUCCESS", **details, "question_fingerprints": qfps}
 
 
+_MAX_FORENSIC_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB hard streamed cap
+
+
+async def _read_upload_with_limit(file: UploadFile, max_bytes: int = _MAX_FORENSIC_UPLOAD_BYTES) -> bytes:
+    """Streams UploadFile in bounded chunks and rejects oversized payloads before full buffering (F-05)."""
+    buf = bytearray()
+    chunk_size = 1024 * 1024
+    while True:
+        chunk = await file.read(chunk_size)
+        if not chunk:
+            break
+        if len(buf) + len(chunk) > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Uploaded file exceeds maximum allowed size ({max_bytes // (1024 * 1024)} MB).",
+            )
+        buf.extend(chunk)
+    if not buf:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    return bytes(buf)
+
+
 @app.post("/api/fingerprints/{fingerprint_id}/embed")
 async def api_embed_fingerprint_into_pdf(
     fingerprint_id: str,
@@ -7599,8 +7633,8 @@ async def api_embed_fingerprint_into_pdf(
     if str(fp_rec.get("status") or "").lower() != "active":
         raise HTTPException(status_code=409, detail=f"Fingerprint '{clean_id}' is '{fp_rec.get('status')}' and cannot be embedded.")
 
-    raw_bytes = await file.read()
-    if not raw_bytes or not raw_bytes.lstrip().startswith(b"%PDF"):
+    raw_bytes = await _read_upload_with_limit(file)
+    if not raw_bytes.lstrip().startswith(b"%PDF"):
         raise HTTPException(status_code=400, detail="Uploaded file must be a valid PDF.")
 
     hmac_hex = _fp_gen.compute_payload_hmac(fp_rec["canonical_payload"])
@@ -7640,20 +7674,27 @@ async def api_forensics_trace(
     persist: bool = Form(True),
     _coe: Dict[str, Any] = Depends(require_coe),
 ):
-    """COE-only route: Uploads a leaked exam image/PDF and runs multi-layer forensic backtracking."""
+    """COE-only route: Uploads a leaked exam image/PDF and runs bounded worker-thread forensic backtracking."""
     from forensics.attribution_engine import run_forensic_trace
     import audit_log as _al
 
-    raw_bytes = await file.read()
+    raw_bytes = await _read_upload_with_limit(file)
+    actor_name = str(_coe.get("username") or investigator_id or "COE-CHIEF").strip()[:80]
     try:
-        report = run_forensic_trace(
-            filename=file.filename or "leaked_document.png",
-            raw_bytes=raw_bytes,
-            investigator_id=(investigator_id or "COE-CHIEF").strip()[:80],
-            enable_experimental_text=bool(enable_experimental_text),
-            db_path=VAULT_DB_PATH,
-            persist=bool(persist),
+        report = await asyncio.wait_for(
+            asyncio.to_thread(
+                run_forensic_trace,
+                filename=file.filename or "leaked_document.png",
+                raw_bytes=raw_bytes,
+                investigator_id=actor_name,
+                enable_experimental_text=bool(enable_experimental_text),
+                db_path=VAULT_DB_PATH,
+                persist=bool(persist),
+            ),
+            timeout=90.0,
         )
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail="Forensic trace timed out processing document.")
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
 
@@ -7718,12 +7759,24 @@ def api_clear_forensic_history(
     verification_status: Optional[str] = None,
     _coe: Dict[str, Any] = Depends(require_coe),
 ):
-    """COE-only route: Deletes stored forensic investigation history (all or filtered by status)."""
+    """COE-only route: Deletes stored forensic investigation history (all or filtered by status) with audit logging."""
+    import audit_log as _al
     from fingerprinting import fingerprint_registry as _fp_reg
     deleted_count = _fp_reg.clear_forensic_investigations(
         verification_status=verification_status or None,
         db_path=VAULT_DB_PATH,
     )
+    try:
+        _al.append_audit_event(
+            "FORENSIC_HISTORY_CLEARED",
+            {
+                "actor": str(_coe.get("username") or "COE"),
+                "verification_status_filter": verification_status or "ALL",
+                "deleted_count": int(deleted_count),
+            },
+        )
+    except Exception:
+        pass
     return {"status": "SUCCESS", "deleted": deleted_count}
 
 
@@ -7742,10 +7795,22 @@ def api_delete_forensic_investigation(
     investigation_id: str,
     _coe: Dict[str, Any] = Depends(require_coe),
 ):
-    """COE-only route: Deletes a single forensic investigation record."""
+    """COE-only route: Deletes a single forensic investigation record with audit logging."""
+    import audit_log as _al
     from fingerprinting import fingerprint_registry as _fp_reg
     clean_id = _validate_investigation_id_param(investigation_id)
     deleted = _fp_reg.delete_forensic_investigation(clean_id, db_path=VAULT_DB_PATH)
+    try:
+        _al.append_audit_event(
+            "FORENSIC_INVESTIGATION_DELETED",
+            {
+                "actor": str(_coe.get("username") or "COE"),
+                "investigation_id": clean_id,
+                "deleted": bool(deleted),
+            },
+        )
+    except Exception:
+        pass
     return {"status": "SUCCESS", "investigation_id": clean_id, "deleted": deleted}
 
 

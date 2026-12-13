@@ -15,10 +15,12 @@ import json
 import re
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 MAX_HEADER_PHOTO_BYTES = 200 * 1024  # 200 KB decoded cap
 MAX_WATERMARK_BYTES = 150 * 1024     # 150 KB decoded cap
+MAX_IMAGE_DIMENSION = 4096
+MAX_IMAGE_PIXELS = 16_000_000
 _DATA_URI_IMG_RE = re.compile(
     r"^data:image/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)$",
     re.IGNORECASE,
@@ -97,8 +99,9 @@ def extract_base64_image_bytes(
     label: str = "header_photo_base64",
 ) -> Optional[bytearray]:
     """
-    Validates a data:image/*;base64,... URI and decodes it strictly into a
-    mutable bytearray in RAM (never touching disk). Returns None if empty.
+    Validates a data:image/*;base64,... URI, checks magic bytes + image dimensions +
+    decompression bomb limits via Pillow, strips EXIF/metadata by re-encoding, and
+    returns a mutable bytearray in RAM. Returns None if empty.
     """
     if not data_uri:
         return None
@@ -110,6 +113,7 @@ def extract_base64_image_bytes(
         raise ValueError(
             f"{label} must be a valid PNG, JPG/JPEG, or WebP base64 data URI."
         )
+    fmt_hint = m.group(1).lower()
     b64_body = re.sub(r"\s+", "", m.group(2))
     try:
         decoded = bytearray(base64.b64decode(b64_body, validate=True))
@@ -120,10 +124,47 @@ def extract_base64_image_bytes(
         raise ValueError(
             f"{label} exceeds {max_bytes // 1024} KB limit ({len(decoded)} bytes decoded)."
         )
-    return decoded
+
+    # Magic-byte & structural Pillow verify() + dimension cap + EXIF stripping (P-02)
+    head = bytes(decoded[:16])
+    is_png = head.startswith(b"\x89PNG\r\n\x1a\n")
+    is_jpeg = head.startswith(b"\xff\xd8\xff")
+    is_webp = head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+    if not (is_png or is_jpeg or is_webp):
+        decoded[:] = b"\x00" * len(decoded)
+        raise ValueError(f"{label} failed image magic-byte validation.")
+
+    import io as _io
+    from PIL import Image as _PilImage
+
+    prev_limit = _PilImage.MAX_IMAGE_PIXELS
+    _PilImage.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+    try:
+        with _PilImage.open(_io.BytesIO(decoded)) as im_check:
+            im_check.verify()
+        with _PilImage.open(_io.BytesIO(decoded)) as im_open:
+            w, h = im_open.size
+            if w <= 0 or h <= 0 or w > MAX_IMAGE_DIMENSION or h > MAX_IMAGE_DIMENSION or (w * h) > MAX_IMAGE_PIXELS:
+                raise ValueError(
+                    f"{label} image dimensions ({w}x{h}) exceed safety limit ({MAX_IMAGE_DIMENSION}px)."
+                )
+            save_fmt = "JPEG" if fmt_hint in ("jpg", "jpeg") else ("WEBP" if fmt_hint == "webp" else "PNG")
+            out_buf = _io.BytesIO()
+            clean_im = im_open.convert("RGB") if save_fmt == "JPEG" else im_open.copy()
+            clean_im.save(out_buf, format=save_fmt)
+            sanitized = bytearray(out_buf.getvalue())
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"{label} failed image decoding/verification: {exc}") from exc
+    finally:
+        decoded[:] = b"\x00" * len(decoded)
+        _PilImage.MAX_IMAGE_PIXELS = prev_limit
+    return sanitized
 
 
 class SubQuestionSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     label: str = Field(..., min_length=1, max_length=12)
     marks: int = Field(..., ge=1, le=100)
 
@@ -137,17 +178,18 @@ class SubQuestionSpec(BaseModel):
 
 
 class QuestionBlockSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     id: str = Field(..., min_length=1, max_length=64)
     question_no: str = Field(..., min_length=1, max_length=32)
     block_type: Literal["SUB_QUESTIONS", "SINGLE_QUESTION", "SHORT_NOTE_GROUP"] = "SUB_QUESTIONS"
-    title: str = Field(default="Answer the following:")
-    attempt_rule: str = Field(default="")
+    title: str = Field(default="Answer the following:", max_length=300)
+    attempt_rule: str = Field(default="", max_length=200)
     allocated_marks: int = Field(..., ge=1, le=500)
     attempt_count: int = Field(default=1, ge=1, le=50)
-    attempt_label: str = Field(default="")
+    attempt_label: str = Field(default="", max_length=200)
     short_note_count: int = Field(default=2, ge=1, le=20)
-    sub_questions: List[SubQuestionSpec] = Field(default_factory=list)
-    topic: Optional[str] = None
+    sub_questions: List[SubQuestionSpec] = Field(default_factory=list, max_length=30)
+    topic: Optional[str] = Field(default=None, max_length=120)
 
     @field_validator("block_type", mode="before")
     @classmethod
@@ -196,24 +238,25 @@ class QuestionBlockSpec(BaseModel):
 
 
 class ExamMetadataSpec(BaseModel):
-    paper_layout_standard: str = "Official Autonomous Paper (A4 Standard)"
+    model_config = ConfigDict(extra="forbid")
+    paper_layout_standard: str = Field(default="Official Autonomous Paper (A4 Standard)", max_length=120)
     duplex_mode: Literal["simplex", "long", "short"] = "simplex"
-    institute_name: Optional[str] = ""
-    exam_title: Optional[str] = ""
-    duration: str = "3 Hours (180 Mins)"
-    department: str = "Information Technology"
-    class_semester: str = "BE / VII"
+    institute_name: Optional[str] = Field(default="", max_length=200)
+    exam_title: Optional[str] = Field(default="", max_length=200)
+    duration: str = Field(default="3 Hours (180 Mins)", max_length=80)
+    department: str = Field(default="Information Technology", max_length=120)
+    class_semester: str = Field(default="BE / VII", max_length=80)
     max_marks: int = Field(default=80, ge=1, le=1000)
-    subject: Optional[str] = None
-    course_code: str = ""
-    division: str = ""
-    exam_date: str = ""
-    time_slot: str = ""
+    subject: Optional[str] = Field(default=None, max_length=120)
+    course_code: str = Field(default="", max_length=64)
+    division: str = Field(default="", max_length=40)
+    exam_date: str = Field(default="", max_length=64)
+    time_slot: str = Field(default="", max_length=64)
     instructions_heading: Literal["N.B.:", "Note :-", "Instructions to Candidates:"] = "Note :-"
     show_question_paper_code_label: bool = False
-    document_control_code: str = ""
-    closing_text: Optional[str] = "-- ALL THE BEST --"
-    center_watermark_base64: Optional[str] = None
+    document_control_code: str = Field(default="", max_length=80)
+    closing_text: Optional[str] = Field(default="-- ALL THE BEST --", max_length=200)
+    center_watermark_base64: Optional[str] = Field(default=None, max_length=350_000)
 
     @field_validator("duplex_mode", mode="before")
     @classmethod
@@ -230,9 +273,14 @@ class ExamMetadataSpec(BaseModel):
     @field_validator("max_marks", mode="before")
     @classmethod
     def _norm_max_marks(cls, v: Any) -> int:
-        if v is None or str(v).strip() == "":
-            return 1
-        return max(1, int(v))
+        if v is None:
+            return 80
+        if isinstance(v, str) and not v.strip():
+            raise ValueError("max_marks cannot be blank.")
+        val = int(v)
+        if val <= 0:
+            raise ValueError(f"max_marks must be a positive integer (>= 1, got {val}).")
+        return val
 
     @field_validator("instructions_heading", mode="before")
     @classmethod
@@ -261,6 +309,7 @@ class ExamMetadataSpec(BaseModel):
 
 
 class LayoutOptionsSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     border_style: Literal["TABLE_GRID", "NO_BORDER"] = "TABLE_GRID"
     show_blooms_column: bool = True
     show_co_column: bool = True
@@ -295,6 +344,7 @@ class LayoutOptionsSpec(BaseModel):
 
 
 class DifficultyDistributionSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     easy_pct: int = Field(default=30, ge=0, le=100)
     medium_pct: int = Field(default=50, ge=0, le=100)
     hard_pct: int = Field(default=20, ge=0, le=100)
@@ -310,18 +360,19 @@ class DifficultyDistributionSpec(BaseModel):
 
 
 class PaperPatternBlueprint(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     pattern_id: str = Field(..., min_length=1, max_length=96)
     name: str = Field(..., min_length=1, max_length=120)
     exam_type: str = Field(default="CUSTOM", min_length=1, max_length=40)
     is_system_preset: bool = False
-    header_photo_base64: Optional[str] = None
+    header_photo_base64: Optional[str] = Field(default=None, max_length=450_000)
     exam_metadata: ExamMetadataSpec = Field(default_factory=ExamMetadataSpec)
-    instructions: List[str] = Field(default_factory=list)
+    instructions: List[str] = Field(default_factory=list, max_length=40)
     layout_options: LayoutOptionsSpec = Field(default_factory=LayoutOptionsSpec)
     difficulty_distribution: DifficultyDistributionSpec = Field(
         default_factory=DifficultyDistributionSpec
     )
-    sections: List[QuestionBlockSpec] = Field(default_factory=list, min_length=1)
+    sections: List[QuestionBlockSpec] = Field(default_factory=list, min_length=1, max_length=40)
 
     @field_validator("header_photo_base64")
     @classmethod
@@ -435,8 +486,12 @@ def derive_difficulty_quota(
 
 
 def canonical_pattern_hash(pattern: Dict[str, Any] | PaperPatternBlueprint) -> str:
-    """Computes canonical SHA-256 hex digest over normalized pattern dict."""
-    raw = pattern.model_dump() if isinstance(pattern, PaperPatternBlueprint) else dict(pattern)
+    """Computes canonical SHA-256 hex digest after normalizing through PaperPatternBlueprint."""
+    if isinstance(pattern, PaperPatternBlueprint):
+        raw = pattern.model_dump()
+    else:
+        clean_in = {k: v for k, v in dict(pattern).items() if k not in ("pattern_hash", "updated_at")}
+        raw = PaperPatternBlueprint.model_validate(clean_in).model_dump()
     clean = {k: v for k, v in raw.items() if k not in ("pattern_hash", "updated_at")}
     payload = json.dumps(clean, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
@@ -827,7 +882,7 @@ def normalize_blueprint_payload(
         and raw["sections"]
         and any(k in raw["sections"][0] for k in ("sub_questions", "block_type", "question_no"))
     ):
-        candidate = copy.deepcopy(raw)
+        candidate = {k: v for k, v in copy.deepcopy(raw).items() if k not in ("pattern_hash", "updated_at")}
         candidate.setdefault(
             "pattern_id",
             f"pat_custom_{hashlib.sha256(str(subject or 'custom').encode('utf-8')).hexdigest()[:8]}",

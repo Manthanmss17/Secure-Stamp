@@ -183,10 +183,53 @@ def run_forensic_trace(
     investigation_id = f"INV-{uuid.uuid4().hex[:12].upper()}"
     created_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
-    ctype = "application/pdf" if upload_info["file_type"] == "pdf" else f"image/{upload_info['file_type']}"
-    storage_ref = store_forensic_upload(investigation_id, upload_info["safe_filename"], raw_bytes, content_type=ctype)
-
+    # Decode & validate pages strictly BEFORE writing evidence artifact to storage (F-08)
     pages_bgr, _ = load_pages_as_bgr(raw_bytes, upload_info["file_type"])
+    ctype = "application/pdf" if upload_info["file_type"] == "pdf" else f"image/{upload_info['file_type']}"
+    storage_ref = (
+        store_forensic_upload(investigation_id, upload_info["safe_filename"], raw_bytes, content_type=ctype)
+        if persist
+        else ""
+    )
+
+    try:
+        return _run_forensic_trace_pipeline(
+            investigation_id=investigation_id,
+            created_at=created_at,
+            upload_info=upload_info,
+            storage_ref=storage_ref,
+            pages_bgr=pages_bgr,
+            raw_bytes=raw_bytes,
+            investigator_id=investigator_id,
+            enable_experimental_text=enable_experimental_text,
+            secret=secret,
+            db_path=db_path,
+            persist=persist,
+        )
+    except Exception:
+        if persist:
+            try:
+                from fingerprinting.fingerprint_registry import _cleanup_investigation_storage
+                _cleanup_investigation_storage(investigation_id)
+            except Exception:
+                pass
+        raise
+
+
+def _run_forensic_trace_pipeline(
+    *,
+    investigation_id: str,
+    created_at: str,
+    upload_info: Dict[str, Any],
+    storage_ref: str,
+    pages_bgr: List[Any],
+    raw_bytes: bytes,
+    investigator_id: str,
+    enable_experimental_text: Optional[bool],
+    secret: Optional[bytes],
+    db_path: str,
+    persist: bool,
+) -> Dict[str, Any]:
     preprocessed_pages = [preprocess_page(p) for p in pages_bgr]
     quality_summary = [
         {"page": idx + 1, **pp["quality"], "steps": pp["preprocessing_steps"]}
@@ -303,20 +346,17 @@ def run_forensic_trace(
         details = get_batch_with_job_details(fingerprint_id=text_res["recovered_fingerprint_id"], db_path=db_path)
         if details and details.get("fingerprint"):
             fp_rec_t = details["fingerprint"]
-            if str(fp_rec_t.get("status") or "").lower() == "active":
-                cp_t = fp_rec_t.get("canonical_payload")
-                hm_t = compute_payload_hmac(cp_t, secret=secret) if cp_t else ""
-                if cp_t and verify_payload_hmac(cp_t, hm_t, secret=secret):
-                    batch_match = {
-                        "matched": True,
-                        "primary_match": details,
-                        "candidates": [details],
-                        "agreement": False,
-                        "conflict": False,
-                        "matched_questions": [],
-                    }
-                    primary = details
-                    primary_fp = fp_rec_t
+            if use_text and str(fp_rec_t.get("status") or "").lower() == "active" and fp_rec_t.get("canonical_payload"):
+                batch_match = {
+                    "matched": True,
+                    "primary_match": details,
+                    "candidates": [details],
+                    "agreement": False,
+                    "conflict": False,
+                    "matched_questions": [],
+                }
+                primary = details
+                primary_fp = fp_rec_t
             else:
                 text_verified = False
         else:
