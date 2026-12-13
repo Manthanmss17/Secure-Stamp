@@ -140,7 +140,7 @@ class TestPrintResilience(unittest.TestCase):
                 bp["exam_metadata"]["paper_layout_standard"] = "A4"
                 bp["exam_metadata"]["duplex_mode"] = "long"
                 r_prov = client.post(
-                    "/admin/provision/provision",
+                    "/admin/print-jobs",
                     headers=coe_hdr,
                     json={
                         "assigned_operator": "op_dev",
@@ -264,7 +264,7 @@ class TestPrintResilience(unittest.TestCase):
 
                 bp = {p["pattern_id"]: p for p in pattern_schema.get_system_presets()}["pat_ia_20m"]
                 r_prov = client.post(
-                    "/admin/provision/provision",
+                    "/admin/print-jobs",
                     headers=coe_hdr,
                     json={
                         "assigned_operator": "op_pwr",

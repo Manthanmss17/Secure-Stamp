@@ -93,7 +93,7 @@ class TestInstituteAdminGovernance(unittest.TestCase):
                     ("POST", "/api/v1/confirm-vault", {"json": {"questions": [{"content": "Q1"}], "subject": "General", "verified": True}}),
                     ("POST", "/api/v1/fetch-paper", {"json": {"subject": "General", "total_questions": 2}}),
                     ("GET", "/api/v1/supabase-vault/questions", {}),
-                    ("POST", "/api/v1/simulate-edge-print", {"json": {"subject": "General", "total_marks": 20}}),
+                    ("POST", "/admin/print-jobs", {"json": {"assigned_operator": "op_x", "subject": "General", "total_questions": 2}}),
                     ("POST", "/api/v1/operator/jobs/JOB-FAKE-1/preflight", {"json": {"password": "pw"}}),
                     ("POST", "/api/v1/operator/jobs/JOB-FAKE-1/print", {"json": {"password": "pw"}}),
                     ("GET", "/api/v1/papers/preview-status", {}),

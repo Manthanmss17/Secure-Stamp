@@ -86,7 +86,7 @@ class TestAuthRoutesAndIdor(unittest.TestCase):
             ("GET", "/api/v1/entropy", {}),
             ("POST", "/api/v1/fetch-paper", {"json": {"subject": "CS", "total_marks": 20}}),
             ("GET", "/api/v1/vault-stats", {}),
-            ("POST", "/api/v1/ingest", {"json": {"pin": "secretpin"}}),
+            ("GET", "/admin/vault-topics", {}),
             ("POST", "/api/v1/upload-paper", {"files": {"file": ("x.txt", b"Q1", "text/plain")}}),
             ("POST", "/api/v1/ingest-text", {"json": {"content": "Q1. What is AES?"}}),
             ("POST", "/api/v1/preview-questions", {"json": {"content": "Q1. What is AES?"}}),

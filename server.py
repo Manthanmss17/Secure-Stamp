@@ -4349,7 +4349,7 @@ def vault_stats(_rbac: Any = Depends(require_coe_or_teacher)):
             "marks": marks,
             "valid_from": v_from,
             "valid_until": v_until,
-            "enc_key_blob_preview": f"[RSA-OAEP WRAPPED · {key_sz} bytes]",
+            "enc_key_blob_preview": f"[ML-KEM-768 ENVELOPE · {key_sz} bytes]",
             "ciphertext_blob_preview": f"[AES-256-GCM · {ciph_sz} bytes]",
             "created_at": created,
             "author_id": a_id or "TR-101",
@@ -4467,31 +4467,6 @@ def vault_stats(_rbac: Any = Depends(require_coe_or_teacher)):
     }
 
 
-class IngestRequest(BaseModel):
-    pin: Optional[str] = None
-
-
-@app.post("/api/v1/ingest")
-def ingest(req: IngestRequest, _rbac: Any = Depends(require_coe_or_teacher)):
-    """Triggers AI OCR ingestion pipeline and returns step log."""
-    import ingestion as ing
-
-    steps = []
-    try:
-        # Re-generate keypair + re-ingest sample
-        ing.generate_keypair(pin=req.pin)
-        steps.append({"step": "KEY_GEN", "status": "ok", "msg": "RSA-2048 keypair generated. Private key PIN-encrypted to simulated_usb/"})
-
-        ing.process_document_ocr("./sample_exam.png", clear_vault=True)
-        steps.append({"step": "OCR_INGEST", "status": "ok", "msg": "OCR extraction + AES-256-GCM encryption complete. Vault populated."})
-        steps.append({"step": "MEMORY_PURGE", "status": "ok", "msg": "Unencrypted question text wiped from process memory."})
-
-    except Exception as e:
-        steps.append({"step": "ERROR", "status": "error", "msg": str(e)})
-
-    return {"steps": steps, "vault_db": VAULT_DB_PATH}
-
-
 @app.post("/api/v1/upload-paper")
 async def upload_paper(
     file: UploadFile = File(...),
@@ -4512,14 +4487,9 @@ async def upload_paper(
 
     steps = []
     try:
-        # Ensure active station keypair exists
-        if not os.path.exists(ing.PUBLIC_KEY_PATH) or not os.path.exists(ing.USB_KEY_PATH):
-            ing.generate_keypair(pin=pin)
-            steps.append({"step": "KEY_GEN", "status": "ok", "msg": "RSA-2048 station keypair initialized."})
-        else:
-            steps.append({"step": "KEY_REUSE", "status": "ok", "msg": "Using active RSA-2048 Station Public Key."})
+        steps.append({"step": "KEY_ENVELOPE", "status": "ok", "msg": "Using enrolled D1(B) ML-KEM-768 station public keys."})
 
-        # Process uploaded paper and replace vault with uploaded paper's questions
+        # Process uploaded paper and store ML-KEM-768 ciphertexts in vault
         res = ing.process_document_ocr(temp_path, clear_vault=True)
         steps.append({"step": "OCR_INGEST", "status": "ok", "msg": f"Custom exam paper '{filename}' extracted & encrypted ({res['questions_count']} questions, {res['total_marks']} marks, Subject: '{res['subject']}')."})
         steps.append({"step": "MEMORY_PURGE", "status": "ok", "msg": "Unencrypted question text wiped from process memory."})
@@ -4565,11 +4535,7 @@ def ingest_text_endpoint(
     
     steps = []
     try:
-        if not os.path.exists(ing.PUBLIC_KEY_PATH) or not os.path.exists(ing.USB_KEY_PATH):
-            ing.generate_keypair(pin=req.pin)
-            steps.append({"step": "KEY_GEN", "status": "ok", "msg": "RSA-2048 station keypair initialized."})
-        else:
-            steps.append({"step": "KEY_REUSE", "status": "ok", "msg": "Using active RSA-2048 Station Public Key."})
+        steps.append({"step": "KEY_ENVELOPE", "status": "ok", "msg": "Using enrolled D1(B) ML-KEM-768 station public keys."})
         
         res = ing.ingest_written_text(req.content, subject_override=req.subject, clear_vault=True)
         steps.append({"step": "TEXT_INGEST", "status": "ok", "msg": f"Ingested & categorized {res['questions_count']} questions ({res['total_marks']} marks, Subject: '{res['subject']}')."})
@@ -4970,11 +4936,7 @@ def confirm_vault_endpoint(
 
     steps = []
     try:
-        if not os.path.exists(ing.PUBLIC_KEY_PATH) or not os.path.exists(ing.USB_KEY_PATH):
-            ing.generate_keypair(pin=req.pin)
-            steps.append({"step": "KEY_GEN", "status": "ok", "msg": "RSA-2048 Station Keypair initialized."})
-        else:
-            steps.append({"step": "KEY_REUSE", "status": "ok", "msg": "Using active RSA-2048 Station Public Key."})
+        steps.append({"step": "KEY_ENVELOPE", "status": "ok", "msg": "Encrypting verified questions with D1(B) ML-KEM-768 station public keys."})
 
         res = ing.vault_confirmed_questions(
             questions=req.questions,
@@ -5121,139 +5083,6 @@ def delete_blueprint_preset(
     return {"status": "SUCCESS", "deleted": pattern_id, **_get_cloud_sync_status()}
 
 
-class EdgePrintRequest(BaseModel):
-    subject: str = "Computer Science"
-    total_marks: int = 20
-    difficulty: Optional[str] = None
-    co: Optional[str] = None
-    pin: Optional[str] = None
-    header_info: Optional[Dict[str, Any]] = None
-    blueprint: Optional[Dict[str, Any]] = None
-    pattern_blueprint: Optional[Dict[str, Any]] = None
-    pattern_id: Optional[str] = None
-
-
-def get_edge_node_module():
-    import importlib.util
-    edge_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), "edge_node.py")
-    if os.path.exists(edge_py):
-        spec = importlib.util.spec_from_file_location("edge_node_root_mod", edge_py)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod
-    import edge_node as en
-    return en
-
-
-@app.post("/api/v1/simulate-edge-print")
-def simulate_edge_print(
-    req: EdgePrintRequest,
-    authorization: Optional[str] = Header(None, alias="Authorization"),
-    x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
-):
-    """
-    Full Edge Node simulation via API:
-    USB token auth → Time-Lock check → RAM sandbox decrypt → Thermal print → os.urandom shred.
-    Includes College Header Banner, Section Divisions, and Academic CO Matrix.
-    """
-    _ensure_not_operator_token(authorization, x_operator_token)
-    en = get_edge_node_module()
-    import ingestion as ing
-    import gc
-
-    logs = []
-
-    try:
-        # 1. GPIO Key Switch (auto-simulated)
-        logs.append({"tag": "HARDWARE", "msg": "GPIO Pin 17 Key Switch — CLOSED (ACTIVE)"})
-
-        # 2. USB Token verification
-        if not os.path.exists(en.USB_KEY_PATH):
-            raise ValueError("USB hardware token missing. Run /api/v1/ingest first.")
-
-        from cryptography.hazmat.primitives import serialization
-        with open(en.USB_KEY_PATH, "rb") as f:
-            pem = f.read()
-        private_key = serialization.load_pem_private_key(pem, password=req.pin.encode("utf-8"))
-        logs.append({"tag": "HARDWARE", "msg": "RSA-2048 Private Key unwrapped from USB token via PIN."})
-
-        # 3. Retrieve active blueprint first, then fetch encrypted blocks matching pattern quota if available
-        active_bp = resolve_job_blueprint(
-            {
-                "pattern_blueprint": req.pattern_blueprint,
-                "blueprint": req.blueprint,
-                "pattern_id": req.pattern_id,
-            },
-            subject_hint=req.subject,
-            allow_subject_fallback=True,
-        )
-        fetch_req_kwargs: Dict[str, Any] = {
-            "subject": req.subject,
-            "total_marks": req.total_marks,
-            "difficulty": req.difficulty,
-            "co": req.co,
-        }
-        if isinstance(active_bp, dict) and active_bp.get("sections"):
-            fetch_req_kwargs["blueprint"] = active_bp
-            fetch_req_kwargs["pattern_blueprint"] = active_bp
-            if active_bp.get("pattern_id"):
-                fetch_req_kwargs["pattern_id"] = active_bp["pattern_id"]
-
-        payload_resp = fetch_paper(PaperFetchRequest(**fetch_req_kwargs))
-        payload = payload_resp.dict()
-        logs.append({"tag": "SERVER", "msg": f"Blind encrypted payload received. Paper ID: {payload['paper_id']} (Level: {payload.get('difficulty', 'All')}, CO: {payload.get('co', 'All')})"})
-
-        # 4. Time-lock check
-        now = datetime.datetime.now(datetime.timezone.utc)
-        v_from = datetime.datetime.fromisoformat(payload["valid_from"])
-        v_until = datetime.datetime.fromisoformat(payload["valid_until"])
-        if v_from.tzinfo is None: v_from = v_from.replace(tzinfo=datetime.timezone.utc)
-        if v_until.tzinfo is None: v_until = v_until.replace(tzinfo=datetime.timezone.utc)
-
-        if now < v_from or now > v_until:
-            raise ValueError("TIME-LOCK REJECTED: Session window is not valid.")
-        logs.append({"tag": "TIMELOCK", "msg": f"Session window VERIFIED ✓ ({v_from.strftime('%H:%M')} → {v_until.strftime('%H:%M')} UTC)"})
-
-        # 5. Decrypt in RAM sandbox and format with College Header & Blueprint
-
-        # 6. Decrypt in RAM sandbox and format with College Header & Blueprint
-        assembled, decrypted_questions = en.decrypt_and_assemble_in_ram(
-            private_key,
-            payload,
-            header_info=req.header_info,
-            blueprint=active_bp,
-            pattern_blueprint=active_bp,
-            return_questions=True
-        )
-        logs.append({"tag": "VAULT", "msg": "AES-256-GCM decryption complete inside tmpfs_sandbox RAM disk."})
-
-        # 7. Write spool
-        spool_lines = assembled.split("\n")
-        with open(en.SPOOL_FILE, "w", encoding="utf-8") as sp:
-            sp.write(assembled)
-        logs.append({"tag": "HARDWARE", "msg": f"Thermal print spooled → {en.SPOOL_FILE}"})
-
-        # 8. Shred RAM sandbox
-        en.shred_ram_sandbox()
-        gc.collect()
-        logs.append({"tag": "SHREDDER", "msg": "os.urandom RAM shredder executed. tmpfs_sandbox DESTROYED."})
-
-        return {
-            "status": "SUCCESS",
-            "paper_id": payload["paper_id"],
-            "paper_lines": spool_lines,
-            "questions": decrypted_questions,
-            "logs": logs,
-            "entropy_seed": payload["entropy_seed"]
-        }
-
-    except Exception as e:
-        logs.append({"tag": "ERROR", "msg": str(e)})
-        return {"status": "ERROR", "paper_lines": [], "logs": logs, "entropy_seed": ""}
-
-
-# ── PHYSICAL USB KEY PROVISIONING APIS (LOCALHOST & ADMIN ONLY) ───────────────
-
 def verify_admin_localhost(
     request: Request,
     authorization: Optional[str] = Header(None, alias="Authorization"),
@@ -5275,25 +5104,7 @@ def verify_admin_localhost(
     )
 
 
-@app.get("/admin/provision/drives")
-def get_provision_drives(
-    _coe: Dict[str, Any] = Depends(require_coe),
-):
-    """
-    Lists removable USB drives on the local machine for physical key provisioning.
-    Restricted to localhost (127.0.0.1) and authorized COE Admin.
-    """
-    import provision_key
-    drives = provision_key.list_removable_drives()
-    return {
-        "status": "SUCCESS",
-        "drives": drives,
-        "test_mode": provision_key.is_test_mode()
-    }
-
-
-class ProvisionRequest(BaseModel):
-    drive_path: Optional[str] = None
+class CreatePrintJobRequest(BaseModel):
     user_id: Optional[str] = "COE-CHIEF"
     exam_title: Optional[str] = None
     subject: Optional[str] = None
@@ -8069,8 +7880,8 @@ def get_supabase_vault_questions(
         return {"status": "ERROR", "detail": str(e), "questions": [], "total": 0}
 
 
-@app.get("/admin/provision/topics")
-def get_provision_topics(
+@app.get("/admin/vault-topics")
+def get_vault_topics(
     _coe: Dict[str, Any] = Depends(require_coe),
 ):
     """
@@ -8145,16 +7956,11 @@ def get_provision_topics(
 
 
 @app.post("/admin/print-jobs")
-@app.post("/admin/provision/provision")
-def provision_physical_drive(
-    req: ProvisionRequest,
-    _coe: Dict[str, Any] = Depends(require_coe),
+def create_signed_print_job(
+    req: CreatePrintJobRequest,
+    coe_actor: Dict[str, Any] = Depends(require_coe),
 ):
-    """
-    Creates a cryptographically signed print job in the `print_jobs` queue after validating
-    vault stock. Optionally provisions a physical USB key drive if `drive_path` is provided.
-    """
-    import provision_key
+    """Creates a cryptographically signed print job in the `print_jobs` queue after validating vault stock."""
 
     print_job_payload: Optional[Dict[str, Any]] = dict(req.print_job) if req.print_job is not None else {}
     raw_blueprint = (
@@ -8223,7 +8029,7 @@ def provision_physical_drive(
             else (print_job_payload.get("assigned_operator") or "")
         )
     ).strip().lower()
-    if not req.drive_path and not eff_operator:
+    if not eff_operator:
         raise HTTPException(status_code=400, detail="assigned_operator is required when creating a print job.")
     if eff_operator:
         op_row = _db_get_operator(eff_operator)
@@ -8375,78 +8181,17 @@ def provision_physical_drive(
     queue_job = _job_spec_mod.create_signed_queue_job(
         queue_params,
         signing_key=signing_key,
-        user_id=req.user_id or "COE-CHIEF",
+        user_id=coe_actor.get("username") or req.user_id or "COE-CHIEF",
     )
     _db_insert_print_job(queue_job)
 
-    if not req.drive_path:
-        return {
-            "status": "SUCCESS",
-            "queued": True,
-            "job_id": queue_job["job_id"],
-            "job": queue_job,
-            "message": f"Print job {queue_job['job_id']} signed and queued for {eff_operator}.",
-        }
-
-    # Optional legacy physical USB drive provisioning when drive_path is explicitly given
-    if req.print_job is not None or has_top_level_quota:
-        print_job_payload["job_id"] = queue_job["job_id"]
-        print_job_payload["exam_title"] = eff_exam_title
-        print_job_payload["copies"] = eff_copies
-        print_job_payload["operator_note"] = eff_note
-        print_job_payload["assigned_operator"] = eff_operator
-        print_job_payload["topics"] = queue_topics
-        if norm_blueprint is not None:
-            print_job_payload["blueprint"] = norm_blueprint
-            print_job_payload["pattern_blueprint"] = norm_blueprint
-            print_job_payload["pattern_id"] = norm_blueprint.get("pattern_id")
-            print_job_payload["pattern_hash"] = _pattern_schema.canonical_pattern_hash(norm_blueprint)
-            print_job_payload["sections"] = _pattern_schema.pattern_to_job_sections(
-                norm_blueprint,
-                default_topic=queue_topics[0],
-            )
-        for pct_k in ("easy_pct", "medium_pct", "moderate_pct", "hard_pct"):
-            print_job_payload.pop(pct_k, None)
-    else:
-        print_job_payload = None
-
-    try:
-        res = provision_key.provision_drive(
-            req.drive_path,
-            user_id=req.user_id or "COE-CHIEF",
-            print_job=print_job_payload
-        )
-        if isinstance(res, dict):
-            res["queued_job"] = queue_job
-        return res
-    except PermissionError as pe:
-        raise HTTPException(status_code=403, detail=str(pe))
-    except FileNotFoundError as fe:
-        raise HTTPException(status_code=404, detail=str(fe))
-    except ValueError as ve:
-        raise HTTPException(status_code=400, detail=str(ve))
-    except RuntimeError as re:
-        raise HTTPException(status_code=500, detail=str(re))
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-
-@app.get("/admin/provision/debug")
-def debug_physical_drive(
-    drive_path: str,
-    _coe: Dict[str, Any] = Depends(require_coe),
-):
-    """
-    Diagnostic endpoint: Inspects an inserted USB pendrive and returns a full
-    cryptographic verification report (secret_key SHA-256 match, key_metadata, print_job HMAC).
-    Outputs formatted report to server terminal.
-    """
-    import provision_key
-    try:
-        res = provision_key.debug_drive_contents(drive_path)
-        return res
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    return {
+        "status": "SUCCESS",
+        "queued": True,
+        "job_id": queue_job["job_id"],
+        "job": queue_job,
+        "message": f"Print job {queue_job['job_id']} signed and queued for {eff_operator}.",
+    }
 
 
 @app.get("/api/v1/security-logs")

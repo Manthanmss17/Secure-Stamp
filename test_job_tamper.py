@@ -238,7 +238,7 @@ def test_queue_job_tamper_and_rbac():
 
             # Queue 1 job for op_alpha and 1 job for op_beta (no USB drive_path!)
             p1 = client.post(
-                "/admin/provision/provision",
+                "/admin/print-jobs",
                 headers=coe_hdr,
                 json={
                     "exam_title": "SEM-V ALGORITHMS MIDTERM",
@@ -259,7 +259,7 @@ def test_queue_job_tamper_and_rbac():
             import time
             time.sleep(1.05)
             p2 = client.post(
-                "/admin/provision/provision",
+                "/admin/print-jobs",
                 headers=coe_hdr,
                 json={
                     "exam_title": "OTHER OPERATOR EXAM",
@@ -290,7 +290,7 @@ def test_queue_job_tamper_and_rbac():
                 ("GET", "/api/v1/supabase-vault/questions", {}),
                 ("GET", "/admin/operators", {}),
                 ("POST", "/admin/operators", {"json": {"username": "x", "password": "pw123"}}),
-                ("POST", "/admin/provision/provision", {"json": {"assigned_operator": "op_alpha"}}),
+                ("POST", "/admin/print-jobs", {"json": {"assigned_operator": "op_alpha"}}),
                 ("POST", "/api/v1/preview-questions", {"json": {"raw_text": "Q1", "subject": "General"}}),
             ]:
                 resp = client.request(method, path, headers=op_headers, **kwargs)

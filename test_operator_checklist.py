@@ -244,7 +244,7 @@ class TestOperatorChecklist(unittest.TestCase):
 
                 bp = {p["pattern_id"]: p for p in pattern_schema.get_system_presets()}["pat_ia_20m"]
                 r_prov = client.post(
-                    "/admin/provision/provision",
+                    "/admin/print-jobs",
                     headers=coe_hdr,
                     json={
                         "assigned_operator": "op_chk",

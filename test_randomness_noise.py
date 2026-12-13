@@ -334,7 +334,7 @@ def test_print_endpoint_noise_audit_and_fail_closed():
                 return res
             server._db_get_operator = _wrapped_get_op_noise
             j_res = client.post(
-                "/admin/provision/provision",
+                "/admin/print-jobs",
                 headers=coe_hdr,
                 json={
                     "exam_title": "NOISE HEALTH AUDIT TEST",

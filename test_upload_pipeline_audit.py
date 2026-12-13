@@ -111,12 +111,11 @@ class TestUploadPipelineAuditFixes(unittest.TestCase):
             "is_duplicate": False,
         }]
 
-        with patch.object(ingestion, "vault_confirmed_questions", side_effect=RuntimeError("Disk write failure")), \
-             patch("os.path.exists", return_value=True):
+        with patch.object(ingestion, "vault_confirmed_questions", side_effect=RuntimeError("Disk write failure")):
             r_err = self.client.post(
                 "/api/v1/confirm-vault",
                 headers=self.teacher_headers,
-                json={"questions": sample_qs, "subject": "DBMS", "pin": "test-ephemeral-pin", "verified": True},
+                json={"questions": sample_qs, "subject": "DBMS", "verified": True},
             )
             self.assertEqual(r_err.status_code, 500, r_err.text)
 

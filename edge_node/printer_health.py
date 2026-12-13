@@ -306,19 +306,27 @@ def evaluate_mid_print_ram() -> Dict[str, Any]:
 
 
 def _enumerate_processes() -> List[Dict[str, Any]]:
-    """Enumerates running processes via psutil, falling back to Windows tasklist CSV."""
+    """Enumerates running processes (with exe path and parent PID telemetry when available)."""
     procs: List[Dict[str, Any]] = []
     if psutil is not None:
-        for p in psutil.process_iter(["pid", "name", "memory_info"]):
+        for p in psutil.process_iter(["pid", "ppid", "name", "exe", "memory_info"]):
             try:
                 info = p.info
                 pid = int(info.get("pid") or 0)
+                ppid = int(info.get("ppid") or 0)
                 name = str(info.get("name") or "").strip()
+                exe_path = str(info.get("exe") or "").strip()
                 if not name or pid <= 0:
                     continue
                 mi = info.get("memory_info")
                 rss_mb = (mi.rss / (1024.0 * 1024.0)) if mi else 0.0
-                procs.append({"pid": pid, "name": name, "memory_mb": round(rss_mb, 1)})
+                procs.append({
+                    "pid": pid,
+                    "ppid": ppid,
+                    "name": name,
+                    "exe_path": exe_path,
+                    "memory_mb": round(rss_mb, 1),
+                })
             except Exception:
                 continue
         if procs:
@@ -380,7 +388,9 @@ def scan_background_apps() -> Dict[str, Any]:
 
     for proc in _enumerate_processes():
         pid = int(proc.get("pid") or 0)
+        ppid = int(proc.get("ppid") or 0)
         name = str(proc.get("name") or "").strip()
+        exe_path = str(proc.get("exe_path") or "").strip()
         lower = name.lower()
         mem_mb = round(float(proc.get("memory_mb") or 0.0), 1)
 
@@ -391,7 +401,9 @@ def scan_background_apps() -> Dict[str, Any]:
         if lower in REMOTE_SESSION_TOOLS:
             entry = {
                 "pid": pid,
+                "ppid": ppid,
                 "name": name,
+                "exe_path": exe_path,
                 "memory_mb": mem_mb,
                 "category": "REMOTE_SESSION",
                 "auto_stoppable": False,
@@ -401,7 +413,9 @@ def scan_background_apps() -> Dict[str, Any]:
         elif lower in CAPTURE_OVERLAY_APPS:
             entry = {
                 "pid": pid,
+                "ppid": ppid,
                 "name": name,
+                "exe_path": exe_path,
                 "memory_mb": mem_mb,
                 "category": "CAPTURE_OVERLAY",
                 "auto_stoppable": True,
@@ -412,7 +426,9 @@ def scan_background_apps() -> Dict[str, Any]:
             if mem_mb >= HIGH_RAM_THRESHOLD_MB:
                 entry = {
                     "pid": pid,
+                    "ppid": ppid,
                     "name": name,
+                    "exe_path": exe_path,
                     "memory_mb": mem_mb,
                     "category": "HEAVY_APP",
                     "auto_stoppable": False,
@@ -421,7 +437,9 @@ def scan_background_apps() -> Dict[str, Any]:
         elif lower in HEAVY_BACKGROUND_APPS:
             entry = {
                 "pid": pid,
+                "ppid": ppid,
                 "name": name,
+                "exe_path": exe_path,
                 "memory_mb": mem_mb,
                 "category": "HEAVY_APP",
                 "auto_stoppable": True,
@@ -430,7 +448,9 @@ def scan_background_apps() -> Dict[str, Any]:
         elif mem_mb >= HIGH_RAM_THRESHOLD_MB:
             entry = {
                 "pid": pid,
+                "ppid": ppid,
                 "name": name,
+                "exe_path": exe_path,
                 "memory_mb": mem_mb,
                 "category": "HEAVY_APP",
                 "auto_stoppable": False,
@@ -948,10 +968,54 @@ def purge_printer_spooler(printer_name: Optional[str] = None) -> Dict[str, Any]:
     }
 
 
+def classify_printer_transport(
+    printer_name: str,
+    port_name: str,
+    *,
+    is_shared: bool = False,
+) -> Dict[str, Any]:
+    """Classify physical printer transport channel and shared-queue risk (Section 3)."""
+    pn = str(printer_name or "").strip()
+    pt = str(port_name or "").strip()
+    pt_lower = pt.lower()
+    pn_lower = pn.lower()
+    shared_queue = bool(is_shared or pt.startswith("\\\\") or pn_lower.startswith("\\\\"))
+
+    if shared_queue:
+        t_type = "SHARED_QUEUE"
+    elif "usb" in pt_lower or pt_lower.startswith("usb"):
+        t_type = "USB"
+    elif pt_lower.startswith("https://") or ":631" in pt_lower or "ipps" in pt_lower:
+        t_type = "IPPS"
+    elif pt_lower.startswith("http://") or "ipp" in pt_lower:
+        t_type = "IPP"
+    elif pt_lower.startswith("ip_") or re.search(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", pt):
+        t_type = "TCP_9100"
+    elif pt_lower.startswith("wsd-") or pt_lower.startswith("cnmf") or pt_lower.startswith("hp"):
+        t_type = "TCP_9100"
+    elif pt:
+        t_type = "LOCAL_PORT"
+    else:
+        t_type = "UNKNOWN"
+
+    return {
+        "transport_type": t_type,
+        "port_name": pt,
+        "is_shared_queue": shared_queue,
+        "requires_coe_approval": shared_queue,
+        "recommendation": (
+            "Shared Windows queues retain server-side spool copies; block or obtain explicit COE approval."
+            if shared_queue
+            else ("Direct USB cable recommended." if t_type == "USB" else "Use isolated exam VLAN and IPPS where supported.")
+        ),
+    }
+
+
 def check_printer_hardware(
     printer_name: Optional[str] = None,
     required_sheets: int = 1,
     expected_paper_size: str = "A4",
+    allow_shared_queue: bool = False,
 ) -> Dict[str, Any]:
     """
     Inspects Windows Spooler bitmasks, Zero-Spooler-Retention Attributes
@@ -1023,6 +1087,12 @@ def check_printer_hardware(
     network_online = p_info.get("network_online")
     direct_mode = bool(p_info.get("direct_mode", bool(attributes & PRINTER_ATTRIBUTE_DIRECT)))
     p_name = str(p_info.get("printer_name") or printer_name or "Default Printer")
+    port_name_str = str(p_info.get("port_name") or "")
+    transport_info = classify_printer_transport(
+        p_name,
+        port_name_str,
+        is_shared=bool(attributes & 0x00000008),  # PRINTER_ATTRIBUTE_SHARED
+    )
 
     # Attempt safe automatic remediation if PRINTER_ATTRIBUTE_KEEPPRINTEDJOBS is set
     if keep_printed_jobs_enabled and os.name == "nt":
@@ -1059,6 +1129,8 @@ def check_printer_hardware(
         spooler_block_flags.append("NETWORK_UNREACHABLE")
     if keep_printed_jobs_enabled:
         spooler_block_flags.append("KEEP_PRINTED_JOBS_ENABLED")
+    if transport_info["requires_coe_approval"] and not allow_shared_queue:
+        spooler_block_flags.append("SHARED_QUEUE_REQUIRES_COE_APPROVAL")
     paper_size_ok = paper_size == exp_devmode_size
 
     if spooler_block_flags:
@@ -1168,7 +1240,7 @@ def check_printer_hardware(
                 "summary": "Confirm black toner / ink cartridge level before printing",
             }
 
-    return {"spooler": spooler_res, "paper": paper_res, "toner": toner_res, "raw": p_info}
+    return {"spooler": spooler_res, "paper": paper_res, "toner": toner_res, "transport": transport_info, "raw": p_info}
 
 
 def evaluate_station_readiness(
@@ -1176,6 +1248,7 @@ def evaluate_station_readiness(
     required_sheets: int = 1,
     expected_paper_size: str = "A4",
     auto_clean_ram: bool = False,
+    allow_shared_queue: bool = False,
 ) -> Dict[str, Any]:
     """
     Runs the complete 6-item Print Operator workstation readiness & security checklist.
@@ -1212,6 +1285,7 @@ def evaluate_station_readiness(
         printer_name=printer_name,
         required_sheets=req_sheets,
         expected_paper_size=exp_paper_label,
+        allow_shared_queue=allow_shared_queue,
     )
 
     bg_notes: List[str] = []
@@ -1285,6 +1359,7 @@ def evaluate_station_readiness(
     return {
         "overall_ready": not has_block,
         "requires_operator_confirm": requires_confirm,
+        "enforcement_disclaimer": "Workstation process/overlay checks are telemetry only; operator controls host OS.",
         "checks": checks,
         "background_apps": {
             "stopped": stopped_apps,

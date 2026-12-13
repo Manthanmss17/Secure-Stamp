@@ -13,6 +13,10 @@ from PIL import Image
 import fitz
 from fastapi.testclient import TestClient
 
+from tests.offline_guard import enforce_offline_env
+
+enforce_offline_env()
+
 import pattern_schema
 import job_spec
 import server
@@ -204,22 +208,13 @@ class TestPatternBuilderEndToEnd(unittest.TestCase):
 
             try:
                 client = TestClient(server.app)
-                admin_pwd = os.environ.get("ADMIN_PASSWORD", "1234")
-                coe_hdr = {"X-Admin-Password": admin_pwd}
+                from tests.offline_guard import make_coe_headers, store_test_operator_wrapped_key
+                coe_hdr = make_coe_headers(server)
 
                 # Create operator & login
                 r_op = client.post("/admin/operators", headers=coe_hdr, json={"username": "op_pat", "full_name": "Op Pat", "password": "pw123"})
                 self.assertEqual(r_op.status_code, 200)
-                wrapped = crypto_core.wrap_private_key(sk_buf, "pw123")
-                # Update wrapped SK in SQLite matching our ephemeral pk
-                import sqlite3
-                conn = sqlite3.connect(server.VAULT_DB_PATH)
-                conn.execute(
-                    "UPDATE print_operators SET encrypted_sk = ?, kdf_salt = ?, kdf_nonce = ? WHERE username = 'op_pat'",
-                    (wrapped["encrypted_sk"], wrapped["kdf_salt"], wrapped["kdf_nonce"]),
-                )
-                conn.commit()
-                conn.close()
+                store_test_operator_wrapped_key(server.VAULT_DB_PATH, "op_pat", sk_buf, "pw123")
 
                 r_login = client.post("/api/v1/operator/login", json={"username": "op_pat", "password": "pw123"})
                 self.assertEqual(r_login.status_code, 200)
@@ -249,7 +244,7 @@ class TestPatternBuilderEndToEnd(unittest.TestCase):
 
                 # Provision / Queue job using custom blueprint
                 r_prov = client.post(
-                    "/admin/provision/provision",
+                    "/admin/print-jobs",
                     headers=coe_hdr,
                     json={
                         "assigned_operator": "op_pat",

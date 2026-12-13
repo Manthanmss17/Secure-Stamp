@@ -132,9 +132,8 @@ export const api = {
   getSupabaseQuestions: (topic = null, diff = null) =>
     req('GET', `/api/v1/supabase-vault/questions${topic ? `?topic=${encodeURIComponent(topic)}` : ''}`),
   getSecurityLogs: (limit = 50) => req('GET', `/api/v1/security-logs?limit=${limit}`),
-  ingest:        (pin)   => req('POST', '/api/v1/ingest',              { pin }),
+  ingest:        ()      => Promise.reject(new Error('Legacy RSA /api/v1/ingest has been retired.')),
   fetchPaper:    (data)  => req('POST', '/api/v1/fetch-paper',         data),
-  edgePrint:     (data)  => req('POST', '/api/v1/simulate-edge-print', data),
   uploadPaper:   async (file, pin = '') => {
     const formData = new FormData();
     formData.append('file', file);
@@ -232,18 +231,8 @@ export const api = {
     }
     return res.json();
   },
-  listProvisionDrives: async (adminPassword = '') => {
-    const res = await fetch(`${BASE}/admin/provision/drives`, {
-      headers: coeAuthHeaders(adminPassword),
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(err.detail || 'Failed to list removable drives');
-    }
-    return res.json();
-  },
-  getProvisionTopics: async (adminPassword = '') => {
-    const res = await fetch(`${BASE}/admin/provision/topics`, {
+  getVaultTopics: async (adminPassword = '') => {
+    const res = await fetch(`${BASE}/admin/vault-topics`, {
       headers: coeAuthHeaders(adminPassword),
     });
     if (!res.ok) {
@@ -252,30 +241,28 @@ export const api = {
     }
     return res.json();
   },
-  provisionPhysicalKey: async (drivePath, adminPassword = '', userId = 'COE-CHIEF', printJob = null, extra = {}) => {
-    const res = await fetch(`${BASE}/admin/provision/provision`, {
-      method: 'POST',
-      headers: coeAuthHeaders(adminPassword, { 'Content-Type': 'application/json' }),
-      body: JSON.stringify({
-        drive_path: drivePath,
-        user_id: userId,
-        print_job: printJob,
-        ...extra
-      })
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(err.detail || 'Physical key provisioning failed');
-    }
-    return res.json();
-  },
-  debugProvisionDrive: async (drivePath, adminPassword = '') => {
-    const res = await fetch(`${BASE}/admin/provision/debug?drive_path=${encodeURIComponent(drivePath)}`, {
+  getProvisionTopics: async (adminPassword = '') => {
+    const res = await fetch(`${BASE}/admin/vault-topics`, {
       headers: coeAuthHeaders(adminPassword),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(err.detail || 'Debug inspection failed');
+      throw new Error(err.detail || 'Failed to fetch vault topics');
+    }
+    return res.json();
+  },
+  provisionPrintJob: async (adminPassword = '', printJob = null, extra = {}) => {
+    const res = await fetch(`${BASE}/admin/print-jobs`, {
+      method: 'POST',
+      headers: coeAuthHeaders(adminPassword, { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        print_job: printJob,
+        ...extra,
+      }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || 'Print job creation failed');
     }
     return res.json();
   },

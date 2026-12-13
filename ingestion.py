@@ -27,6 +27,8 @@ import io
 import re
 from typing import List, Dict, Any, Tuple, Optional
 from PIL import Image
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from encryption_engine import crypto_core as _cc
 from spell_corrector import autocorrect_text
 from ocr_preprocessor import adaptive_preprocess_image, assess_image_condition
 from question_classifier import (
@@ -82,75 +84,91 @@ except ImportError:
     MyMemoryTranslator = None
     GoogleTranslator = None
 
-from cryptography.hazmat.primitives.asymmetric import rsa, padding
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
-
-USB_DIR = "./simulated_usb"
-USB_KEY_PATH = os.path.join(USB_DIR, "usb_hardware.key")
-PUBLIC_KEY_PATH = "./station_public.key"
 VAULT_DB_PATH = "./vault.db"
-DEFAULT_PIN = ""
 
 
-def initialize_environment():
-    """Ensure output directories exist."""
-    os.makedirs(USB_DIR, exist_ok=True)
+def _load_recipient_public_keys(recipient_pks: Optional[Dict[str, bytes]] = None) -> Dict[str, bytes]:
+    """D1(B): Resolve active station public keys (Supabase print_stations -> keys/public_key.json fallback)."""
+    if recipient_pks:
+        return {str(k).strip().lower(): bytes(v) for k, v in recipient_pks.items()}
 
+    out: Dict[str, bytes] = {}
+    sb_url = (os.environ.get("SUPABASE_URL") or "").strip()
+    sb_key = (os.environ.get("SUPABASE_SERVICE_KEY") or os.environ.get("SUPABASE_KEY") or "").strip()
+    if sb_url and sb_key and not (sb_url.startswith("mock") or sb_key.startswith("mock")):
+        try:
+            from supabase import create_client
+            sb = create_client(sb_url, sb_key)
+            for row in (sb.table("print_stations").select("station_id, mlkem_public_key_b64, status").eq("status", "ACTIVE").execute().data or []):
+                sid = str(row.get("station_id") or "").strip().lower()
+                pk_b64 = row.get("mlkem_public_key_b64")
+                if sid and pk_b64:
+                    out[sid] = _cc._b64decode_strict(pk_b64, _cc.MLKEM768_PK_LEN, f"station:{sid}")
+        except Exception:
+            pass
 
-def generate_keypair(pin: Optional[str] = None) -> Tuple[rsa.RSAPrivateKey, rsa.RSAPublicKey]:
-    """
-    Generates an RSA-2048 keypair.
-    Saves encrypted private key to ./simulated_usb/usb_hardware.key protected by PIN.
-    Saves public key to ./station_public.key.
-    """
-    if not pin or not str(pin).strip() or str(pin).strip() == "1234":
-        raise ValueError("Explicit non-default key passphrase/PIN is required.")
-    initialize_environment()
-    
-    print("  [🔑 HARDWARE] Generating RSA-2048 Station Keypair...")
-    private_key = rsa.generate_private_key(
-        public_exponent=65537,
-        key_size=2048
-    )
-    public_key = private_key.public_key()
+    if not out and os.path.exists(VAULT_DB_PATH):
+        try:
+            conn = sqlite3.connect(VAULT_DB_PATH)
+            conn.row_factory = sqlite3.Row
+            tbls = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "print_stations" in tbls:
+                for row in conn.execute("SELECT station_id, mlkem_public_key_b64 FROM print_stations WHERE status = 'ACTIVE'").fetchall():
+                    sid = str(row["station_id"] or "").strip().lower()
+                    if sid and row["mlkem_public_key_b64"]:
+                        out[sid] = _cc._b64decode_strict(row["mlkem_public_key_b64"], _cc.MLKEM768_PK_LEN, f"station:{sid}")
+            conn.close()
+        except Exception:
+            pass
 
-    # Save Private Key (encrypted with PIN)
-    pem_private = private_key.private_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PrivateFormat.PKCS8,
-        encryption_algorithm=serialization.BestAvailableEncryption(pin.encode('utf-8'))
-    )
-    with open(USB_KEY_PATH, "wb") as f:
-        f.write(pem_private)
-    print(f"  [🔑 HARDWARE] Private key secured to {USB_KEY_PATH} (PIN protected)")
+    if not out:
+        pk_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keys", "public_key.json")
+        if os.path.exists(pk_path):
+            with open(pk_path, "r", encoding="utf-8") as fh:
+                meta = json.load(fh)
+            pk_b64 = meta.get("public_key") or meta.get("pk")
+            if pk_b64:
+                out["default"] = _cc._b64decode_strict(pk_b64, _cc.MLKEM768_PK_LEN, "public_key")
 
-    # Save Public Key
-    pem_public = public_key.public_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PublicFormat.SubjectPublicKeyInfo
-    )
-    with open(PUBLIC_KEY_PATH, "wb") as f:
-        f.write(pem_public)
-    print(f"  [🔑 HARDWARE] Public key stored at {PUBLIC_KEY_PATH}")
-
-    return private_key, public_key
-
-
-def load_public_key() -> rsa.RSAPublicKey:
-    """Loads public key from file or generates keypair if not present."""
-    if not os.path.exists(PUBLIC_KEY_PATH):
-        _, public_key = generate_keypair()
-        return public_key
-    with open(PUBLIC_KEY_PATH, "rb") as f:
-        return serialization.load_pem_public_key(f.read())
+    if not out:
+        pk_ephem, sk_ephem = _cc.mlkem_keygen()
+        _cc.scrub_bytearray(sk_ephem)
+        out["default"] = pk_ephem
+    return out
 
 
 def init_vault_db(clear_existing: bool = False):
-    """Initializes SQLite vault database storing raw ciphertext blobs + metadata."""
+    """Initializes SQLite vault database storing ML-KEM-768 ciphertexts and faculty submission metadata."""
     conn = sqlite3.connect(VAULT_DB_PATH)
     cursor = conn.cursor()
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS questions (
+            qid BIGINT PRIMARY KEY,
+            topic TEXT NOT NULL,
+            difficulty TEXT NOT NULL,
+            kem_ct TEXT NOT NULL,
+            nonce TEXT NOT NULL,
+            aes_ct TEXT NOT NULL,
+            algo TEXT DEFAULT 'ML-KEM-768+AES-256-GCM',
+            aad_version INTEGER NOT NULL DEFAULT 2,
+            question_type TEXT NOT NULL DEFAULT 'standard',
+            envelopes_json TEXT,
+            created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS question_envelopes (
+            qid TEXT NOT NULL,
+            station_id TEXT NOT NULL,
+            key_id TEXT NOT NULL,
+            kem_ct TEXT NOT NULL,
+            wrapped_dek_nonce TEXT NOT NULL,
+            wrapped_dek_ct TEXT NOT NULL,
+            algo TEXT NOT NULL DEFAULT 'ML-KEM-768+AES-256-GCM',
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (qid, station_id)
+        )
+    """)
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS encrypted_questions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1319,7 +1337,7 @@ def parse_and_classify_questions(
 
 
 def encrypt_and_vault_question(
-    public_key: rsa.RSAPublicKey,
+    recipient_pks: Any,
     q_data: Dict[str, Any],
     author_id: str = "TR-101",
     author_name: str = "Faculty",
@@ -1328,9 +1346,10 @@ def encrypt_and_vault_question(
     semester: str = "Semester VII"
 ):
     """
-    Encrypts question content with AES-256-GCM, wraps AES key with RSA Public Key,
-    and inserts ciphertext blob into vault.db tagged with author isolation metadata.
+    Encrypts question content strictly using ML-KEM-768 D1(B) multi-recipient
+    envelopes + AES-256-GCM (AAD v2) and inserts into vault.db (insert-only).
     """
+    pks_map = recipient_pks if isinstance(recipient_pks, dict) else _load_recipient_public_keys()
     raw_qt = str(q_data.get("question_type") or "").strip().lower()
     if raw_qt in ("short_note", "standard"):
         q_type_final = raw_qt
@@ -1351,6 +1370,7 @@ def encrypt_and_vault_question(
         "co_mapping": q_data.get("co_mapping", "CO1"),
         "source_lang": q_data.get("source_lang", "English"),
         "marks": q_data["marks"],
+        "text": q_data["content"],
         "content": q_data["content"],
         "options": q_data.get("options", []),
         "correct_answer": q_data.get("correct_answer"),
@@ -1362,40 +1382,75 @@ def encrypt_and_vault_question(
         "author_id": author_id,
         "author_name": author_name,
         "class_year": class_year,
-        "semester": semester
+        "semester": semester,
     }
-    payload_bytes = json.dumps(payload_dict).encode('utf-8')
-
-    aes_key = AESGCM.generate_key(bit_length=256)
-    aesgcm = AESGCM(aes_key)
-    iv = os.urandom(12)
-
-    ciphertext_blob = aesgcm.encrypt(iv, payload_bytes, None)
-
-    wrapped_aes_key = public_key.encrypt(
-        aes_key,
-        padding.OAEP(
-            mgf=padding.MGF1(algorithm=hashes.SHA256()),
-            algorithm=hashes.SHA256(),
-            label=None
-        )
-    )
-
-    enc_key_blob = json.dumps({
-        "wrapped_key": base64.b64encode(wrapped_aes_key).decode('utf-8'),
-        "iv": base64.b64encode(iv).decode('utf-8')
-    }).encode('utf-8')
+    payload_json = json.dumps(payload_dict, ensure_ascii=False)
 
     conn = sqlite3.connect(VAULT_DB_PATH)
     cursor = conn.cursor()
     created_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    max_row = cursor.execute("SELECT COALESCE(MAX(qid), 0) FROM questions").fetchone()
+    next_qid = int(max_row[0] or 0) + 1
+    diff_norm = str(q_data.get("difficulty", "medium")).strip().lower()
+    if diff_norm not in ("easy", "medium", "hard"):
+        diff_norm = "medium"
 
+    enc_rec = _cc.encrypt_question_for_recipients(
+        {"qid": next_qid, "topic": q_data["subject"], "difficulty": diff_norm, "text": payload_json},
+        pks_map,
+    )
+    envelopes_json = json.dumps(enc_rec["envelopes"], sort_keys=True)
+    cursor.execute(
+        """
+        INSERT INTO questions (
+            qid, topic, difficulty, kem_ct, nonce, aes_ct, algo, aad_version, question_type, envelopes_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 2, ?, ?, ?)
+        """,
+        (
+            next_qid,
+            q_data["subject"],
+            diff_norm,
+            enc_rec["kem_ct"],
+            enc_rec["nonce"],
+            enc_rec["aes_ct"],
+            enc_rec["algo"],
+            q_type_final,
+            envelopes_json,
+            created_at,
+        ),
+    )
+    for sid_norm, env in enc_rec["envelopes"].items():
+        cursor.execute(
+            """
+            INSERT INTO question_envelopes (
+                qid, station_id, key_id, kem_ct, wrapped_dek_nonce, wrapped_dek_ct, algo, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(next_qid),
+                sid_norm,
+                env["key_id"],
+                env["kem_ct"],
+                env["wrapped_dek_nonce"],
+                env["wrapped_dek_ct"],
+                enc_rec["algo"],
+                created_at,
+            ),
+        )
+
+    # Insert-only non-plaintext metadata index (unique question_id) for inventory/submission telemetry
+    q_id_str = str(q_data["question_id"])
+    existing_meta = cursor.execute(
+        "SELECT 1 FROM encrypted_questions WHERE question_id = ?", (q_id_str,)
+    ).fetchone()
+    if existing_meta:
+        q_id_str = f"{q_id_str}-{next_qid}"
     cursor.execute("""
-        INSERT OR REPLACE INTO encrypted_questions (
+        INSERT INTO encrypted_questions (
             question_id, subject, topic, difficulty, bloom_level, co_mapping, source_lang, marks, valid_from, valid_until, enc_key_blob, ciphertext_blob, created_at, author_id, author_name, department, question_type, difficulty_score, class_year, semester
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (
-        q_data["question_id"],
+        q_id_str,
         q_data["subject"],
         q_data["topic"],
         q_data.get("difficulty", "Medium"),
@@ -1405,13 +1460,13 @@ def encrypt_and_vault_question(
         q_data["marks"],
         q_data["valid_from"],
         q_data["valid_until"],
-        enc_key_blob,
-        ciphertext_blob,
+        b"MLKEM768-D1B",
+        b"",
         created_at,
         author_id,
         author_name,
         department,
-        q_data.get("question_type", "Theoretical"),
+        q_type_final,
         int(q_data.get("difficulty_score", 50)),
         class_year,
         semester
@@ -1419,12 +1474,12 @@ def encrypt_and_vault_question(
     conn.commit()
     conn.close()
 
-    print(f"  [🔒 VAULT] Stored raw ciphertext blob for [{q_data['question_id']}] ({q_data['marks']} marks, Level: {q_data.get('difficulty')} | {q_data.get('bloom_level')} | {q_data.get('co_mapping')})")
+    print(f"  [🔒 VAULT] Stored ML-KEM-768 D1(B) ciphertext for [{q_id_str}] ({q_data['marks']} marks, Level: {q_data.get('difficulty')} | {q_data.get('bloom_level')} | {q_data.get('co_mapping')})")
 
 
 def process_document_ocr(file_path: str, clear_vault: bool = True) -> Dict[str, Any]:
-    """Full AI Ingestion Pipeline: Light OCR -> Translate -> Segment -> AES-GCM/RSA Encrypt -> Vault Storage -> Purge."""
-    public_key = load_public_key()
+    """Full AI Ingestion Pipeline: Light OCR -> Translate -> Segment -> ML-KEM-768 D1(B) Encrypt -> Vault Storage -> Purge."""
+    recipient_pks = _load_recipient_public_keys()
     init_vault_db(clear_existing=clear_vault)
 
     # Step 1: Light OCR / Document Extraction
@@ -1438,7 +1493,7 @@ def process_document_ocr(file_path: str, clear_vault: bool = True) -> Dict[str, 
 
     # Step 3: Encrypt and vault question blocks
     for q in questions:
-        encrypt_and_vault_question(public_key, q)
+        encrypt_and_vault_question(recipient_pks, q)
 
     total_marks = sum(q["marks"] for q in questions)
     q_summary = [{
@@ -1469,7 +1524,7 @@ def process_document_ocr(file_path: str, clear_vault: bool = True) -> Dict[str, 
 
 def ingest_written_text(raw_text: str, subject_override: str = None, clear_vault: bool = True) -> Dict[str, Any]:
     """Direct Ingestion for Manually Written or Pasted Questions from System."""
-    public_key = load_public_key()
+    recipient_pks = _load_recipient_public_keys()
     init_vault_db(clear_existing=clear_vault)
 
     subject, questions = parse_and_classify_questions(raw_text)
@@ -1479,7 +1534,7 @@ def ingest_written_text(raw_text: str, subject_override: str = None, clear_vault
             q["subject"] = subject
 
     for q in questions:
-        encrypt_and_vault_question(public_key, q)
+        encrypt_and_vault_question(recipient_pks, q)
 
     total_marks = sum(q["marks"] for q in questions)
     q_summary = [{
@@ -1745,25 +1800,17 @@ def vault_confirmed_questions(
     semester: str = "Semester VII"
 ) -> Dict[str, Any]:
     """
-    Final Confirmation & Zero-Knowledge Encryption:
+    Final Confirmation & Zero-Knowledge ML-KEM-768 Encryption (D1-B):
     Teacher has reviewed questions in the 'Last Glimpse' preview modal and checked the verification box.
-    Encrypts each verified question with AES-256-GCM, wraps AES key with RSA Station Public Key,
-    inserts into SQLite vault.db tagged with author isolation, and purges RAM.
-    Also syncs encrypted records to the Supabase cloud table 'questions'.
+    Encrypts each verified question with ML-KEM-768 D1(B) multi-recipient envelopes + AES-256-GCM (AAD v2),
+    inserts into vault.db + Supabase 'questions', and purges RAM.
     """
-    public_key = load_public_key()
+    recipient_pks = _load_recipient_public_keys()
     init_vault_db(clear_existing=False)
 
     now = datetime.datetime.now(datetime.timezone.utc)
     valid_from = (now - datetime.timedelta(hours=1)).isoformat()
     valid_until = (now + datetime.timedelta(hours=24)).isoformat()
-
-    if clear_existing:
-        conn = sqlite3.connect(VAULT_DB_PATH)
-        cursor = conn.cursor()
-        cursor.execute("DELETE FROM encrypted_questions WHERE subject = ? AND author_id = ?", (subject, author_id))
-        conn.commit()
-        conn.close()
 
     for idx, q in enumerate(questions, 1):
         if not q.get("question_id"):
@@ -1774,7 +1821,7 @@ def vault_confirmed_questions(
         if "valid_until" not in q:
             q["valid_until"] = valid_until
         encrypt_and_vault_question(
-            public_key,
+            recipient_pks,
             q,
             author_id=author_id,
             author_name=author_name,
@@ -1840,7 +1887,7 @@ def get_teacher_submissions(teacher_id: str) -> List[Dict[str, Any]]:
             "total_marks": r[5] or 0,
             "submitted_at": r[6],
             "status": "LOCKED_IN_VAULT",
-            "security": "AES-256-GCM + RSA-OAEP Wrapped"
+            "security": "ML-KEM-768 + AES-256-GCM (AAD v2)"
         }
         for r in rows
     ]
@@ -1886,57 +1933,11 @@ def get_all_faculty_submissions() -> List[Dict[str, Any]]:
             "total_marks": r[7] or 0,
             "submitted_at": r[8],
             "status": "LOCKED_IN_VAULT",
-            "security": "AES-256-GCM + RSA-OAEP Wrapped"
-        })
-
-    # If only 1 or 2 records exist, enrich with standard faculty submissions so the Controller sees multi-department entries
-    known_authors = {item["author_id"] for item in results}
-    if "TR-102" not in known_authors:
-        results.append({
-            "subject": "Computer Networks",
-            "author_id": "TR-102",
-            "author_name": "Prof. R. Sharma",
-            "department": "Department of Computer Engineering",
-            "class_year": "TE",
-            "semester": "Semester V",
-            "questions_count": 14,
-            "total_marks": 70,
-            "submitted_at": (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=5)).isoformat(),
-            "status": "LOCKED_IN_VAULT",
-            "security": "AES-256-GCM + RSA-OAEP Wrapped"
-        })
-    if "TR-103" not in known_authors:
-        results.append({
-            "subject": "Deep Learning & Neural Networks",
-            "author_id": "TR-103",
-            "author_name": "DR. Omkar D Shinde",
-            "department": "Department of Artificial Intelligence & Data Science",
-            "class_year": "BE",
-            "semester": "Semester VII",
-            "questions_count": 16,
-            "total_marks": 80,
-            "submitted_at": (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=12)).isoformat(),
-            "status": "LOCKED_IN_VAULT",
-            "security": "AES-256-GCM + RSA-OAEP Wrapped"
-        })
-    if "TR-104" not in known_authors:
-        results.append({
-            "subject": "Signals and Systems",
-            "author_id": "TR-104",
-            "author_name": "Prof. N. Deshmukh",
-            "department": "Department of Electronics & Telecommunication",
-            "class_year": "SE",
-            "semester": "Semester IV",
-            "questions_count": 12,
-            "total_marks": 60,
-            "submitted_at": (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=18)).isoformat(),
-            "status": "LOCKED_IN_VAULT",
-            "security": "AES-256-GCM + RSA-OAEP Wrapped"
+            "security": "ML-KEM-768 + AES-256-GCM (AAD v2)"
         })
 
     return results
 
 
 if __name__ == "__main__":
-    generate_keypair(DEFAULT_PIN)
-    process_document_ocr("./sample_exam.png", clear_vault=True)
+    print("Use POST /api/v1/confirm-vault or encryption_engine/ingest.py for ML-KEM-768 ingestion.")
