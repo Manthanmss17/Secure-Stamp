@@ -40,6 +40,8 @@ from pydantic import BaseModel, Field
 import logging
 logger = logging.getLogger("securestamp.server")
 import ingestion as ing
+from backend.app.core.database import connect_sqlite, check_database_readiness
+from backend.app.workers.job_queue import get_background_task_status
 
 # Enforce UTF-8 stdout encoding for Windows console support
 if hasattr(sys.stdout, "reconfigure"):
@@ -100,8 +102,23 @@ app.add_middleware(
     allow_origins=_sec_cfg.get_cors_allowed_origins(),
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Operator-Token", "X-CSRF-Token"],
+    allow_headers=["Authorization", "Content-Type", "X-Operator-Token", "X-CSRF-Token", "X-Station-Token", "X-Client-Target"],
 )
+
+
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    """Enforces HTTP security headers and API no-store cache control (Section 5)."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if request.url.path.startswith(("/api/", "/admin/")):
+        response.headers.setdefault("Cache-Control", "no-store, max-age=0")
+    if (os.environ.get("SECURESTAMP_ENV") or "").strip().lower() == "production":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
 
 
 @app.exception_handler(Exception)
@@ -119,18 +136,23 @@ DIFFICULTY_TIERS = ("easy", "medium", "hard")
 
 def _create_supabase_client():
     """
-    Initializes Supabase client using SUPABASE_SERVICE_KEY (or SUPABASE_KEY /
-    SUPABASE_ANON_KEY fallback) so cloud tables remain primary across workstations.
+    Initializes Supabase client strictly using SUPABASE_SERVICE_KEY (or explicit
+    SUPABASE_KEY service credential). Never falls back silently to SUPABASE_ANON_KEY (S-M2).
     """
     supabase_url = (os.environ.get("SUPABASE_URL") or "").strip()
+    if not supabase_url or supabase_url.startswith("mock"):
+        return None
     supabase_key = (
         os.environ.get("SUPABASE_SERVICE_KEY")
         or os.environ.get("SUPABASE_KEY")
-        or os.environ.get("SUPABASE_ANON_KEY")
         or ""
     ).strip()
-    if not supabase_url or not supabase_key:
-        return None
+    if not supabase_key:
+        logger.error("SUPABASE_URL configured without SUPABASE_SERVICE_KEY / SUPABASE_KEY (anon key refused).")
+        raise RuntimeError(
+            "FATAL (S-M2): SUPABASE_URL is set without SUPABASE_SERVICE_KEY; refusing anon key fallback."
+        )
+    logger.debug("Initializing Supabase client (role=service_role).")
     from supabase import create_client
     return create_client(supabase_url, supabase_key)
 
@@ -629,12 +651,100 @@ def decode_operator_token(token: str) -> Dict[str, Any]:
     return decode_role_token(token, expected_roles=("operator",))
 
 
-def _extract_operator_token(authorization: Optional[str], x_operator_token: Optional[str]) -> Optional[str]:
+SESSION_COOKIE_NAME = "ss_session"
+CSRF_COOKIE_NAME = "ss_csrf_token"
+
+
+def _set_auth_cookies(response: Response, access_token: str) -> str:
+    """Attach HttpOnly+SameSite=Strict session cookie and double-submit CSRF cookie (R-02)."""
+    is_prod = (os.environ.get("SECURESTAMP_ENV") or "").strip().lower() == "production"
+    csrf_tok = secrets.token_hex(32)
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=access_token,
+        max_age=43200,
+        httponly=True,
+        secure=is_prod,
+        samesite="strict",
+        path="/",
+    )
+    response.set_cookie(
+        key=CSRF_COOKIE_NAME,
+        value=csrf_tok,
+        max_age=43200,
+        httponly=False,
+        secure=is_prod,
+        samesite="strict",
+        path="/",
+    )
+    return csrf_tok
+
+
+def _clear_auth_cookies(response: Response) -> None:
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    response.delete_cookie(key=CSRF_COOKIE_NAME, path="/")
+
+
+def create_station_identity_token(
+    station_id: str,
+    operator_username: str,
+    ttl_seconds: int = 86400 * 30,
+) -> str:
+    """Issue signed station-device JWT bound to print_stations record (Sections 5 & 10)."""
+    now = int(time.time())
+    payload = {
+        "sub": str(station_id).strip(),
+        "station_id": str(station_id).strip(),
+        "operator_username": str(operator_username).strip().lower(),
+        "aud": "securestamp_station",
+        "jti": uuid.uuid4().hex,
+        "iat": now,
+        "exp": now + int(ttl_seconds),
+    }
+    return jwt.encode(payload, _get_session_token_secret(), algorithm="HS256")
+
+
+def decode_station_identity_token(token: str) -> Dict[str, Any]:
+    if not token or not isinstance(token, str):
+        raise HTTPException(status_code=403, detail="Invalid or missing station identity token.")
+    try:
+        payload = jwt.decode(
+            token.strip(),
+            _get_session_token_secret(),
+            algorithms=["HS256"],
+            audience="securestamp_station",
+            options={"require": ["exp", "iat", "jti", "sub", "station_id", "operator_username", "aud"]},
+        )
+    except jwt.ExpiredSignatureError:
+        raise HTTPException(status_code=403, detail="Station identity token expired; re-enroll station.")
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=403, detail="Invalid station identity signature.")
+    return payload
+
+
+def _extract_auth_token_with_source(
+    authorization: Optional[str],
+    x_operator_token: Optional[str],
+    request: Optional[Request] = None,
+) -> Tuple[Optional[str], bool]:
     if x_operator_token and x_operator_token.strip():
-        return x_operator_token.strip()
+        return x_operator_token.strip(), False
     if authorization and authorization.strip().lower().startswith("bearer "):
-        return authorization.strip()[7:].strip()
-    return None
+        return authorization.strip()[7:].strip(), False
+    if request is not None:
+        ck_tok = request.cookies.get(SESSION_COOKIE_NAME)
+        if ck_tok and ck_tok.strip():
+            return ck_tok.strip(), True
+    return None, False
+
+
+def _extract_operator_token(
+    authorization: Optional[str],
+    x_operator_token: Optional[str],
+    request: Optional[Request] = None,
+) -> Optional[str]:
+    tok, _used_ck = _extract_auth_token_with_source(authorization, x_operator_token, request=request)
+    return tok
 
 
 def _resolve_client_ip(request: Optional[Request]) -> str:
@@ -741,20 +851,26 @@ def _enforce_role_guard(
     authorization: Optional[str],
     x_operator_token: Optional[str] = None,
     *,
+    request: Optional[Request] = None,
     allow_operator_header: bool = False,
     reject_operator_msg: str = "Forbidden: Print Operators are strictly blocked from accessing COE/Teacher routes or exam content.",
     reject_institute_admin_msg: str = "Forbidden: Institute Admin is cryptographically blind and cannot access vault content, previews, or print execution routes.",
     reject_role_msg: Optional[str] = None,
     missing_auth_detail: str = "Authentication required.",
 ) -> Dict[str, Any]:
-    """Unified fail-closed role and active-user guard (replaces silent token checks)."""
+    """Unified fail-closed role, cookie+CSRF, and active-user guard."""
     auth_val = authorization if isinstance(authorization, str) else None
     x_op_val = x_operator_token if isinstance(x_operator_token, str) else None
     if not allow_operator_header and x_op_val and x_op_val.strip():
         raise HTTPException(status_code=403, detail=reject_operator_msg)
-    tok = _extract_operator_token(auth_val, x_op_val if allow_operator_header else None)
+    tok, used_cookie = _extract_auth_token_with_source(auth_val, x_op_val if allow_operator_header else None, request=request)
     if not tok:
         raise HTTPException(status_code=401, detail=missing_auth_detail)
+    if used_cookie and request is not None and request.method.upper() in ("POST", "PUT", "PATCH", "DELETE"):
+        csrf_hdr = (request.headers.get("X-CSRF-Token") or "").strip()
+        csrf_ck = (request.cookies.get(CSRF_COOKIE_NAME) or "").strip()
+        if not csrf_hdr or not csrf_ck or not hmac.compare_digest(csrf_hdr, csrf_ck):
+            raise HTTPException(status_code=403, detail="CSRF token missing or invalid.")
 
     claims = decode_role_token(tok)
     raw_role = str(claims.get("role") or "")
@@ -811,7 +927,7 @@ def _ensure_not_operator_token(authorization: Optional[str], x_operator_token: O
             status_code=403,
             detail="Forbidden: Print Operators are strictly blocked from accessing COE/Teacher routes or exam content.",
         )
-    tok = _extract_operator_token(authorization, x_operator_token)
+    tok, _used_ck = _extract_auth_token_with_source(authorization, x_operator_token)
     if tok is None:
         return
     claims = decode_role_token(tok)
@@ -834,7 +950,7 @@ def _ensure_not_operator_token(authorization: Optional[str], x_operator_token: O
 
 
 def _ensure_rbac_sqlite_tables() -> None:
-    conn = sqlite3.connect(VAULT_DB_PATH)
+    conn = connect_sqlite(VAULT_DB_PATH)
     try:
         conn.execute(
             """
@@ -1111,6 +1227,36 @@ def _ensure_rbac_sqlite_tables() -> None:
                 algo TEXT NOT NULL DEFAULT 'ML-KEM-768+AES-256-GCM',
                 created_at TEXT NOT NULL,
                 PRIMARY KEY (qid, station_id)
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS operator_violation_state (
+                username TEXT PRIMARY KEY,
+                violation_count INTEGER NOT NULL DEFAULT 0,
+                disabled INTEGER NOT NULL DEFAULT 0,
+                last_station_id TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS print_job_progress (
+                job_id TEXT PRIMARY KEY,
+                state_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS consumed_test_previews (
+                job_id TEXT PRIMARY KEY,
+                consumed_mtime REAL NOT NULL,
+                server_created INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
             )
             """
         )
@@ -1546,26 +1692,42 @@ _OPERATOR_VIOLATION_LOCK = threading.Lock()
 _OPERATOR_VIOLATION_CACHE: Dict[str, int] = {}
 
 
-def _db_increment_operator_violation(username: str) -> Tuple[int, bool]:
+def _db_increment_operator_violation(username: str, station_id: str = "") -> Tuple[int, bool]:
     """
-    Atomically increments an operator's security violation counter.
+    Atomically increments an operator's security violation counter and persists it
+    in SQLite operator_violation_state + print_operators so restarts never reset strikes (S-M1).
     Strictly disables the Operator ID (active=False) once violations exceed 3 (> 3, i.e., 4th strike).
-    Returns (new_violation_count, account_disabled).
     """
     uname = username.strip().lower()
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    clean_sid = str(station_id or "").strip()
     with _OPERATOR_VIOLATION_LOCK:
         _ensure_rbac_sqlite_tables()
-        conn = sqlite3.connect(VAULT_DB_PATH)
+        conn = connect_sqlite(VAULT_DB_PATH, isolation_level=None)
         try:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT COALESCE(security_violations, 0) FROM print_operators WHERE username = ?",
                 (uname,),
             ).fetchone()
+            st_row = conn.execute(
+                "SELECT violation_count FROM operator_violation_state WHERE username = ?",
+                (uname,),
+            ).fetchone()
             db_count = int(row[0] or 0) if row else 0
-            cur_count = max(db_count, _OPERATOR_VIOLATION_CACHE.get(uname, 0))
+            st_count = int(st_row[0] or 0) if st_row else 0
+            cur_count = max(db_count, st_count, _OPERATOR_VIOLATION_CACHE.get(uname, 0))
             new_count = cur_count + 1
             should_disable = new_count > MAX_OPERATOR_VIOLATIONS_ALLOWED
             _OPERATOR_VIOLATION_CACHE[uname] = new_count
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO operator_violation_state (
+                    username, violation_count, disabled, last_station_id, updated_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (uname, new_count, 1 if should_disable else 0, clean_sid, now_iso),
+            )
             if row is not None:
                 if should_disable:
                     conn.execute(
@@ -1577,7 +1739,13 @@ def _db_increment_operator_violation(username: str) -> Tuple[int, bool]:
                         "UPDATE print_operators SET security_violations = ? WHERE username = ?",
                         (new_count, uname),
                     )
-                conn.commit()
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
         finally:
             conn.close()
 
@@ -1604,8 +1772,22 @@ def _db_increment_operator_violation(username: str) -> Tuple[int, bool]:
 
 def _db_reactivate_operator(username: str) -> bool:
     uname = username.strip().lower()
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     with _OPERATOR_VIOLATION_LOCK:
         _OPERATOR_VIOLATION_CACHE[uname] = 0
+        try:
+            _ensure_rbac_sqlite_tables()
+            c_st = connect_sqlite(VAULT_DB_PATH)
+            try:
+                c_st.execute(
+                    "INSERT OR REPLACE INTO operator_violation_state (username, violation_count, disabled, last_station_id, updated_at) VALUES (?, 0, 0, '', ?)",
+                    (uname, now_iso),
+                )
+                c_st.commit()
+            finally:
+                c_st.close()
+        except Exception as st_err:
+            logger.warning("Failed resetting persistent operator_violation_state for %s: %s", uname, st_err)
         updated_sb = False
         sb = _create_supabase_client()
         if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_operators", False):
@@ -3821,6 +4003,7 @@ def require_coe(
         ("COE",),
         authorization,
         x_operator_token,
+        request=request,
         allow_operator_header=False,
         missing_auth_detail="Authentication required: COE Bearer session token missing.",
     )
@@ -3841,6 +4024,7 @@ def require_coe_or_teacher(
         ("TEACHER", "COE"),
         authorization,
         x_operator_token,
+        request=request,
         allow_operator_header=False,
         missing_auth_detail="Authentication required (TEACHER or COE session token).",
     )
@@ -3856,27 +4040,70 @@ def require_authenticated_actor(
         ("TEACHER", "COE", "PRINT_OPERATOR", "INSTITUTE_ADMIN"),
         authorization,
         x_operator_token,
+        request=request,
         allow_operator_header=True,
         missing_auth_detail="Authentication required.",
     )
 
 
+def _db_get_station_by_id(station_id: str) -> Optional[Dict[str, Any]]:
+    sid = str(station_id or "").strip()
+    if not sid:
+        return None
+    for s in _db_list_stations(active_only=False):
+        if str(s.get("station_id") or "").strip() == sid:
+            return s
+    return None
+
+
 def require_operator(
+    request: Request,
     authorization: Optional[str] = Header(None, alias="Authorization"),
     x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
+    x_station_token: Optional[str] = Header(None, alias="X-Station-Token"),
 ) -> Dict[str, Any]:
-    """Print Operator dependency: validates signed role='operator' session token, active DB status, and time window."""
-    return _enforce_role_guard(
+    """
+    Print Operator dependency: validates session token + CSRF + active DB status,
+    blocks plain web clients cleanly (Section 10), and verifies registered station identity.
+    """
+    actor = _enforce_role_guard(
         ("PRINT_OPERATOR",),
         authorization,
         x_operator_token,
+        request=request,
         allow_operator_header=True,
         reject_role_msg="Forbidden: Role is not authorized as a Print Operator.",
         missing_auth_detail="Print Operator authentication required.",
     )
+    if (request.headers.get("X-Client-Target") or "").strip().lower() == "web":
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: Print Operator operations are desktop-only and blocked on web clients.",
+        )
+
+    is_prod = (os.environ.get("SECURESTAMP_ENV") or "").strip().lower() == "production"
+    require_station = is_prod or (os.environ.get("REQUIRE_STATION_IDENTITY", "").strip() == "1")
+    st_tok = (x_station_token or request.headers.get("X-Station-Token") or "").strip()
+    if st_tok or require_station:
+        if not st_tok:
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: Registered desktop print station identity (X-Station-Token) is required.",
+            )
+        st_claims = decode_station_identity_token(st_tok)
+        st_id = str(st_claims.get("station_id") or "").strip()
+        st_op = str(st_claims.get("operator_username") or "").strip().lower()
+        if st_op and st_op != actor["username"].strip().lower():
+            raise HTTPException(status_code=403, detail="Forbidden: Station token does not match authenticated operator.")
+        st_row = _db_get_station_by_id(st_id)
+        if not st_row or str(st_row.get("status") or "").upper() != "ACTIVE":
+            raise HTTPException(status_code=403, detail="Forbidden: Print station is revoked or not enrolled.")
+        actor["station_id"] = st_id
+    return actor
 
 
 def require_institute_admin(
+    request: Request,
     authorization: Optional[str] = Header(None, alias="Authorization"),
     x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
 ) -> Dict[str, Any]:
@@ -3886,6 +4113,7 @@ def require_institute_admin(
         ("INSTITUTE_ADMIN",),
         authorization,
         x_operator_token,
+        request=request,
         allow_operator_header=False,
         reject_operator_msg=msg,
         reject_role_msg=msg,
@@ -3911,6 +4139,39 @@ def health_check():
         "architecture": "Zero-Trust / Blind Server",
         **_get_cloud_sync_status(refresh=True),
     }
+
+
+@app.get("/api/v1/health/live")
+def health_liveness():
+    """Container/orchestrator liveness probe (always fast, zero DB lock)."""
+    return {"status": "alive", "service": "securestamp-api"}
+
+
+@app.get("/api/v1/health/ready")
+def health_readiness():
+    """Readiness probe: validates required secrets and writable DB pool / SQLite WAL."""
+    try:
+        _sec_cfg.validate_boot_secrets()
+        check_database_readiness(VAULT_DB_PATH)
+    except Exception as exc:
+        logger.error("Readiness probe failed: %s", exc)
+        raise HTTPException(status_code=503, detail="Service not ready.")
+    return {"status": "ready", "database": "ok"}
+
+
+@app.get("/api/v1/jobs/{task_id}")
+def get_background_job_status(
+    task_id: str,
+    actor: Dict[str, Any] = Depends(require_authenticated_actor),
+):
+    """Polls bounded background worker task status (owner or COE only)."""
+    rec = get_background_task_status(task_id, db_path=VAULT_DB_PATH)
+    if not rec:
+        raise HTTPException(status_code=404, detail=f"Background task '{task_id}' not found.")
+    owner = str(rec.get("owner_username") or "").strip().lower()
+    if owner and owner != actor["username"].strip().lower() and _canonical_role(actor.get("role")) != "COE":
+        raise HTTPException(status_code=403, detail="Forbidden: Background task belongs to another user.")
+    return {"status": "SUCCESS", "task": rec}
 
 
 @app.post("/api/v1/fetch-paper", response_model=PaperPayloadResponse)
@@ -5340,6 +5601,7 @@ class OperatorSecurityViolationRequest(BaseModel):
     violation_type: str
     job_id: Optional[str] = ""
     detail: Optional[str] = ""
+    station_id: Optional[str] = ""
 
 
 class FingerprintGenerateRequest(BaseModel):
@@ -5428,7 +5690,8 @@ def enroll_station_public_key(
         )
     except Exception:
         pass
-    return {"status": "SUCCESS", "station": rec}
+    station_token = create_station_identity_token(rec["station_id"], rec["operator_username"])
+    return {"status": "SUCCESS", "station": rec, "station_token": station_token}
 
 
 @app.get("/api/v1/stations")
@@ -5648,7 +5911,7 @@ def assign_print_job(
 
 
 @app.post("/api/v1/operator/login")
-def operator_login(req: OperatorLoginRequest, request: Request):
+def operator_login(req: OperatorLoginRequest, request: Request, response: Response):
     """Authenticate a Print Operator with rate-limiting and transparent Argon2id rehash."""
     uname = (req.username or "").strip().lower()
     _check_login_rate_limit(request, uname)
@@ -5676,6 +5939,7 @@ def operator_login(req: OperatorLoginRequest, request: Request):
             update_institute_user=(u_row is not None),
         )
     token = create_operator_token(op["username"], op.get("full_name", op["username"]), token_version=tok_ver)
+    _set_auth_cookies(response, token)
     return {
         "status": "SUCCESS",
         "access_token": token,
@@ -5783,12 +6047,14 @@ def log_operator_security_violation(
 
     uname = operator["username"].strip().lower()
     jid = str(req.job_id or "").strip()
-    viol_count, account_disabled = _db_increment_operator_violation(uname)
+    bound_station_id = str(operator.get("station_id") or req.station_id or "").strip()
+    viol_count, account_disabled = _db_increment_operator_violation(uname, station_id=bound_station_id)
 
     entry = _al.append_audit_event(
         "OPERATOR_WORKSPACE_VIOLATION",
         {
             "operator": uname,
+            "station_id": bound_station_id,
             "job_id": jid,
             "violation_type": str(req.violation_type or "UNKNOWN").strip(),
             "detail": str(req.detail or "").strip(),
@@ -6200,7 +6466,45 @@ def _update_live_progress(job_id: str, **fields: Any) -> Dict[str, Any]:
         cur["copies_completed"] = done_c
         cur["copies_remaining"] = max(0, req_c - done_c)
         cur["peak_ram_mb"] = max(float(cur.get("peak_ram_mb") or 0.0), rss_now)
-        return dict(cur)
+        snap = dict(cur)
+    try:
+        _ensure_rbac_sqlite_tables()
+        conn = connect_sqlite(VAULT_DB_PATH)
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO print_job_progress (job_id, state_json, updated_at) VALUES (?, ?, ?)",
+                (job_id, json.dumps(snap), datetime.datetime.now(datetime.timezone.utc).isoformat()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as prog_err:
+        logger.debug("print_job_progress persistence note for %s: %s", job_id, prog_err)
+    return snap
+
+
+def _load_persisted_live_progress(job_id: str) -> Dict[str, Any]:
+    with _LIVE_PRINT_LOCK:
+        snap = dict(_LIVE_PRINT_PROGRESS.get(job_id) or {})
+    if snap:
+        return snap
+    try:
+        _ensure_rbac_sqlite_tables()
+        conn = connect_sqlite(VAULT_DB_PATH)
+        try:
+            row = conn.execute(
+                "SELECT state_json FROM print_job_progress WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if row and row[0]:
+                loaded = json.loads(row[0])
+                if isinstance(loaded, dict):
+                    return loaded
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    return {}
 
 
 def _resolve_coe_paper_and_station_settings(
@@ -6829,6 +7133,7 @@ def execute_operator_print_job(
                 with open(preview_path, "wb") as pf:
                     pf.write(pdf_buffer)
                     pf.flush()
+                _record_preview_staged(job["job_id"])
                 with _TEST_PREVIEW_LOCK:
                     _TEST_PREVIEW_CONSUMED.pop(job["job_id"], None)
                     _SERVER_CREATED_PREVIEW_FILES.add(job["job_id"])
@@ -6961,8 +7266,7 @@ def get_operator_job_progress(
     ram_now = _ph.check_ram_availability()
     rss_now = _get_process_rss_mb()
 
-    with _LIVE_PRINT_LOCK:
-        live = dict(_LIVE_PRINT_PROGRESS.get(job_id) or {})
+    live = _load_persisted_live_progress(job_id)
 
     db_status = str(job.get("status") or "pending")
     req_copies = max(1, int(job.get("copies") or 1))
@@ -7867,8 +8171,61 @@ _SAFE_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,120}$")
 
 
 def _is_test_paper_preview_enabled() -> bool:
-    """Returns True only when ALLOW_TEST_PAPER_PREVIEW=1 is explicitly set in env."""
+    """Returns True only in non-production environments when ALLOW_TEST_PAPER_PREVIEW=1 is set (S12)."""
+    if (os.environ.get("SECURESTAMP_ENV") or "").strip().lower() == "production":
+        return False
     return os.environ.get("ALLOW_TEST_PAPER_PREVIEW", "0").strip() == "1"
+
+
+def _record_preview_staged(job_id: str) -> None:
+    try:
+        _ensure_rbac_sqlite_tables()
+        conn = connect_sqlite(VAULT_DB_PATH)
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO consumed_test_previews (job_id, consumed_mtime, server_created, updated_at) VALUES (?, 0.0, 1, ?)",
+                (job_id, datetime.datetime.now(datetime.timezone.utc).isoformat()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        pass
+
+
+def _get_persisted_preview_state(job_id: str) -> Tuple[Optional[float], bool]:
+    try:
+        _ensure_rbac_sqlite_tables()
+        conn = connect_sqlite(VAULT_DB_PATH)
+        try:
+            row = conn.execute(
+                "SELECT consumed_mtime, server_created FROM consumed_test_previews WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            if row is not None:
+                c_mt = float(row[0]) if row[0] and float(row[0]) > 0.0 else None
+                return c_mt, bool(row[1])
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    return None, False
+
+
+def _mark_preview_consumed(job_id: str, mtime: float) -> None:
+    try:
+        _ensure_rbac_sqlite_tables()
+        conn = connect_sqlite(VAULT_DB_PATH)
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO consumed_test_previews (job_id, consumed_mtime, server_created, updated_at) VALUES (?, ?, 0, ?)",
+                (job_id, float(mtime), datetime.datetime.now(datetime.timezone.utc).isoformat()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        pass
 
 
 def _get_out_dir() -> str:
@@ -7911,7 +8268,10 @@ def _serve_test_paper_pdf(
                 detail=f"Compiled PDF for job '{clean_id}' not found in out/. Print the job first.",
             )
         mtime = os.path.getmtime(pdf_path)
+        db_consumed_mtime, db_server_created = _get_persisted_preview_state(clean_id)
         prev_consumed_mtime = _TEST_PREVIEW_CONSUMED.get(clean_id)
+        if db_consumed_mtime is not None:
+            prev_consumed_mtime = max(prev_consumed_mtime or 0.0, db_consumed_mtime)
         if one_time and prev_consumed_mtime is not None and mtime <= prev_consumed_mtime:
             raise HTTPException(
                 status_code=410,
@@ -7919,8 +8279,9 @@ def _serve_test_paper_pdf(
             )
         if one_time:
             _TEST_PREVIEW_CONSUMED[clean_id] = mtime
-            should_wipe_file = clean_id in _SERVER_CREATED_PREVIEW_FILES
+            should_wipe_file = (clean_id in _SERVER_CREATED_PREVIEW_FILES) or db_server_created
             _SERVER_CREATED_PREVIEW_FILES.discard(clean_id)
+            _mark_preview_consumed(clean_id, mtime)
         else:
             should_wipe_file = False
 
@@ -7967,7 +8328,10 @@ def get_test_paper_preview_status(_coe: Dict[str, Any] = Depends(require_coe)):
                 if not os.path.isfile(fpath):
                     continue
                 mtime = os.path.getmtime(fpath)
+                db_consumed_mtime, _ = _get_persisted_preview_state(jid)
                 consumed_mtime = _TEST_PREVIEW_CONSUMED.get(jid)
+                if db_consumed_mtime is not None:
+                    consumed_mtime = max(consumed_mtime or 0.0, db_consumed_mtime)
                 if consumed_mtime is not None and mtime <= consumed_mtime:
                     continue
                 available.append({
@@ -7987,10 +8351,11 @@ def get_test_paper_preview_status(_coe: Dict[str, Any] = Depends(require_coe)):
 
 def _authorize_test_paper_preview(
     job_id: str,
+    request: Request,
     authorization: Optional[str] = Header(None, alias="Authorization"),
     x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
 ) -> None:
-    """Allows authenticated COE user or the assigned Print Operator (strictly when ALLOW_TEST_PAPER_PREVIEW=1). Blocks INSTITUTE_ADMIN (403)."""
+    """Allows authenticated COE user or the assigned Print Operator (strictly non-prod & ALLOW_TEST_PAPER_PREVIEW=1). Blocks INSTITUTE_ADMIN (403)."""
     if not _is_test_paper_preview_enabled():
         raise HTTPException(
             status_code=403,
@@ -8000,6 +8365,7 @@ def _authorize_test_paper_preview(
         ("COE", "PRINT_OPERATOR"),
         authorization,
         x_operator_token,
+        request=request,
         allow_operator_header=True,
         missing_auth_detail="Authentication required (COE or assigned Print Operator token).",
     )
@@ -8015,11 +8381,9 @@ def preview_generated_paper_pdf(
     job_id: str,
     background_tasks: BackgroundTasks,
     one_time: bool = True,
-    authorization: Optional[str] = Header(None, alias="Authorization"),
-    x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
+    _preview_auth: None = Depends(_authorize_test_paper_preview),
 ):
     """Testing-only endpoint: Streams out/<job_id>.pdf once when ALLOW_TEST_PAPER_PREVIEW=1."""
-    _authorize_test_paper_preview(job_id, authorization, x_operator_token)
     return _serve_test_paper_pdf(job_id, background_tasks, one_time=one_time)
 
 
@@ -8028,11 +8392,9 @@ def preview_edge_latest_paper_pdf(
     job_id: str,
     background_tasks: BackgroundTasks,
     one_time: bool = True,
-    authorization: Optional[str] = Header(None, alias="Authorization"),
-    x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
+    _preview_auth: None = Depends(_authorize_test_paper_preview),
 ):
     """Testing-only alias: Streams out/<job_id>.pdf once when ALLOW_TEST_PAPER_PREVIEW=1."""
-    _authorize_test_paper_preview(job_id, authorization, x_operator_token)
     return _serve_test_paper_pdf(job_id, background_tasks, one_time=one_time)
 
 
@@ -8656,8 +9018,8 @@ def get_authenticated_me(actor: Dict[str, Any] = Depends(require_authenticated_a
 
 @app.post("/api/v1/auth/institute-admin/login")
 @app.post("/api/v1/auth/login")
-def governance_portal_login(req: InstituteAuthLoginRequest, request: Request):
-    """Authenticates INSTITUTE_ADMIN or provisioned COE/TEACHER/PRINT_OPERATOR accounts with rate-limiting and Argon2id rehash."""
+def governance_portal_login(req: InstituteAuthLoginRequest, request: Request, response: Response):
+    """Authenticates INSTITUTE_ADMIN or provisioned COE/TEACHER/PRINT_OPERATOR accounts with rate-limiting, Argon2id rehash, and HttpOnly cookie session."""
     import audit_log as _al
 
     _ensure_rbac_sqlite_tables()
@@ -8680,6 +9042,7 @@ def governance_portal_login(req: InstituteAuthLoginRequest, request: Request):
             if needs_password_rehash(op_hash):
                 _db_rehash_user_password(uname, req.password, update_operator=True, update_institute_user=False)
             tok = create_operator_token(uname, op.get("full_name", uname), token_version=1)
+            _set_auth_cookies(response, tok)
             return {
                 "status": "SUCCESS",
                 "access_token": tok,
@@ -8726,6 +9089,7 @@ def governance_portal_login(req: InstituteAuthLoginRequest, request: Request):
         full_name=u_row.get("full_name", uname),
         token_version=int(u_row.get("token_version") or 1),
     )
+    _set_auth_cookies(response, token)
     try:
         _al.append_audit_event(
             "INSTITUTE_PORTAL_LOGIN" if canon_role == "INSTITUTE_ADMIN" else "USER_LOGIN_SUCCESS",
@@ -8744,6 +9108,65 @@ def governance_portal_login(req: InstituteAuthLoginRequest, request: Request):
         "department_code": u_row.get("department_code", ""),
         "token_version": int(u_row.get("token_version") or 1),
     }
+
+
+@app.post("/api/v1/auth/refresh")
+def refresh_authenticated_session(
+    request: Request,
+    response: Response,
+    actor: Dict[str, Any] = Depends(require_authenticated_actor),
+):
+    """Rotates an active authenticated session into a fresh JWT + CSRF cookie."""
+    uname = actor["username"].strip().lower()
+    canon_role = _canonical_role(actor.get("role"))
+    tok_role = "operator" if canon_role == "PRINT_OPERATOR" else canon_role
+    u_row = _db_get_institute_user(uname)
+    tok_ver = int((u_row or {}).get("token_version") or 1)
+    new_tok = create_role_token(
+        username=uname,
+        role=tok_role,
+        full_name=actor.get("full_name", uname),
+        token_version=tok_ver,
+    )
+    _set_auth_cookies(response, new_tok)
+    return {
+        "status": "SUCCESS",
+        "access_token": new_tok,
+        "token_type": "bearer",
+        "role": canon_role,
+        "username": uname,
+        "full_name": actor.get("full_name", uname),
+        "department_code": actor.get("department_code", ""),
+        "token_version": tok_ver,
+    }
+
+
+@app.post("/api/v1/auth/logout")
+def logout_authenticated_session(
+    request: Request,
+    response: Response,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
+):
+    """Clears HttpOnly session/CSRF cookies and revokes current tokens server-side via token_version bump."""
+    tok, used_cookie = _extract_auth_token_with_source(authorization, x_operator_token, request=request)
+    if used_cookie:
+        csrf_hdr = (request.headers.get("X-CSRF-Token") or "").strip()
+        csrf_ck = (request.cookies.get(CSRF_COOKIE_NAME) or "").strip()
+        if not csrf_hdr or not csrf_ck or not hmac.compare_digest(csrf_hdr, csrf_ck):
+            raise HTTPException(status_code=403, detail="CSRF token missing or invalid.")
+    if tok:
+        try:
+            claims = decode_role_token(tok)
+            uname = str(claims.get("username") or "").strip().lower()
+            existing = _db_get_institute_user(uname)
+            if existing is not None:
+                existing["token_version"] = int(existing.get("token_version") or 1) + 1
+                _db_upsert_institute_user(existing)
+        except Exception:
+            pass
+    _clear_auth_cookies(response)
+    return {"status": "SUCCESS", "logged_out": True}
 
 
 @app.get("/api/v1/institute-admin/watchtower")

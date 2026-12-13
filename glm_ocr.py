@@ -29,6 +29,38 @@ GLM_MODEL_ID = os.getenv("GLM_OCR_MODEL_ID", "zai-org/GLM-OCR")
 GLM_ENDPOINT = os.getenv("GLM_OCR_ENDPOINT", "").strip()  # e.g., "http://localhost:11434" or "http://localhost:8000/v1"
 
 
+def validate_glm_endpoint_url(endpoint: str) -> str:
+    """
+    SSRF allowlist guard for GLM_OCR_ENDPOINT (Section 5):
+    Allows only http/https targeting loopback or explicitly allowlisted hosts
+    (GLM_OCR_ALLOWED_HOSTS); blocks cloud metadata IPs and arbitrary hostnames.
+    """
+    from urllib.parse import urlparse
+
+    clean = (endpoint or "").strip()
+    if not clean:
+        raise ValueError("GLM_OCR_ENDPOINT is empty.")
+    parsed = urlparse(clean)
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError(f"Unsupported GLM_OCR_ENDPOINT scheme '{parsed.scheme}'.")
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise ValueError("GLM_OCR_ENDPOINT missing hostname.")
+    if host in ("169.254.169.254", "metadata.google.internal", "metadata"):
+        raise ValueError(f"Forbidden metadata host in GLM_OCR_ENDPOINT: {host}")
+
+    allowed_extra = {
+        h.strip().lower()
+        for h in (os.getenv("GLM_OCR_ALLOWED_HOSTS", "") or "").split(",")
+        if h.strip()
+    }
+    if host not in ({"localhost", "127.0.0.1", "::1"} | allowed_extra):
+        raise ValueError(
+            f"GLM_OCR_ENDPOINT host '{host}' is not in loopback or GLM_OCR_ALLOWED_HOSTS allowlist."
+        )
+    return clean.rstrip("/")
+
+
 def has_local_glm_weights() -> bool:
     """Checks if GLM-OCR model weights are cached locally on disk."""
     if os.path.exists(GLM_MODEL_ID) and os.path.isdir(GLM_MODEL_ID):
@@ -47,12 +79,13 @@ def has_local_glm_weights() -> bool:
 
 
 def is_glm_endpoint_reachable(timeout: float = 1.5) -> bool:
-    """Checks whether configured GLM_ENDPOINT is currently responsive."""
+    """Checks whether configured GLM_ENDPOINT is currently responsive (after SSRF allowlist validation)."""
     if not GLM_ENDPOINT:
         return False
     try:
         import urllib.request
-        check_url = f"{GLM_ENDPOINT.rstrip('/')}/api/version" if ":11434" in GLM_ENDPOINT else f"{GLM_ENDPOINT.rstrip('/')}/v1/models"
+        safe_base = validate_glm_endpoint_url(GLM_ENDPOINT)
+        check_url = f"{safe_base}/api/version" if ":11434" in safe_base else f"{safe_base}/v1/models"
         req = urllib.request.Request(check_url, headers={"User-Agent": "SecureStamp-GLM-Health"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.status in (200, 204)
@@ -122,13 +155,14 @@ def query_glm_ocr_endpoint(image: Image.Image, prompt: str) -> Optional[str]:
         return None
     try:
         import urllib.request
+        safe_base = validate_glm_endpoint_url(GLM_ENDPOINT)
         buffered = io.BytesIO()
         image.save(buffered, format="PNG")
         img_b64 = base64.b64encode(buffered.getvalue()).decode("utf-8")
 
         # 1. Ollama compatibility: http://localhost:11434/api/generate
-        if ":11434" in GLM_ENDPOINT:
-            url = f"{GLM_ENDPOINT.rstrip('/')}/api/generate"
+        if ":11434" in safe_base:
+            url = f"{safe_base}/api/generate"
             payload = {
                 "model": "glm-ocr",
                 "prompt": prompt,
@@ -145,7 +179,7 @@ def query_glm_ocr_endpoint(image: Image.Image, prompt: str) -> Optional[str]:
                 return data.get("response", "").strip()
 
         # 2. OpenAI / vLLM compatibility: /v1/chat/completions
-        url = f"{GLM_ENDPOINT.rstrip('/')}/v1/chat/completions"
+        url = f"{safe_base}/v1/chat/completions"
         payload = {
             "model": "glm-ocr",
             "messages": [

@@ -262,7 +262,7 @@ class TestOperatorChecklist(unittest.TestCase):
                 job_id = r_prov.json()["job_id"]
 
                 # Unauthenticated / COE-only readiness check rejected for missing auth
-                self.assertEqual(client.get("/api/v1/operator/readiness").status_code, 401)
+                self.assertEqual(TestClient(server.app).get("/api/v1/operator/readiness").status_code, 401)
 
                 with patch.object(printer_health, "evaluate_station_readiness", return_value=healthy_report):
                     r_ready = client.get(

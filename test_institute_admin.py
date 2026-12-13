@@ -525,8 +525,8 @@ class TestInstituteAdminGovernance(unittest.TestCase):
                 client = TestClient(server.app)
                 ia_hdr = self._login_ia(client)
 
-                # Unauthenticated rejected with 401
-                r_unauth = client.get("/api/v1/teacher/my-subjects")
+                # Unauthenticated rejected with 401 (use fresh client without login cookies)
+                r_unauth = TestClient(server.app).get("/api/v1/teacher/my-subjects")
                 self.assertEqual(r_unauth.status_code, 401)
 
                 # INSTITUTE_ADMIN rejected with 403
