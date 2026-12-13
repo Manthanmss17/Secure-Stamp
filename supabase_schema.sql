@@ -1,6 +1,18 @@
 -- Project SecureStamp — Cloud Schema for Multi-Machine Synchronization
 -- Run this idempotent script in your Supabase Project SQL Editor.
 
+CREATE TABLE IF NOT EXISTS public.questions (
+    qid BIGINT PRIMARY KEY,
+    topic TEXT NOT NULL,
+    difficulty TEXT NOT NULL,
+    kem_ct TEXT NOT NULL,
+    nonce TEXT NOT NULL,
+    aes_ct TEXT NOT NULL,
+    algo TEXT DEFAULT 'ML-KEM-768+AES-256-GCM',
+    aad_version INTEGER NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS public.print_operators (
     id TEXT PRIMARY KEY,
     username TEXT UNIQUE NOT NULL,
@@ -49,10 +61,32 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at
 CREATE INDEX IF NOT EXISTS idx_audit_logs_entry_hash
     ON public.audit_logs (entry_hash);
 
--- Disable RLS to match public.questions for server-key backend access
-ALTER TABLE public.print_operators DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.print_jobs DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.audit_logs DISABLE ROW LEVEL SECURITY;
+-- Enforce Row Level Security (service_role backend retains full access; anon/authenticated blocked)
+ALTER TABLE public.questions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.print_operators ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.print_jobs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public.questions FROM anon, authenticated;
+REVOKE ALL ON TABLE public.print_operators FROM anon, authenticated;
+REVOKE ALL ON TABLE public.print_jobs FROM anon, authenticated;
+REVOKE ALL ON TABLE public.audit_logs FROM anon, authenticated;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'questions' AND policyname = 'service_role_all_questions') THEN
+        CREATE POLICY service_role_all_questions ON public.questions FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'print_operators' AND policyname = 'service_role_all_print_operators') THEN
+        CREATE POLICY service_role_all_print_operators ON public.print_operators FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'print_jobs' AND policyname = 'service_role_all_print_jobs') THEN
+        CREATE POLICY service_role_all_print_jobs ON public.print_jobs FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'audit_logs' AND policyname = 'service_role_all_audit_logs') THEN
+        CREATE POLICY service_role_all_audit_logs ON public.audit_logs FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+END $$;
 
 -- ============================================================================
 -- Digital Document Fingerprinting & Forensic Backtracking Tables
@@ -207,7 +241,15 @@ ALTER TABLE public.print_operators
 CREATE INDEX IF NOT EXISTS idx_paper_blueprints_subject
     ON public.paper_blueprints (subject, updated_at DESC);
 
-ALTER TABLE public.paper_blueprints DISABLE ROW LEVEL SECURITY;
+ALTER TABLE public.paper_blueprints ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.paper_blueprints FROM anon, authenticated;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'paper_blueprints' AND policyname = 'service_role_all_paper_blueprints') THEN
+        CREATE POLICY service_role_all_paper_blueprints ON public.paper_blueprints FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+END $$;
 
 -- ============================================================================
 -- Question-Level Distributed Geometric Fingerprints Migration
@@ -296,7 +338,8 @@ CREATE TABLE IF NOT EXISTS public.teacher_subject_assignments (
     semester TEXT DEFAULT '',
     assigned_by TEXT DEFAULT 'INSTITUTE_ADMIN',
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (username, dept_code, semester, subject_name)
 );
 
 CREATE TABLE IF NOT EXISTS public.system_controls (
@@ -316,10 +359,31 @@ CREATE INDEX IF NOT EXISTS idx_institute_users_role_active
 CREATE INDEX IF NOT EXISTS idx_teacher_assignments_user
     ON public.teacher_subject_assignments (username, is_active);
 
-ALTER TABLE public.institute_users DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.departments DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.teacher_subject_assignments DISABLE ROW LEVEL SECURITY;
-ALTER TABLE public.system_controls DISABLE ROW LEVEL SECURITY;
+ALTER TABLE public.institute_users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.departments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.teacher_subject_assignments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.system_controls ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public.institute_users FROM anon, authenticated;
+REVOKE ALL ON TABLE public.departments FROM anon, authenticated;
+REVOKE ALL ON TABLE public.teacher_subject_assignments FROM anon, authenticated;
+REVOKE ALL ON TABLE public.system_controls FROM anon, authenticated;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'institute_users' AND policyname = 'service_role_all_institute_users') THEN
+        CREATE POLICY service_role_all_institute_users ON public.institute_users FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'departments' AND policyname = 'service_role_all_departments') THEN
+        CREATE POLICY service_role_all_departments ON public.departments FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'teacher_subject_assignments' AND policyname = 'service_role_all_teacher_subject_assignments') THEN
+        CREATE POLICY service_role_all_teacher_subject_assignments ON public.teacher_subject_assignments FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'system_controls' AND policyname = 'service_role_all_system_controls') THEN
+        CREATE POLICY service_role_all_system_controls ON public.system_controls FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS public.department_subjects (
     id TEXT PRIMARY KEY,
@@ -336,7 +400,15 @@ CREATE TABLE IF NOT EXISTS public.department_subjects (
 CREATE INDEX IF NOT EXISTS idx_dept_subjects_dept_sem
     ON public.department_subjects (dept_code, semester, is_active);
 
-ALTER TABLE public.department_subjects DISABLE ROW LEVEL SECURITY;
+ALTER TABLE public.department_subjects ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.department_subjects FROM anon, authenticated;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'department_subjects' AND policyname = 'service_role_all_department_subjects') THEN
+        CREATE POLICY service_role_all_department_subjects ON public.department_subjects FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+END $$;
 
 INSERT INTO public.department_subjects (id, dept_code, year_label, semester, subject_code, subject_name, is_active) VALUES
     ('SUBJ-FE-S1-EM1', 'FE', 'FE', 'Sem I', 'FEC101', 'Engineering Mathematics I', TRUE),
