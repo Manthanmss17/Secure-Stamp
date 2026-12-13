@@ -272,25 +272,23 @@ def test_print_endpoint_noise_audit_and_fail_closed():
         server._RBAC_SUPABASE_TABLES_MISSING["print_operators"] = True
         server._RBAC_SUPABASE_TABLES_MISSING["print_jobs"] = True
 
-        with open(os.path.join(".", "keys", "public_key.json"), "r", encoding="utf-8") as pkf:
-            pk_json = json.load(pkf)
-        pk_bytes = base64.b64decode(pk_json.get("pk") or pk_json.get("public_key"))
+        pk_bytes, sk_buf_noise = crypto_core.mlkem_keygen()
 
         conn = sqlite3.connect(tmp_db)
         conn.execute("CREATE TABLE IF NOT EXISTS encrypted_questions (qid TEXT PRIMARY KEY, topic TEXT, subject TEXT, difficulty TEXT)")
-        conn.execute("CREATE TABLE IF NOT EXISTS questions (qid TEXT PRIMARY KEY, topic TEXT, difficulty TEXT, kem_ct TEXT, nonce TEXT, aes_ct TEXT)")
+        conn.execute("CREATE TABLE IF NOT EXISTS questions (qid TEXT PRIMARY KEY, topic TEXT, difficulty TEXT, kem_ct TEXT, nonce TEXT, aes_ct TEXT, aad_version INTEGER DEFAULT 2, envelopes_json TEXT)")
         for idx, diff in enumerate(["easy", "easy", "medium", "medium", "medium", "hard"], 1):
-            enc_q = crypto_core.encrypt_question(
+            enc_q = crypto_core.encrypt_question_for_recipients(
                 {"qid": 9100 + idx, "topic": "General", "difficulty": diff, "text": f"Noise-audited question #{idx}."},
-                pk_bytes,
+                {"op_noise": pk_bytes},
             )
             conn.execute(
                 "INSERT INTO encrypted_questions (qid, topic, subject, difficulty) VALUES (?, ?, ?, ?)",
                 (str(enc_q["qid"]), enc_q["topic"], enc_q["topic"], enc_q["difficulty"]),
             )
             conn.execute(
-                "INSERT INTO questions (qid, topic, difficulty, kem_ct, nonce, aes_ct) VALUES (?, ?, ?, ?, ?, ?)",
-                (str(enc_q["qid"]), enc_q["topic"], enc_q["difficulty"], enc_q["kem_ct"], enc_q["nonce"], enc_q["aes_ct"]),
+                "INSERT INTO questions (qid, topic, difficulty, kem_ct, nonce, aes_ct, aad_version, envelopes_json) VALUES (?, ?, ?, ?, ?, ?, 2, ?)",
+                (str(enc_q["qid"]), enc_q["topic"], enc_q["difficulty"], enc_q["kem_ct"], enc_q["nonce"], enc_q["aes_ct"], json.dumps(enc_q["envelopes"])),
             )
         conn.commit()
         conn.close()
@@ -299,7 +297,12 @@ def test_print_endpoint_noise_audit_and_fail_closed():
             c2 = sqlite3.connect(tmp_db)
             c2.row_factory = sqlite3.Row
             try:
-                return [dict(r) for r in c2.execute("SELECT qid, topic, difficulty, kem_ct, nonce, aes_ct FROM questions").fetchall()]
+                rows2 = []
+                for r in c2.execute("SELECT qid, topic, difficulty, kem_ct, nonce, aes_ct, aad_version, envelopes_json FROM questions").fetchall():
+                    d = dict(r)
+                    d["envelopes"] = json.loads(d.pop("envelopes_json")) if d.get("envelopes_json") else {}
+                    rows2.append(d)
+                return rows2
             finally:
                 c2.close()
 
@@ -314,6 +317,22 @@ def test_print_endpoint_noise_audit_and_fail_closed():
                 headers=coe_hdr,
                 json={"username": "op_noise", "full_name": "Op Noise", "password": "noise-pass-123"},
             ).status_code == 200
+            wrapped_noise = crypto_core.wrap_private_key(sk_buf_noise, "noise-pass-123", username="op_noise")
+            crypto_core.scrub_bytearray(sk_buf_noise)
+            conn_u = sqlite3.connect(tmp_db)
+            conn_u.execute(
+                "UPDATE print_operators SET encrypted_sk = ?, kdf_salt = ?, kdf_nonce = ? WHERE username = 'op_noise'",
+                (wrapped_noise["encrypted_sk"], wrapped_noise["kdf_salt"], wrapped_noise["kdf_nonce"]),
+            )
+            conn_u.commit()
+            conn_u.close()
+            _orig_get_op_noise = server._db_get_operator
+            def _wrapped_get_op_noise(uname_arg):
+                res = _orig_get_op_noise(uname_arg)
+                if res and str(res.get("username") or "").lower() == "op_noise":
+                    res.update({k: v for k, v in wrapped_noise.items() if k not in ("encrypted_sk", "kdf_salt", "kdf_nonce")})
+                return res
+            server._db_get_operator = _wrapped_get_op_noise
             j_res = client.post(
                 "/admin/provision/provision",
                 headers=coe_hdr,

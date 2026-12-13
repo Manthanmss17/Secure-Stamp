@@ -28,7 +28,7 @@ if parent_dir not in sys.path:
     sys.path.insert(0, parent_dir)
 
 from input_adapter import load_questions
-from crypto_core import encrypt_question
+from crypto_core import encrypt_question_for_recipients, _b64decode_strict, MLKEM768_PK_LEN
 
 logger = logging.getLogger("encryption_engine.ingest")
 if not logger.handlers:
@@ -64,6 +64,7 @@ def run_ingest(
     dry_run: bool = False,
     skip_existing: bool = False,
     overwrite: bool = False,
+    stations_json: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """
     Executes end-to-end ingestion pipeline:
@@ -92,11 +93,20 @@ def run_ingest(
 
     logger.info("Loaded %d questions for encryption. Assigning QIDs starting at %d...", len(questions), eff_qid_start)
 
-    # 2. Load Station Public Key (1184 bytes)
-    pk_bytes = load_public_key(keys_dir)
-    logger.info("Loaded ML-KEM-768 public key (%d bytes) from %s", len(pk_bytes), keys_dir)
+    # 2. Load Station Public Keys (D1-B multi-recipient) or fallback public_key.json
+    recipients: Dict[str, bytes] = {}
+    if stations_json:
+        with open(stations_json, "r", encoding="utf-8") as sfh:
+            raw_map = json.load(sfh)
+        if isinstance(raw_map, dict):
+            for sid, pk_b64 in raw_map.items():
+                recipients[str(sid).strip().lower()] = _b64decode_strict(pk_b64, MLKEM768_PK_LEN, sid)
+    if not recipients:
+        pk_bytes = load_public_key(keys_dir)
+        recipients["default"] = pk_bytes
+    logger.info("Loaded ML-KEM-768 public key(s) for %d recipient station(s)", len(recipients))
 
-    # 3. Encrypt each record
+    # 3. Encrypt each record (AAD v2 + per-question DEK wrapped for each authorized station)
     encrypted_records: List[Dict[str, Any]] = []
     current_qid = eff_qid_start
 
@@ -108,24 +118,25 @@ def run_ingest(
             "text": q["text"]
         }
 
-        enc_rec = encrypt_question(record_to_encrypt, pk_bytes)
+        enc_rec = encrypt_question_for_recipients(record_to_encrypt, recipients)
         encrypted_records.append(enc_rec)
 
         # STRICT SECURITY: Log only metadata, byte lengths, event names
         logger.info(
-            "Encrypted QID %d | Topic: %s | Diff: %s | KEM_ct: %d bytes | Nonce: %d bytes | AES_ct: %d bytes",
+            "Encrypted QID %d | Topic: %s | Diff: %s | KEM_ct: %d bytes | Nonce: %d bytes | AES_ct: %d bytes | Stations: %d",
             current_qid,
             enc_rec["topic"],
             enc_rec["difficulty"],
             len(enc_rec["kem_ct"]),
             len(enc_rec["nonce"]),
-            len(enc_rec["aes_ct"])
+            len(enc_rec["aes_ct"]),
+            len(enc_rec["envelopes"]),
         )
         current_qid += 1
 
     # 4. ZERO-KNOWLEDGE RAM PURGE of plaintext questions
     del questions
-    del pk_bytes
+    recipients.clear()
     gc.collect()
     logger.info("Purged plaintext question memory.")
 

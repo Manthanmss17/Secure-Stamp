@@ -121,3 +121,26 @@ def make_coe_headers(server_mod, username: str = "coe_chief") -> dict:
         })
     tok = server_mod.create_role_token(username, "COE", full_name="COE Chief", token_version=tok_ver)
     return {"Authorization": f"Bearer {tok}"}
+
+
+def store_test_operator_wrapped_key(db_path: str, username: str, sk_buf, password: str) -> dict:
+    """Wrap and persist a test station keypair into isolated SQLite print_operators with full K4 kdf_meta."""
+    import json as _json
+    import sqlite3 as _sq3
+    from encryption_engine import crypto_core as _cc
+
+    uname = (username or "").strip().lower()
+    wrapped = _cc.wrap_private_key(sk_buf, password, username=uname)
+    kdf_meta_str = _json.dumps({
+        k: wrapped.get(k) for k in ("kdf", "kdf_params", "version", "key_id", "username") if wrapped.get(k) is not None
+    })
+    conn = _sq3.connect(db_path)
+    try:
+        conn.execute(
+            "UPDATE print_operators SET encrypted_sk = ?, kdf_salt = ?, kdf_nonce = ?, kdf_meta = ? WHERE username = ?",
+            (wrapped["encrypted_sk"], wrapped["kdf_salt"], wrapped["kdf_nonce"], kdf_meta_str, uname),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return wrapped

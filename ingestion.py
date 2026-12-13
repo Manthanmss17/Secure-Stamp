@@ -1616,24 +1616,36 @@ def _sync_questions_to_supabase_detailed(questions_list: List[Dict[str, Any]], d
         if eng_dir not in sys.path:
             sys.path.insert(0, eng_dir)
 
-        from crypto_core import encrypt_question
+        from crypto_core import encrypt_question_for_recipients, _b64decode_strict, MLKEM768_PK_LEN
         from upload_supabase import upload_records
 
-        # Load ML-KEM-768 public key
-        pk_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keys", "public_key.json")
-        if not os.path.exists(pk_path):
-            msg = f"ML-KEM public key not found at {pk_path}; cloud sync skipped."
-            print(f"  [☁️ SUPABASE] {msg}")
-            return 0, msg
+        # D1(B): Discover active enrolled station public keys first; fallback to public_key.json (public key only)
+        recipient_pks: Dict[str, bytes] = {}
+        try:
+            st_res = sb.table("print_stations").select("station_id, mlkem_public_key_b64, status").eq("status", "ACTIVE").execute()
+            for st_row in (st_res.data or []):
+                sid = str(st_row.get("station_id") or "").strip().lower()
+                pk_val = st_row.get("mlkem_public_key_b64")
+                if sid and pk_val:
+                    recipient_pks[sid] = _b64decode_strict(pk_val, MLKEM768_PK_LEN, f"station:{sid}")
+        except Exception:
+            pass
 
-        with open(pk_path, "r", encoding="utf-8") as f:
-            pk_meta = json.load(f)
-        pk_b64 = pk_meta.get("public_key") or pk_meta.get("pk")
-        if not pk_b64:
-            msg = f"Public key field missing in {pk_path}; cloud sync skipped."
-            print(f"  [☁️ SUPABASE] {msg}")
-            return 0, msg
-        pk_bytes = base64.b64decode(pk_b64)
+        if not recipient_pks:
+            pk_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keys", "public_key.json")
+            if not os.path.exists(pk_path):
+                msg = f"No enrolled D1(B) print_stations public keys and no ML-KEM public key at {pk_path}; cloud sync skipped."
+                print(f"  [☁️ SUPABASE] {msg}")
+                return 0, msg
+
+            with open(pk_path, "r", encoding="utf-8") as f:
+                pk_meta = json.load(f)
+            pk_b64 = pk_meta.get("public_key") or pk_meta.get("pk")
+            if not pk_b64:
+                msg = f"Public key field missing in {pk_path}; cloud sync skipped."
+                print(f"  [☁️ SUPABASE] {msg}")
+                return 0, msg
+            recipient_pks["default"] = _b64decode_strict(pk_b64, MLKEM768_PK_LEN, "public_key")
 
         def _build_records(start_qid: int) -> List[Dict[str, Any]]:
             recs = []
@@ -1684,7 +1696,9 @@ def _sync_questions_to_supabase_detailed(questions_list: List[Dict[str, Any]], d
                     "difficulty": q_diff,
                     "text": payload_envelope,
                 }
-                recs.append(encrypt_question(rec, pk_bytes))
+                enc = encrypt_question_for_recipients(rec, recipient_pks)
+                enc["question_type"] = q_type_bin
+                recs.append(enc)
             return recs
 
         # Allocate QIDs after current max and verify with skip_existing=True to prevent concurrent overwrites

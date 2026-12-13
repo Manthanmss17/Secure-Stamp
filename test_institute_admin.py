@@ -189,14 +189,8 @@ class TestInstituteAdminGovernance(unittest.TestCase):
                 ia_hdr = self._login_ia(client)
 
                 client.post("/admin/operators", headers=coe_hdr, json={"username": "op_frz", "full_name": "Freeze Op", "password": "pw123"})
-                wrapped = crypto_core.wrap_private_key(sk_buf, "pw123")
-                conn = sqlite3.connect(server.VAULT_DB_PATH)
-                conn.execute(
-                    "UPDATE print_operators SET encrypted_sk = ?, kdf_salt = ?, kdf_nonce = ? WHERE username = 'op_frz'",
-                    (wrapped["encrypted_sk"], wrapped["kdf_salt"], wrapped["kdf_nonce"]),
-                )
-                conn.commit()
-                conn.close()
+                from tests.offline_guard import store_test_operator_wrapped_key
+                store_test_operator_wrapped_key(server.VAULT_DB_PATH, "op_frz", sk_buf, "pw123")
                 op_hdr = {"Authorization": f"Bearer {client.post('/api/v1/operator/login', json={'username': 'op_frz', 'password': 'pw123'}).json()['access_token']}"}
 
                 bp = pattern_schema.PaperPatternBlueprint.model_validate(

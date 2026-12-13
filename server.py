@@ -846,6 +846,7 @@ def _ensure_rbac_sqlite_tables() -> None:
                 encrypted_sk TEXT NOT NULL DEFAULT '',
                 kdf_salt TEXT NOT NULL DEFAULT '',
                 kdf_nonce TEXT NOT NULL DEFAULT '',
+                kdf_meta TEXT NOT NULL DEFAULT '',
                 active INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL
             )
@@ -855,7 +856,7 @@ def _ensure_rbac_sqlite_tables() -> None:
         existing_cols = {
             row[1] for row in conn.execute("PRAGMA table_info(print_operators)").fetchall()
         }
-        for col_name in ("encrypted_sk", "kdf_salt", "kdf_nonce"):
+        for col_name in ("encrypted_sk", "kdf_salt", "kdf_nonce", "kdf_meta"):
             if col_name not in existing_cols:
                 conn.execute(f"ALTER TABLE print_operators ADD COLUMN {col_name} TEXT NOT NULL DEFAULT ''")
         if "security_violations" not in existing_cols:
@@ -1060,6 +1061,36 @@ def _ensure_rbac_sqlite_tables() -> None:
             """
         )
         conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS print_stations (
+                station_id TEXT PRIMARY KEY,
+                operator_username TEXT NOT NULL,
+                key_id TEXT NOT NULL UNIQUE,
+                mlkem_public_key_b64 TEXT NOT NULL,
+                algo TEXT NOT NULL DEFAULT 'ML-KEM-768+AES-256-GCM',
+                status TEXT NOT NULL DEFAULT 'ACTIVE',
+                enrolled_by TEXT NOT NULL DEFAULT 'COE',
+                enrolled_at TEXT NOT NULL,
+                revoked_at TEXT
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS question_envelopes (
+                qid TEXT NOT NULL,
+                station_id TEXT NOT NULL,
+                key_id TEXT NOT NULL,
+                kem_ct TEXT NOT NULL,
+                wrapped_dek_nonce TEXT NOT NULL,
+                wrapped_dek_ct TEXT NOT NULL,
+                algo TEXT NOT NULL DEFAULT 'ML-KEM-768+AES-256-GCM',
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (qid, station_id)
+            )
+            """
+        )
+        conn.execute(
             "INSERT OR IGNORE INTO system_controls (control_key, control_value, updated_by, updated_at) VALUES (?, ?, ?, ?)",
             ("EMERGENCY_PRINT_FREEZE", "false", "SYSTEM", now_iso),
         )
@@ -1166,11 +1197,22 @@ def _cache_operator_locally(row: Dict[str, Any]) -> None:
         ).fetchone()
         prev_viols = int(prev_row[0] or 0) if prev_row else 0
         viols = int(row["security_violations"]) if row.get("security_violations") is not None else prev_viols
+        kdf_meta_raw = row.get("kdf_meta")
+        if isinstance(kdf_meta_raw, dict):
+            kdf_meta_str = json.dumps(kdf_meta_raw)
+        elif kdf_meta_raw:
+            kdf_meta_str = str(kdf_meta_raw)
+        elif any(k in row for k in ("kdf", "kdf_params", "version", "key_id")):
+            kdf_meta_str = json.dumps({
+                k: row.get(k) for k in ("kdf", "kdf_params", "version", "key_id", "username") if row.get(k) is not None
+            })
+        else:
+            kdf_meta_str = ""
         conn.execute(
             """
             INSERT OR REPLACE INTO print_operators (
-                id, username, full_name, password_hash, encrypted_sk, kdf_salt, kdf_nonce, active, security_violations, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                id, username, full_name, password_hash, encrypted_sk, kdf_salt, kdf_nonce, kdf_meta, active, security_violations, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 str(row.get("id") or f"OP-{uuid.uuid4().hex[:8].upper()}"),
@@ -1180,6 +1222,7 @@ def _cache_operator_locally(row: Dict[str, Any]) -> None:
                 str(row.get("encrypted_sk") or ""),
                 str(row.get("kdf_salt") or ""),
                 str(row.get("kdf_nonce") or ""),
+                kdf_meta_str,
                 1 if bool(row.get("active", True)) else 0,
                 viols,
                 str(row.get("created_at") or datetime.datetime.now(datetime.timezone.utc).isoformat()),
@@ -1288,7 +1331,8 @@ def _db_get_operator(username: str) -> Optional[Dict[str, Any]]:
     try:
         cur = conn.execute(
             """
-            SELECT id, username, full_name, password_hash, encrypted_sk, kdf_salt, kdf_nonce, active,
+            SELECT id, username, full_name, password_hash, encrypted_sk, kdf_salt, kdf_nonce,
+                   COALESCE(kdf_meta, '') AS kdf_meta, active,
                    COALESCE(security_violations, 0) AS security_violations, created_at
             FROM print_operators WHERE username = ?
             """,
@@ -1297,7 +1341,7 @@ def _db_get_operator(username: str) -> Optional[Dict[str, Any]]:
         r = cur.fetchone()
         if not r:
             return None
-        return {
+        out_op = {
             "id": r["id"],
             "username": r["username"],
             "full_name": r["full_name"],
@@ -1305,10 +1349,19 @@ def _db_get_operator(username: str) -> Optional[Dict[str, Any]]:
             "encrypted_sk": r["encrypted_sk"],
             "kdf_salt": r["kdf_salt"],
             "kdf_nonce": r["kdf_nonce"],
+            "kdf_meta": r["kdf_meta"],
             "active": bool(r["active"]),
             "security_violations": int(r["security_violations"] or 0),
             "created_at": r["created_at"],
         }
+        if r["kdf_meta"]:
+            try:
+                parsed_meta = json.loads(r["kdf_meta"]) if isinstance(r["kdf_meta"], str) else dict(r["kdf_meta"])
+                if isinstance(parsed_meta, dict):
+                    out_op.update(parsed_meta)
+            except Exception:
+                pass
+        return out_op
     finally:
         conn.close()
 
@@ -1327,6 +1380,8 @@ def _db_create_operator(
     encrypted_sk = str(bundle.get("encrypted_sk") or "")
     kdf_salt = str(bundle.get("kdf_salt") or "")
     kdf_nonce = str(bundle.get("kdf_nonce") or "")
+    kdf_meta_obj = {k: bundle.get(k) for k in ("kdf", "kdf_params", "version", "key_id", "username") if bundle.get(k) is not None}
+    kdf_meta_str = json.dumps(kdf_meta_obj) if kdf_meta_obj else ""
 
     op_id = f"OP-{uuid.uuid4().hex[:8].upper()}"
     created_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -1338,10 +1393,11 @@ def _db_create_operator(
         "encrypted_sk": encrypted_sk,
         "kdf_salt": kdf_salt,
         "kdf_nonce": kdf_nonce,
+        "kdf_meta": kdf_meta_obj or None,
         "active": True,
         "created_at": created_at,
     }
-    _SECRET_FIELDS = {"password_hash", "encrypted_sk", "kdf_salt", "kdf_nonce"}
+    _SECRET_FIELDS = {"password_hash", "encrypted_sk", "kdf_salt", "kdf_nonce", "kdf_meta"}
 
     sb = _create_supabase_client()
     if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_operators", False):
@@ -1363,10 +1419,10 @@ def _db_create_operator(
         conn.execute(
             """
             INSERT INTO print_operators (
-                id, username, full_name, password_hash, encrypted_sk, kdf_salt, kdf_nonce, active, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                id, username, full_name, password_hash, encrypted_sk, kdf_salt, kdf_nonce, kdf_meta, active, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (op_id, uname, record["full_name"], password_hash, encrypted_sk, kdf_salt, kdf_nonce, 1, created_at),
+            (op_id, uname, record["full_name"], password_hash, encrypted_sk, kdf_salt, kdf_nonce, kdf_meta_str, 1, created_at),
         )
         conn.commit()
     except sqlite3.IntegrityError:
@@ -3412,28 +3468,151 @@ def sync_local_state_to_supabase(force_probe: bool = False) -> Dict[str, Any]:
 # Startup sync & boot validation handled via _app_lifespan above.
 
 
-def _load_active_mlkem_secret_key() -> bytearray:
-    """
-    Loads the active ML-KEM-768 private key bytes from ./keys/secret_key.json into a mutable bytearray.
-    """
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    sk_path = os.path.join(base_dir, "keys", "secret_key.json")
-    if not os.path.exists(sk_path):
-        raise HTTPException(
-            status_code=500,
-            detail="Active ML-KEM-768 private key file (./keys/secret_key.json) not found on server.",
-        )
+def _db_enroll_station_pubkey(
+    station_id: str,
+    operator_username: str,
+    mlkem_public_key_b64: str,
+    enrolled_by: str,
+) -> Dict[str, Any]:
+    """D1(B): Register ONLY a print station's public ML-KEM-768 key (never secret key)."""
+    from encryption_engine import crypto_core as _cc
+
+    _ensure_rbac_sqlite_tables()
+    sid = (station_id or "").strip().lower()
+    uname = (operator_username or sid).strip().lower()
+    if not sid or " " in sid:
+        raise HTTPException(status_code=400, detail="station_id must be non-empty without spaces.")
     try:
-        with open(sk_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        raw_b64 = data.get("sk") or data.get("secret_key")
-        if not raw_b64:
-            raise ValueError("Missing 'sk' / 'secret_key' field in ./keys/secret_key.json")
-        return bytearray(base64.b64decode(raw_b64))
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed reading ./keys/secret_key.json: {e}")
+        pk_bytes = _cc._b64decode_strict(mlkem_public_key_b64, _cc.MLKEM768_PK_LEN, "mlkem_public_key_b64")
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    key_id = _cc.compute_station_key_id(pk_bytes)
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    rec = {
+        "station_id": sid,
+        "operator_username": uname,
+        "key_id": key_id,
+        "mlkem_public_key_b64": base64.b64encode(pk_bytes).decode("ascii"),
+        "algo": _cc.ALGO_IDENTIFIER,
+        "status": "ACTIVE",
+        "enrolled_by": str(enrolled_by or "COE"),
+        "enrolled_at": now_iso,
+        "revoked_at": None,
+    }
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        conn.execute(
+            """
+            INSERT INTO print_stations (
+                station_id, operator_username, key_id, mlkem_public_key_b64, algo, status, enrolled_by, enrolled_at, revoked_at
+            ) VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?, NULL)
+            ON CONFLICT(station_id) DO UPDATE SET
+                operator_username = excluded.operator_username,
+                key_id = excluded.key_id,
+                mlkem_public_key_b64 = excluded.mlkem_public_key_b64,
+                algo = excluded.algo,
+                status = 'ACTIVE',
+                enrolled_by = excluded.enrolled_by,
+                enrolled_at = excluded.enrolled_at,
+                revoked_at = NULL
+            """,
+            (rec["station_id"], rec["operator_username"], rec["key_id"], rec["mlkem_public_key_b64"], rec["algo"], rec["enrolled_by"], rec["enrolled_at"]),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    sb = _create_supabase_client()
+    if sb is not None:
+        try:
+            sb.table("print_stations").upsert(rec, on_conflict="station_id").execute()
+        except Exception as e:
+            logger.debug("print_stations Supabase sync note: %s", e)
+    return rec
+
+
+def _db_list_stations(active_only: bool = True) -> List[Dict[str, Any]]:
+    _ensure_rbac_sqlite_tables()
+    by_id: Dict[str, Dict[str, Any]] = {}
+    sb = _create_supabase_client()
+    if sb is not None:
+        try:
+            q = sb.table("print_stations").select("*")
+            if active_only:
+                q = q.eq("status", "ACTIVE")
+            for row in (q.execute().data or []):
+                sid = str(row.get("station_id") or "").strip().lower()
+                if sid:
+                    by_id[sid] = dict(row)
+        except Exception as e:
+            logger.debug("print_stations Supabase query note: %s", e)
+
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        sql = "SELECT * FROM print_stations" + (" WHERE status = 'ACTIVE'" if active_only else "")
+        for r in conn.execute(sql).fetchall():
+            d = dict(r)
+            sid = str(d.get("station_id") or "").strip().lower()
+            if sid and sid not in by_id:
+                by_id[sid] = d
+    finally:
+        conn.close()
+    return sorted(by_id.values(), key=lambda x: str(x.get("station_id") or ""))
+
+
+def _db_revoke_station(station_id: str, actor: str) -> Optional[Dict[str, Any]]:
+    _ensure_rbac_sqlite_tables()
+    sid = (station_id or "").strip().lower()
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        cur = conn.execute(
+            "UPDATE print_stations SET status = 'REVOKED', revoked_at = ? WHERE station_id = ?",
+            (now_iso, sid),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            return None
+        row = conn.execute("SELECT * FROM print_stations WHERE station_id = ?", (sid,)).fetchone()
+        out = dict(row) if row else {"station_id": sid, "status": "REVOKED", "revoked_at": now_iso}
+    finally:
+        conn.close()
+
+    sb = _create_supabase_client()
+    if sb is not None:
+        try:
+            sb.table("print_stations").update({"status": "REVOKED", "revoked_at": now_iso}).eq("station_id", sid).execute()
+        except Exception as e:
+            logger.debug("print_stations revoke Supabase note: %s", e)
+    return out
+
+
+def _decrypt_vault_row_for_operator(
+    row: Dict[str, Any],
+    operator_username: str,
+    sk_buf: bytearray,
+    station_id: Optional[str] = None,
+) -> str:
+    """Decrypt D1(B) multi-recipient envelope or single-recipient ciphertext row."""
+    from encryption_engine import crypto_core as _cc
+
+    envelopes = row.get("envelopes")
+    if isinstance(envelopes, dict) and envelopes:
+        candidates = []
+        if station_id:
+            candidates.append(str(station_id).strip().lower())
+        if operator_username:
+            candidates.append(str(operator_username).strip().lower())
+        for sid in candidates:
+            if sid in envelopes:
+                return _cc.decrypt_question_for_station(row, sid, sk_buf)
+        raise HTTPException(
+            status_code=403,
+            detail=f"Station/operator is not authorized for QID {row.get('qid')} envelope.",
+        )
+    return _cc.decrypt_question(row, sk_buf)
 
 
 def _fetch_vault_ciphertext_rows_in_ram() -> List[Dict[str, Any]]:
@@ -3444,7 +3623,10 @@ def _fetch_vault_ciphertext_rows_in_ram() -> List[Dict[str, Any]]:
     sb = _create_supabase_client()
     if sb is not None:
         try:
-            rows = _fetch_all_supabase_questions(sb, columns="qid, topic, difficulty, kem_ct, nonce, aes_ct")
+            try:
+                rows = _fetch_all_supabase_questions(sb, columns="qid, topic, difficulty, kem_ct, nonce, aes_ct, algo, aad_version, envelopes, question_type")
+            except Exception:
+                rows = _fetch_all_supabase_questions(sb, columns="qid, topic, difficulty, kem_ct, nonce, aes_ct")
             if rows:
                 return rows
         except Exception as e:
@@ -3454,21 +3636,52 @@ def _fetch_vault_ciphertext_rows_in_ram() -> List[Dict[str, Any]]:
         conn = sqlite3.connect(VAULT_DB_PATH)
         conn.row_factory = sqlite3.Row
         try:
-            cur = conn.execute("SELECT qid, topic, difficulty, kem_ct, nonce, aes_ct FROM questions")
+            q_cols = {r[1] for r in conn.execute("PRAGMA table_info(questions)").fetchall()}
+            select_cols = ["qid", "topic", "difficulty", "kem_ct", "nonce", "aes_ct"]
+            for opt_col in ("algo", "aad_version", "envelopes_json", "question_type"):
+                if opt_col in q_cols:
+                    select_cols.append(opt_col)
+            cur = conn.execute(f"SELECT {', '.join(select_cols)} FROM questions")
+            env_map_by_qid: Dict[str, Dict[str, Any]] = {}
+            tbl_names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "question_envelopes" in tbl_names:
+                for er in conn.execute("SELECT * FROM question_envelopes").fetchall():
+                    qid_k = str(er["qid"])
+                    env_map_by_qid.setdefault(qid_k, {})[str(er["station_id"]).lower()] = {
+                        "key_id": er["key_id"],
+                        "kem_ct": er["kem_ct"],
+                        "wrapped_dek_nonce": er["wrapped_dek_nonce"],
+                        "wrapped_dek_ct": er["wrapped_dek_ct"],
+                    }
+
             out: List[Dict[str, Any]] = []
             for r in cur.fetchall():
                 def _to_b64(val: Any) -> str:
                     if isinstance(val, (bytes, bytearray, memoryview)):
                         return base64.b64encode(bytes(val)).decode("utf-8")
                     return str(val or "")
-                out.append({
+                item: Dict[str, Any] = {
                     "qid": r["qid"],
                     "topic": r["topic"],
                     "difficulty": r["difficulty"],
                     "kem_ct": _to_b64(r["kem_ct"]),
                     "nonce": _to_b64(r["nonce"]),
                     "aes_ct": _to_b64(r["aes_ct"]),
-                })
+                }
+                if "algo" in select_cols and r["algo"]:
+                    item["algo"] = r["algo"]
+                if "aad_version" in select_cols and r["aad_version"] is not None:
+                    item["aad_version"] = int(r["aad_version"])
+                if "question_type" in select_cols and r["question_type"]:
+                    item["question_type"] = r["question_type"]
+                if "envelopes_json" in select_cols and r["envelopes_json"]:
+                    try:
+                        item["envelopes"] = json.loads(r["envelopes_json"])
+                    except Exception:
+                        pass
+                if not item.get("envelopes") and str(r["qid"]) in env_map_by_qid:
+                    item["envelopes"] = env_map_by_qid[str(r["qid"])]
+                out.append(item)
             return out
         except Exception:
             return []
@@ -4155,36 +4368,13 @@ def vault_stats(_rbac: Any = Depends(require_coe_or_teacher)):
 
     if sb is not None:
         try:
-            sb_rows = _fetch_all_supabase_questions(sb, "qid, topic, difficulty, created_at, kem_ct, nonce, aes_ct")
+            try:
+                sb_rows = _fetch_all_supabase_questions(sb, "qid, topic, difficulty, created_at, kem_ct, nonce, aes_ct, question_type")
+            except Exception:
+                sb_rows = _fetch_all_supabase_questions(sb, "qid, topic, difficulty, created_at, kem_ct, nonce, aes_ct")
             supabase_connected = True
             if sb_rows:
-                # Safely inspect uncached Supabase rows strictly in RAM (never exposes plaintext)
-                uncached_rows = [
-                    r for r in sb_rows
-                    if (int(r.get("qid") or 0), str(r.get("aes_ct") or "")[:24]) not in _SUPABASE_SHORT_NOTE_CACHE
-                ]
-                if uncached_rows:
-                    sk_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keys", "secret_key.json")
-                    if os.path.exists(sk_path):
-                        from encryption_engine import crypto_core as _cc
-                        sk_buf_stats: Optional[bytearray] = None
-                        try:
-                            sk_buf_stats = _load_active_mlkem_secret_key()
-                            for ur in uncached_rows:
-                                ck = (int(ur.get("qid") or 0), str(ur.get("aes_ct") or "")[:24])
-                                try:
-                                    raw_pt = _cc.decrypt_question(ur, sk_buf_stats)
-                                    pt_txt, qt_tag = _sel.unpack_decrypted_question_payload(raw_pt)
-                                    _SUPABASE_SHORT_NOTE_CACHE[ck] = _sel.is_short_note_candidate(pt_txt, qt_tag)
-                                    del raw_pt, pt_txt
-                                except Exception:
-                                    pass
-                        except Exception:
-                            pass
-                        finally:
-                            _cc.scrub_bytearray(sk_buf_stats)
-                            del sk_buf_stats
-
+                # Zero-knowledge D1(B): server holds NO master SK and NEVER decrypts ciphertexts in /vault-stats
                 supabase_total = len(sb_rows)
                 for r in sb_rows:
                     top = str(r.get("topic") or "General").strip() or "General"
@@ -4195,7 +4385,8 @@ def vault_stats(_rbac: Any = Depends(require_coe_or_teacher)):
                     supabase_subjects.add(top)
 
                     ck = (int(qid or 0), str(r.get("aes_ct") or "")[:24])
-                    if _SUPABASE_SHORT_NOTE_CACHE.get(ck, False):
+                    is_sn = str(r.get("question_type") or "").strip().lower() == "short_note" or bool(_SUPABASE_SHORT_NOTE_CACHE.get(ck, False))
+                    if is_sn:
                         short_note_count += 1
                         short_note_by_subject[top] = short_note_by_subject.get(top, 0) + 1
 
@@ -5128,6 +5319,18 @@ class CreateOperatorRequest(BaseModel):
     username: str
     full_name: str = ""
     password: str
+    station_id: Optional[str] = None
+    mlkem_public_key_b64: Optional[str] = None
+
+
+class StationEnrollRequest(BaseModel):
+    station_id: str
+    mlkem_public_key_b64: str
+    operator_username: Optional[str] = None
+    sk: Optional[str] = None
+    secret_key: Optional[str] = None
+    encrypted_sk: Optional[str] = None
+    private_key: Optional[str] = None
 
 
 class OperatorLoginRequest(BaseModel):
@@ -5149,10 +5352,12 @@ class OperatorPrintConfirmRequest(BaseModel):
     duplex_mode: str = "simplex"
     send_flush_page_after: bool = True
     async_stream: bool = False
+    station_id: Optional[str] = None
 
 
 class OperatorPreflightRequest(BaseModel):
     password: str
+    station_id: Optional[str] = None
 
 
 class OperatorResumeRequest(BaseModel):
@@ -5166,6 +5371,7 @@ class OperatorResumeRequest(BaseModel):
     send_flush_page_after: bool = True
     async_stream: bool = False
     enable_text_watermark: bool = True
+    station_id: Optional[str] = None
 
 
 class OperatorReprintJammedRequest(BaseModel):
@@ -5178,6 +5384,7 @@ class OperatorReprintJammedRequest(BaseModel):
     color_mode: str = "mono"
     duplex_mode: str = "simplex"
     enable_text_watermark: bool = False
+    station_id: Optional[str] = None
 
 
 class PrinterFlushDramRequest(BaseModel):
@@ -5202,11 +5409,12 @@ class FingerprintGenerateRequest(BaseModel):
 @app.post("/admin/operators")
 def create_print_operator(
     req: CreateOperatorRequest,
-    _coe: Dict[str, Any] = Depends(require_coe),
+    coe_actor: Dict[str, Any] = Depends(require_coe),
 ):
-    """COE-only route: Create a Print Operator account with PBKDF2 hash + wrapped ML-KEM-768 SK."""
-    from encryption_engine import crypto_core as _cc
-
+    """
+    COE-only route: Create a Print Operator account (D1-B: server NEVER generates or wraps
+    a shared master secret key; station enrolls its own public key locally).
+    """
     uname = (req.username or "").strip().lower()
     if len(uname) < 2 or " " in uname:
         raise HTTPException(status_code=400, detail="Username must be at least 2 characters with no spaces.")
@@ -5216,15 +5424,15 @@ def create_print_operator(
     _assert_no_conflicting_role(uname, "PRINT_OPERATOR")
 
     pwd_hash = hash_operator_password(req.password)
-    sk_buf = _load_active_mlkem_secret_key()
-    try:
-        wrapped_bundle = _cc.wrap_private_key(sk_buf, req.password)
-    finally:
-        _cc.scrub_bytearray(sk_buf)
-        del sk_buf
-        gc.collect()
-
-    created = _db_create_operator(uname, req.full_name, pwd_hash, wrapped_key_bundle=wrapped_bundle)
+    created = _db_create_operator(uname, req.full_name, pwd_hash, wrapped_key_bundle=None)
+    enrolled_station = None
+    if req.mlkem_public_key_b64:
+        enrolled_station = _db_enroll_station_pubkey(
+            station_id=req.station_id or uname,
+            operator_username=uname,
+            mlkem_public_key_b64=req.mlkem_public_key_b64,
+            enrolled_by=coe_actor["username"],
+        )
     try:
         _db_upsert_institute_user({
             "username": uname,
@@ -5233,11 +5441,80 @@ def create_print_operator(
             "department_code": "PRINT_ROOM",
             "password_hash": pwd_hash,
             "is_active": True,
-            "created_by": "COE",
+            "created_by": coe_actor["username"],
         })
     except Exception:
         pass
-    return {"status": "SUCCESS", "operator": created, **_get_cloud_sync_status()}
+    out = {"status": "SUCCESS", "operator": created, **_get_cloud_sync_status()}
+    if enrolled_station is not None:
+        out["station"] = enrolled_station
+    return out
+
+
+@app.post("/api/v1/stations/enroll")
+def enroll_station_public_key(
+    req: StationEnrollRequest,
+    actor: Dict[str, Any] = Depends(require_authenticated_actor),
+):
+    """D1(B): Enroll a print station ML-KEM-768 public key (server rejects any secret key field)."""
+    import audit_log as _al
+
+    if any(v is not None for v in (req.sk, req.secret_key, req.encrypted_sk, req.private_key)):
+        raise HTTPException(
+            status_code=400,
+            detail="D1(B) violation: Server holds public keys only; never upload station private/secret keys.",
+        )
+    actor_role = _canonical_role(actor.get("role"))
+    if actor_role not in ("COE", "PRINT_OPERATOR"):
+        raise HTTPException(status_code=403, detail="Only COE or authorized Print Operators may enroll print stations.")
+    target_op = (req.operator_username or actor["username"]).strip().lower()
+    if actor_role == "PRINT_OPERATOR" and target_op != actor["username"].strip().lower():
+        raise HTTPException(status_code=403, detail="Print Operator can only enroll their own station public key.")
+    rec = _db_enroll_station_pubkey(
+        station_id=req.station_id,
+        operator_username=target_op,
+        mlkem_public_key_b64=req.mlkem_public_key_b64,
+        enrolled_by=actor["username"],
+    )
+    try:
+        _al.append_audit_event(
+            "STATION_PUBLIC_KEY_ENROLLED",
+            {"station_id": rec["station_id"], "operator_username": rec["operator_username"], "key_id": rec["key_id"], "actor": actor["username"]},
+        )
+    except Exception:
+        pass
+    return {"status": "SUCCESS", "station": rec}
+
+
+@app.get("/api/v1/stations")
+def list_enrolled_stations(
+    active_only: bool = True,
+    actor: Dict[str, Any] = Depends(require_authenticated_actor),
+):
+    if _canonical_role(actor.get("role")) == "INSTITUTE_ADMIN":
+        raise HTTPException(status_code=403, detail="Forbidden: Institute Admin cannot access print station cryptographic keys.")
+    stations = _db_list_stations(active_only=active_only)
+    return {"status": "SUCCESS", "stations": stations, "count": len(stations)}
+
+
+@app.post("/api/v1/stations/{station_id}/revoke")
+def revoke_station_public_key(
+    station_id: str,
+    coe_actor: Dict[str, Any] = Depends(require_coe),
+):
+    import audit_log as _al
+
+    rev = _db_revoke_station(station_id, coe_actor["username"])
+    if rev is None:
+        raise HTTPException(status_code=404, detail=f"Station '{station_id}' not found.")
+    try:
+        _al.append_audit_event(
+            "STATION_PUBLIC_KEY_REVOKED",
+            {"station_id": station_id, "actor": coe_actor["username"]},
+        )
+    except Exception:
+        pass
+    return {"status": "SUCCESS", "station": rev, "rewrap_required": True}
 
 
 @app.get("/admin/operators")
@@ -5732,6 +6009,12 @@ def _validate_and_unwrap_operator_job(
     if not password or not verify_operator_password(password, op_row.get("password_hash", "")):
         raise HTTPException(status_code=401, detail="Invalid operator password confirmation.")
 
+    if not op_row.get("encrypted_sk"):
+        raise HTTPException(
+            status_code=400,
+            detail="Print station secret key is held locally on the station; enroll and unwrap station key before printing.",
+        )
+
     try:
         sk_buf = _cc.unwrap_private_key(op_row, password)
     except (InvalidTag, ValueError):
@@ -5746,6 +6029,7 @@ def _select_and_prepare_questions_in_ram(
     sk_buf: bytearray,
     operator_username: str,
     decrypted_text_buffers: List[bytearray],
+    station_id: Optional[str] = None,
 ) -> Tuple[Optional[Dict[str, Any]], List[str], Dict[str, Any], List[Dict[str, Any]], Dict[str, Any]]:
     """
     Runs [check Noise] + strict short-note-aware selection + RAM decryption in volatile RAM.
@@ -5780,7 +6064,7 @@ def _select_and_prepare_questions_in_ram(
         sel_sections = [{"topic": t} for t in topics]
 
     def _decrypt_row(row: Dict[str, Any]) -> str:
-        return _cc.decrypt_question(row, sk_buf)
+        return _decrypt_vault_row_for_operator(row, operator_username, sk_buf, station_id=station_id)
 
     try:
         raw_selected, selected_qids, sel_telemetry = _sel.select_and_decrypt_for_blueprint(
@@ -6882,7 +7166,7 @@ def resume_operator_print_job(
             raw_locked = _sel.load_locked_questions_for_resume(
                 qids_lock,
                 all_rows,
-                decrypt_fn=lambda r: _cc.decrypt_question(r, sk_buf),
+                decrypt_fn=lambda r: _decrypt_vault_row_for_operator(r, operator["username"], sk_buf, station_id=req.station_id),
                 signing_key=signing_key,
                 pattern_blueprint=active_bp,
             )
@@ -7105,7 +7389,7 @@ def reprint_jammed_copy(
             raw_locked = _sel.load_locked_questions_for_resume(
                 qids_lock,
                 all_rows,
-                decrypt_fn=lambda r: _cc.decrypt_question(r, sk_buf),
+                decrypt_fn=lambda r: _decrypt_vault_row_for_operator(r, operator["username"], sk_buf, station_id=req.station_id),
                 signing_key=signing_key,
                 pattern_blueprint=active_bp,
             )
@@ -8686,14 +8970,7 @@ def provision_governance_user(
 
     pwd_hash = hash_operator_password(req.password)
     if canon_role == "PRINT_OPERATOR":
-        sk_buf = _load_active_mlkem_secret_key()
-        try:
-            wrapped_bundle = _cc.wrap_private_key(sk_buf, req.password)
-        finally:
-            _cc.scrub_bytearray(sk_buf)
-            del sk_buf
-            gc.collect()
-        _db_create_operator(uname, req.full_name or uname, pwd_hash, wrapped_key_bundle=wrapped_bundle)
+        _db_create_operator(uname, req.full_name or uname, pwd_hash, wrapped_key_bundle=None)
 
     created = _db_upsert_institute_user({
         "username": uname,

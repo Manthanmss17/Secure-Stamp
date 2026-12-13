@@ -96,6 +96,7 @@ def upload_records(
     failed_count = 0
 
     rows_to_upload = []
+    envelope_rows_to_upload = []
     for rec in records:
         qid = rec["qid"]
 
@@ -104,14 +105,33 @@ def upload_records(
             skipped_count += 1
             continue
 
-        rows_to_upload.append({
+        row_obj = {
             "qid": qid,
             "topic": rec["topic"],
             "difficulty": rec["difficulty"],
             "kem_ct": rec["kem_ct"],
             "nonce": rec["nonce"],
-            "aes_ct": rec["aes_ct"]
-        })
+            "aes_ct": rec["aes_ct"],
+        }
+        if "algo" in rec:
+            row_obj["algo"] = rec["algo"]
+        if "aad_version" in rec:
+            row_obj["aad_version"] = int(rec["aad_version"])
+        if "question_type" in rec and rec["question_type"]:
+            row_obj["question_type"] = str(rec["question_type"])
+        if isinstance(rec.get("envelopes"), dict) and rec["envelopes"]:
+            row_obj["envelopes"] = rec["envelopes"]
+            for sid, env in rec["envelopes"].items():
+                envelope_rows_to_upload.append({
+                    "qid": qid,
+                    "station_id": str(sid),
+                    "key_id": str(env.get("key_id") or ""),
+                    "kem_ct": str(env["kem_ct"]),
+                    "wrapped_dek_nonce": str(env["wrapped_dek_nonce"]),
+                    "wrapped_dek_ct": str(env["wrapped_dek_ct"]),
+                    "algo": str(rec.get("algo") or "ML-KEM-768+AES-256-GCM"),
+                })
+        rows_to_upload.append(row_obj)
 
     if rows_to_upload:
         try:
@@ -139,6 +159,14 @@ def upload_records(
                 except Exception as inner_err:
                     failed_count += 1
                     logger.error("Failed to upload QID %s to Supabase: %s", r["qid"], inner_err)
+
+    if envelope_rows_to_upload and uploaded_count > 0:
+        try:
+            for i in range(0, len(envelope_rows_to_upload), 100):
+                env_chunk = envelope_rows_to_upload[i:i + 100]
+                client.table("question_envelopes").upsert(env_chunk, on_conflict="qid,station_id").execute()
+        except Exception as env_err:
+            logger.debug("Optional question_envelopes sync note: %s", env_err)
 
     del client
     gc.collect()

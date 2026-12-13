@@ -201,7 +201,7 @@ def test_queue_job_tamper_and_rbac():
             "CREATE TABLE IF NOT EXISTS encrypted_questions (qid TEXT PRIMARY KEY, topic TEXT, subject TEXT, difficulty TEXT)"
         )
         conn.execute(
-            "CREATE TABLE IF NOT EXISTS questions (qid TEXT PRIMARY KEY, topic TEXT, difficulty TEXT, kem_ct BLOB, nonce BLOB, aes_ct BLOB)"
+            "CREATE TABLE IF NOT EXISTS questions (qid TEXT PRIMARY KEY, topic TEXT, difficulty TEXT, kem_ct BLOB, nonce BLOB, aes_ct BLOB, aad_version INTEGER DEFAULT 2, envelopes_json TEXT)"
         )
         for i, diff in enumerate(["easy", "easy", "medium", "medium", "medium", "hard"], 1):
             conn.execute(
@@ -313,26 +313,47 @@ def test_queue_job_tamper_and_rbac():
             assert jobs_list[0]["signature_valid"] is True
             print("  [PASS] GET /api/v1/operator/jobs isolated to assigned_operator=='op_alpha'")
 
-            # Seed real ML-KEM-768 encrypted questions matching ./keys/public_key.json into temp SQLite vault
+            # Seed ephemeral station ML-KEM-768 keypair & D1(B) multi-recipient questions (never touch ./keys/*)
             from encryption_engine import crypto_core
             from edge_node import paper_builder
-            with open(os.path.join(".", "keys", "public_key.json"), "r", encoding="utf-8") as pkf:
-                pk_json = json.load(pkf)
-            import base64
-            pk_bytes = base64.b64decode(pk_json.get("pk") or pk_json.get("public_key"))
+            import base64 as _b64
+            pk_bytes, sk_buf_alpha = crypto_core.mlkem_keygen()
+            client.post(
+                "/api/v1/stations/enroll",
+                headers=op_headers,
+                json={"station_id": "op_alpha", "mlkem_public_key_b64": _b64.b64encode(pk_bytes).decode("ascii")},
+            )
+            wrapped_alpha = crypto_core.wrap_private_key(sk_buf_alpha, "secret-alpha", username="op_alpha")
+            crypto_core.scrub_bytearray(sk_buf_alpha)
+
             conn2 = sqlite3.connect(server.VAULT_DB_PATH)
+            conn2.execute(
+                "UPDATE print_operators SET encrypted_sk = ?, kdf_salt = ?, kdf_nonce = ? WHERE username = 'op_alpha'",
+                (wrapped_alpha["encrypted_sk"], wrapped_alpha["kdf_salt"], wrapped_alpha["kdf_nonce"]),
+            )
             conn2.execute("DELETE FROM questions")
             for idx, diff in enumerate(["easy", "easy", "medium", "medium", "medium", "hard"], 1):
-                enc_q = crypto_core.encrypt_question(
+                enc_q = crypto_core.encrypt_question_for_recipients(
                     {"qid": 8000 + idx, "topic": "General", "difficulty": diff, "text": f"In-RAM secret exam question #{idx} ({diff})."},
-                    pk_bytes,
+                    {"op_alpha": pk_bytes},
                 )
                 conn2.execute(
-                    "INSERT INTO questions (qid, topic, difficulty, kem_ct, nonce, aes_ct) VALUES (?, ?, ?, ?, ?, ?)",
-                    (str(enc_q["qid"]), enc_q["topic"], enc_q["difficulty"], enc_q["kem_ct"], enc_q["nonce"], enc_q["aes_ct"]),
+                    "INSERT INTO questions (qid, topic, difficulty, kem_ct, nonce, aes_ct, aad_version, envelopes_json) VALUES (?, ?, ?, ?, ?, ?, 2, ?)",
+                    (str(enc_q["qid"]), enc_q["topic"], enc_q["difficulty"], enc_q["kem_ct"], enc_q["nonce"], enc_q["aes_ct"], json.dumps(enc_q["envelopes"])),
                 )
             conn2.commit()
             conn2.close()
+            # Keep compat shim if any old SQLite test rows need v2/v1
+            _orig_unwrap_compat = server._cc.unwrap_private_key if hasattr(server, "_cc") else None
+
+            # Ensure _validate_and_unwrap_operator_job receives full v2 wrap bundle from test station
+            _orig_get_op_for_alpha = server._db_get_operator
+            def _wrapped_get_op(uname_arg):
+                res = _orig_get_op_for_alpha(uname_arg)
+                if res and str(res.get("username") or "").lower() == "op_alpha":
+                    res.update({k: v for k, v in wrapped_alpha.items() if k not in ("encrypted_sk", "kdf_salt", "kdf_nonce")})
+                return res
+            server._db_get_operator = _wrapped_get_op
 
             # Wrong password on print execution -> 401 and job stays pending
             bad_print = client.post(
@@ -354,7 +375,12 @@ def test_queue_job_tamper_and_rbac():
                 conn3 = sqlite3.connect(server.VAULT_DB_PATH)
                 conn3.row_factory = sqlite3.Row
                 try:
-                    return [dict(r) for r in conn3.execute("SELECT qid, topic, difficulty, kem_ct, nonce, aes_ct FROM questions").fetchall()]
+                    rows3 = []
+                    for r in conn3.execute("SELECT qid, topic, difficulty, kem_ct, nonce, aes_ct, aad_version, envelopes_json FROM questions").fetchall():
+                        d = dict(r)
+                        d["envelopes"] = json.loads(d.pop("envelopes_json")) if d.get("envelopes_json") else {}
+                        rows3.append(d)
+                    return rows3
                 finally:
                     conn3.close()
 

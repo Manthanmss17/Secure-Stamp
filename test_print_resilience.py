@@ -131,14 +131,8 @@ class TestPrintResilience(unittest.TestCase):
                 from tests.offline_guard import make_coe_headers
                 coe_hdr = make_coe_headers(server)
                 client.post("/admin/operators", headers=coe_hdr, json={"username": "op_dev", "full_name": "Op Dev", "password": "pw123"})
-                wrapped = crypto_core.wrap_private_key(sk_buf, "pw123")
-                conn = sqlite3.connect(server.VAULT_DB_PATH)
-                conn.execute(
-                    "UPDATE print_operators SET encrypted_sk = ?, kdf_salt = ?, kdf_nonce = ? WHERE username = 'op_dev'",
-                    (wrapped["encrypted_sk"], wrapped["kdf_salt"], wrapped["kdf_nonce"]),
-                )
-                conn.commit()
-                conn.close()
+                from tests.offline_guard import store_test_operator_wrapped_key
+                store_test_operator_wrapped_key(server.VAULT_DB_PATH, "op_dev", sk_buf, "pw123")
                 tok = client.post("/api/v1/operator/login", json={"username": "op_dev", "password": "pw123"}).json()["access_token"]
                 op_hdr = {"Authorization": f"Bearer {tok}"}
 
@@ -263,14 +257,8 @@ class TestPrintResilience(unittest.TestCase):
                 from tests.offline_guard import make_coe_headers
                 coe_hdr = make_coe_headers(server)
                 client.post("/admin/operators", headers=coe_hdr, json={"username": "op_pwr", "full_name": "Op Pwr", "password": "pw123"})
-                wrapped = crypto_core.wrap_private_key(sk_buf, "pw123")
-                conn = sqlite3.connect(server.VAULT_DB_PATH)
-                conn.execute(
-                    "UPDATE print_operators SET encrypted_sk = ?, kdf_salt = ?, kdf_nonce = ? WHERE username = 'op_pwr'",
-                    (wrapped["encrypted_sk"], wrapped["kdf_salt"], wrapped["kdf_nonce"]),
-                )
-                conn.commit()
-                conn.close()
+                from tests.offline_guard import store_test_operator_wrapped_key
+                store_test_operator_wrapped_key(server.VAULT_DB_PATH, "op_pwr", sk_buf, "pw123")
                 tok = client.post("/api/v1/operator/login", json={"username": "op_pwr", "password": "pw123"}).json()["access_token"]
                 op_hdr = {"Authorization": f"Bearer {tok}"}
 
@@ -537,14 +525,8 @@ class TestPrintResilience(unittest.TestCase):
                 from tests.offline_guard import make_coe_headers
                 coe_hdr = make_coe_headers(server)
                 client.post("/admin/operators", headers=coe_hdr, json={"username": "op_wd1", "full_name": "WD1", "password": "pw123"})
-                wrapped = crypto_core.wrap_private_key(sk_buf, "pw123")
-                conn = sqlite3.connect(server.VAULT_DB_PATH)
-                conn.execute(
-                    "UPDATE print_operators SET encrypted_sk = ?, kdf_salt = ?, kdf_nonce = ? WHERE username = 'op_wd1'",
-                    (wrapped["encrypted_sk"], wrapped["kdf_salt"], wrapped["kdf_nonce"]),
-                )
-                conn.commit()
-                conn.close()
+                from tests.offline_guard import store_test_operator_wrapped_key
+                store_test_operator_wrapped_key(server.VAULT_DB_PATH, "op_wd1", sk_buf, "pw123")
                 op_hdr = {"Authorization": f"Bearer {client.post('/api/v1/operator/login', json={'username': 'op_wd1', 'password': 'pw123'}).json()['access_token']}"}
                 bp = pattern_schema.PaperPatternBlueprint.model_validate(
                     {p["pattern_id"]: p for p in pattern_schema.get_system_presets()}["pat_ia_20m"]
@@ -726,14 +708,8 @@ class TestPrintResilience(unittest.TestCase):
                 from tests.offline_guard import make_coe_headers
                 coe_hdr = make_coe_headers(server)
                 client.post("/admin/operators", headers=coe_hdr, json={"username": "op_wd2", "full_name": "WD2", "password": "pw123"})
-                wrapped = crypto_core.wrap_private_key(sk_buf, "pw123")
-                conn = sqlite3.connect(server.VAULT_DB_PATH)
-                conn.execute(
-                    "UPDATE print_operators SET encrypted_sk = ?, kdf_salt = ?, kdf_nonce = ? WHERE username = 'op_wd2'",
-                    (wrapped["encrypted_sk"], wrapped["kdf_salt"], wrapped["kdf_nonce"]),
-                )
-                conn.commit()
-                conn.close()
+                from tests.offline_guard import store_test_operator_wrapped_key
+                store_test_operator_wrapped_key(server.VAULT_DB_PATH, "op_wd2", sk_buf, "pw123")
                 op_hdr = {"Authorization": f"Bearer {client.post('/api/v1/operator/login', json={'username': 'op_wd2', 'password': 'pw123'}).json()['access_token']}"}
                 bp = pattern_schema.PaperPatternBlueprint.model_validate(
                     {p["pattern_id"]: p for p in pattern_schema.get_system_presets()}["pat_ia_20m"]

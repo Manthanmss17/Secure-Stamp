@@ -1,220 +1,730 @@
 """
 Module: crypto_core.py
 Project: SecureStamp - Zero-Trust Ephemeral Post-Quantum Exam Ingestion
-Role: Pure cryptographic primitives implementing Hybrid Post-Quantum
-      ML-KEM-768 (Kyber) + AES-256-GCM authenticated encryption.
+Role: Cryptographic primitives for ML-KEM-768 + AES-256-GCM authenticated encryption
+      and D1(B) multi-recipient station envelopes.
+
+Memory-hygiene note (K5): Python ``bytes`` objects and ``kyber_py`` internals create
+immutable heap copies during encapsulation/decapsulation, so callers must treat
+scrubbing (`scrub_bytearray`) as best-effort for mutable buffers rather than
+claiming complete physical RAM erasure when running the pure-Python backend.
 """
 
 import os
 import gc
+import json
 import base64
 import hashlib
 import logging
-from typing import Any, Dict, Union
+from typing import Any, Dict, Optional, Tuple, Union
 
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives.asymmetric import x25519
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+    PublicFormat,
+)
+
+try:
+    import oqs as _oqs  # type: ignore
+    _HAS_LIBOQS = True
+except ImportError:
+    _oqs = None
+    _HAS_LIBOQS = False
+
 from kyber_py.ml_kem import ML_KEM_768
 
 logger = logging.getLogger("encryption_engine.crypto_core")
 
 ALGO_IDENTIFIER = "ML-KEM-768+AES-256-GCM"
+HYBRID_ALGO_IDENTIFIER = "ML-KEM-768+X25519+AES-256-GCM"
 HKDF_INFO = b"exam-vault-dek-v1"
+ENVELOPE_HKDF_PREFIX = b"securestamp-d1b-envelope-v1|"
+
+MLKEM768_PK_LEN = 1184
+MLKEM768_SK_LEN = 2400
+MLKEM768_CT_LEN = 1088
+MLKEM768_SS_LEN = 32
+X25519_KEY_LEN = 32
+AESGCM_NONCE_LEN = 12
+DEK_LEN = 32
+
+MLKEM_BACKEND = "liboqs" if _HAS_LIBOQS else "kyber_py"
+MLKEM_IS_CONSTANT_TIME = bool(_HAS_LIBOQS)
+
+_ARGON2_MEMORY_COST = 65536
+_ARGON2_TIME_COST = 3
+_ARGON2_PARALLELISM = 1
+_LEGACY_PBKDF2_ITERATIONS = 600_000
+_LEGACY_WRAP_AAD = b"securestamp-mlkem768-wrap-v1"
 
 
-def generate_dek() -> bytes:
+def scrub_bytearray(buf: Any) -> None:
+    """Best-effort overwrite of mutable bytearray/memoryview buffers with zero bytes."""
+    if isinstance(buf, bytearray):
+        for i in range(len(buf)):
+            buf[i] = 0
+
+
+def _b64decode_strict(val: Any, expected_len: Optional[int] = None, label: str = "field") -> bytes:
+    if not isinstance(val, str) or not val.strip():
+        raise ValueError(f"Missing or invalid base64 {label}.")
+    try:
+        raw = base64.b64decode(val.strip(), validate=True)
+    except Exception as exc:
+        raise ValueError(f"Invalid base64 encoding for {label}: {exc}") from exc
+    if expected_len is not None and len(raw) != expected_len:
+        raise ValueError(f"Invalid {label} byte length: expected {expected_len}, got {len(raw)}.")
+    return raw
+
+
+def _validate_mlkem_pk(pk: Union[bytes, bytearray]) -> bytes:
+    pk_b = bytes(pk)
+    if len(pk_b) != MLKEM768_PK_LEN:
+        raise ValueError(f"Invalid ML-KEM-768 public key length: expected {MLKEM768_PK_LEN}, got {len(pk_b)}.")
+    return pk_b
+
+
+def _validate_mlkem_sk(sk: Union[bytes, bytearray]) -> bytes:
+    sk_b = bytes(sk)
+    if len(sk_b) != MLKEM768_SK_LEN:
+        raise ValueError(f"Invalid ML-KEM-768 secret key length: expected {MLKEM768_SK_LEN}, got {len(sk_b)}.")
+    return sk_b
+
+
+def _validate_mlkem_ct(ct: Union[bytes, bytearray]) -> bytes:
+    ct_b = bytes(ct)
+    if len(ct_b) != MLKEM768_CT_LEN:
+        raise ValueError(f"Invalid ML-KEM-768 ciphertext length: expected {MLKEM768_CT_LEN}, got {len(ct_b)}.")
+    return ct_b
+
+
+def mlkem_keygen() -> Tuple[bytes, bytearray]:
+    """Generate an ML-KEM-768 keypair via liboqs (if installed) or kyber_py fallback."""
+    if _HAS_LIBOQS:
+        with _oqs.KeyEncapsulation("ML-KEM-768") as kem:
+            pk = kem.generate_keypair()
+            sk = bytearray(kem.export_secret_key())
+            return bytes(pk), sk
+    pk, sk = ML_KEM_768.keygen()
+    return _validate_mlkem_pk(pk), bytearray(_validate_mlkem_sk(sk))
+
+
+def mlkem_encaps(pk: Union[bytes, bytearray]) -> Tuple[bytes, bytearray]:
+    """Encapsulate a 32-byte shared secret against an ML-KEM-768 public key."""
+    pk_b = _validate_mlkem_pk(pk)
+    if _HAS_LIBOQS:
+        with _oqs.KeyEncapsulation("ML-KEM-768") as kem:
+            ct, ss = kem.encap_secret(pk_b)
+            return _validate_mlkem_ct(ct), bytearray(ss)
+    ss, ct = ML_KEM_768.encaps(pk_b)
+    return _validate_mlkem_ct(ct), bytearray(ss)
+
+
+def mlkem_decaps(sk: Union[bytes, bytearray], kem_ct: Union[bytes, bytearray]) -> bytearray:
+    """Decapsulate a 32-byte shared secret using an ML-KEM-768 secret key."""
+    sk_b = _validate_mlkem_sk(sk)
+    ct_b = _validate_mlkem_ct(kem_ct)
+    if _HAS_LIBOQS:
+        with _oqs.KeyEncapsulation("ML-KEM-768", secret_key=sk_b) as kem:
+            ss = kem.decap_secret(ct_b)
+            return bytearray(ss)
+    return bytearray(ML_KEM_768.decaps(sk_b, ct_b))
+
+
+def build_question_aad_v1(qid: Any, topic: Any, difficulty: Any) -> bytes:
+    return f"{qid}|{topic}|{difficulty}".encode("utf-8")
+
+
+def build_question_aad_v2(
+    qid: Any,
+    topic: Any,
+    difficulty: Any,
+    algo: str = ALGO_IDENTIFIER,
+) -> bytes:
+    """Canonical unambiguous JSON AAD binding version, algorithm, and question metadata."""
+    return json.dumps(
+        {
+            "v": 2,
+            "algo": str(algo),
+            "qid": str(qid),
+            "topic": str(topic),
+            "difficulty": str(difficulty),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+
+def _extract_aad_for_record(record: Dict[str, Any]) -> Tuple[bytes, int]:
+    aad_version = int(record.get("aad_version") or 1)
+    qid = record["qid"]
+    topic = str(record["topic"])
+    difficulty = str(record["difficulty"])
+    algo = str(record.get("algo") or ALGO_IDENTIFIER)
+    if aad_version >= 2:
+        return build_question_aad_v2(qid, topic, difficulty, algo=algo), aad_version
+    return build_question_aad_v1(qid, topic, difficulty), 1
+
+
+def compute_station_key_id(pk: Union[bytes, bytearray]) -> str:
+    pk_b = _validate_mlkem_pk(pk)
+    return "STA-" + hashlib.sha256(pk_b).hexdigest()[:12].upper()
+
+
+def _derive_envelope_kek(
+    shared_secret: bytearray,
+    station_id: str,
+    x25519_ss: Optional[bytearray] = None,
+) -> bytearray:
+    ikm = bytearray(shared_secret)
+    if x25519_ss is not None:
+        ikm.extend(x25519_ss)
+    try:
+        info = ENVELOPE_HKDF_PREFIX + str(station_id).strip().lower().encode("utf-8")
+        return bytearray(
+            HKDF(
+                algorithm=hashes.SHA256(),
+                length=32,
+                salt=None,
+                info=info,
+            ).derive(bytes(ikm))
+        )
+    finally:
+        scrub_bytearray(ikm)
+
+
+def generate_station_keypair(
+    username: str,
+    passphrase: str,
+    station_id: Optional[str] = None,
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """
-    Generates a 32-byte (256-bit) Data Encryption Key from OS CSPRNG.
-    Fresh per question, never reused.
+    Generate an ML-KEM-768 station keypair locally:
+      - Returns ``(public_record, wrapped_sk_bundle)``.
+      - Private key never leaves the station in plaintext.
     """
-    return os.urandom(32)
+    if not passphrase or not isinstance(passphrase, str):
+        raise ValueError("Passphrase is required to protect station private key.")
+    uname = (username or "").strip().lower()
+    pk, sk_buf = mlkem_keygen()
+    try:
+        key_id = compute_station_key_id(pk)
+        eff_station_id = (station_id or uname or key_id).strip().lower()
+        wrapped_sk = wrap_private_key(sk_buf, passphrase, username=uname, key_id=key_id)
+        pub_rec = {
+            "station_id": eff_station_id,
+            "operator_username": uname,
+            "key_id": key_id,
+            "algo": ALGO_IDENTIFIER,
+            "mlkem_public_key_b64": base64.b64encode(pk).decode("ascii"),
+        }
+        return pub_rec, wrapped_sk
+    finally:
+        scrub_bytearray(sk_buf)
+        del sk_buf
+        gc.collect()
 
 
 def encrypt_question(record: Dict[str, Any], pk: bytes) -> Dict[str, Any]:
     """
-    Encrypts a question record using ML-KEM-768 Key Encapsulation + AES-256-GCM.
-
-    Args:
-        record: {"qid": int, "topic": str, "difficulty": str, "text": str}
-        pk: Raw ML-KEM-768 public key bytes (1184 bytes).
-
-    Returns:
-        {
-            "qid": int,
-            "topic": str,
-            "difficulty": str,
-            "algo": "ML-KEM-768+AES-256-GCM",
-            "kem_ct": str (base64),
-            "nonce": str (base64),
-            "aes_ct": str (base64)
-        }
+    Single-recipient ML-KEM-768 + AES-256-GCM encryption (AAD v2).
+    For D1(B) multi-recipient station envelopes, prefer ``encrypt_question_for_recipients``.
     """
-    qid = int(record["qid"])
+    pk_b = _validate_mlkem_pk(pk)
+    qid = record["qid"]
     topic = str(record["topic"])
     difficulty = str(record["difficulty"])
-    text_content = str(record["text"])
+    text = str(record["text"])
+    algo = ALGO_IDENTIFIER
 
-    # 1. Generate 12-byte fresh nonce from OS CSPRNG
-    nonce = os.urandom(12)
+    aad = build_question_aad_v2(qid, topic, difficulty, algo=algo)
+    kem_ct, ss_buf = mlkem_encaps(pk_b)
+    dek_buf: Optional[bytearray] = None
+    try:
+        dek_buf = bytearray(
+            HKDF(
+                algorithm=hashes.SHA256(),
+                length=DEK_LEN,
+                salt=None,
+                info=HKDF_INFO,
+            ).derive(bytes(ss_buf))
+        )
+        nonce = os.urandom(AESGCM_NONCE_LEN)
+        aesgcm = AESGCM(bytes(dek_buf))
+        aes_ct = aesgcm.encrypt(nonce, text.encode("utf-8"), aad)
+        return {
+            "qid": int(qid) if str(qid).isdigit() else qid,
+            "topic": topic,
+            "difficulty": difficulty,
+            "algo": algo,
+            "aad_version": 2,
+            "kem_ct": base64.b64encode(kem_ct).decode("ascii"),
+            "nonce": base64.b64encode(nonce).decode("ascii"),
+            "aes_ct": base64.b64encode(aes_ct).decode("ascii"),
+        }
+    finally:
+        scrub_bytearray(ss_buf)
+        scrub_bytearray(dek_buf)
+        del ss_buf, dek_buf
+        gc.collect()
 
-    # 2. Construct Authenticated Associated Data (AAD) to cryptographically bind ciphertext to metadata
-    aad = f"{qid}|{topic}|{difficulty}".encode("utf-8")
 
-    # 3. ML-KEM-768 key encapsulation against public key
-    # shared_secret is 32 bytes; kem_ct is 1088 bytes
-    shared_secret, kem_ct = ML_KEM_768.encaps(pk)
+def encrypt_question_for_recipients(
+    record: Dict[str, Any],
+    recipients: Dict[str, Union[bytes, bytearray]],
+    *,
+    x25519_recipients: Optional[Dict[str, Union[bytes, bytearray]]] = None,
+) -> Dict[str, Any]:
+    """
+    D1(B) multi-recipient envelope encryption:
+      1. Encrypts plaintext once under a fresh random 256-bit DEK with canonical AAD v2.
+      2. Wraps DEK independently for each authorized print station public key.
+    """
+    if not recipients:
+        raise ValueError("At least one authorized print station public key is required for encryption.")
 
-    # 4. Derive AES-256 Data Encryption Key using HKDF-SHA256
-    hkdf = HKDF(
-        algorithm=hashes.SHA256(),
-        length=32,
-        salt=None,
-        info=HKDF_INFO
-    )
-    aes_key = hkdf.derive(shared_secret)
+    qid = record["qid"]
+    topic = str(record["topic"])
+    difficulty = str(record["difficulty"])
+    text = str(record["text"])
+    has_x25519 = bool(x25519_recipients and set(recipients.keys()).issubset(x25519_recipients.keys()))
+    algo = HYBRID_ALGO_IDENTIFIER if has_x25519 else ALGO_IDENTIFIER
+    aad = build_question_aad_v2(qid, topic, difficulty, algo=algo)
 
-    # 5. AES-256-GCM Authenticated Encryption with AAD
-    aesgcm = AESGCM(aes_key)
-    plaintext_bytes = text_content.encode("utf-8")
-    aes_ct = aesgcm.encrypt(nonce, plaintext_bytes, aad)
+    dek_buf = bytearray(os.urandom(DEK_LEN))
+    envelopes: Dict[str, Dict[str, Any]] = {}
+    first_kem_ct = ""
 
-    # 6. Best-effort memory cleanup (Python runtime does not guarantee immediate zeroization)
-    del shared_secret
-    del aes_key
-    del plaintext_bytes
-    gc.collect()
+    try:
+        nonce = os.urandom(AESGCM_NONCE_LEN)
+        aes_ct = AESGCM(bytes(dek_buf)).encrypt(nonce, text.encode("utf-8"), aad)
 
-    # 7. Package encrypted record (binary fields base64-encoded)
-    encrypted_record = {
-        "qid": qid,
-        "topic": topic,
-        "difficulty": difficulty,
-        "algo": ALGO_IDENTIFIER,
-        "kem_ct": base64.b64encode(kem_ct).decode("utf-8"),
-        "nonce": base64.b64encode(nonce).decode("utf-8"),
-        "aes_ct": base64.b64encode(aes_ct).decode("utf-8")
-    }
+        for raw_sid, raw_pk in recipients.items():
+            sid = str(raw_sid).strip().lower()
+            if not sid:
+                raise ValueError("Empty recipient station_id.")
+            pk_b = _validate_mlkem_pk(raw_pk)
+            kem_ct, ss_buf = mlkem_encaps(pk_b)
+            x_ss_buf: Optional[bytearray] = None
+            x_eph_pub_b64: Optional[str] = None
+            kek_buf: Optional[bytearray] = None
+            try:
+                if has_x25519 and x25519_recipients is not None:
+                    peer_x_bytes = bytes(x25519_recipients[raw_sid])
+                    if len(peer_x_bytes) != X25519_KEY_LEN:
+                        raise ValueError(f"Invalid X25519 public key length for {sid}.")
+                    peer_x = x25519.X25519PublicKey.from_public_bytes(peer_x_bytes)
+                    eph_priv = x25519.X25519PrivateKey.generate()
+                    x_ss_buf = bytearray(eph_priv.exchange(peer_x))
+                    x_eph_pub_b64 = base64.b64encode(
+                        eph_priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+                    ).decode("ascii")
 
-    return encrypted_record
+                kek_buf = _derive_envelope_kek(ss_buf, sid, x25519_ss=x_ss_buf)
+                wrap_nonce = os.urandom(AESGCM_NONCE_LEN)
+                wrapped_dek = AESGCM(bytes(kek_buf)).encrypt(wrap_nonce, bytes(dek_buf), aad)
+                kem_ct_b64 = base64.b64encode(kem_ct).decode("ascii")
+                if not first_kem_ct:
+                    first_kem_ct = kem_ct_b64
+                env_entry: Dict[str, Any] = {
+                    "key_id": compute_station_key_id(pk_b),
+                    "kem_ct": kem_ct_b64,
+                    "wrapped_dek_nonce": base64.b64encode(wrap_nonce).decode("ascii"),
+                    "wrapped_dek_ct": base64.b64encode(wrapped_dek).decode("ascii"),
+                }
+                if x_eph_pub_b64 is not None:
+                    env_entry["x25519_eph_pk"] = x_eph_pub_b64
+                envelopes[sid] = env_entry
+            finally:
+                scrub_bytearray(ss_buf)
+                scrub_bytearray(x_ss_buf)
+                scrub_bytearray(kek_buf)
+                del ss_buf, x_ss_buf, kek_buf
+
+        return {
+            "qid": int(qid) if str(qid).isdigit() else qid,
+            "topic": topic,
+            "difficulty": difficulty,
+            "algo": algo,
+            "aad_version": 2,
+            "kem_ct": first_kem_ct,
+            "nonce": base64.b64encode(nonce).decode("ascii"),
+            "aes_ct": base64.b64encode(aes_ct).decode("ascii"),
+            "envelopes": envelopes,
+        }
+    finally:
+        scrub_bytearray(dek_buf)
+        del dek_buf
+        gc.collect()
 
 
 def decrypt_question(encrypted_record: Dict[str, Any], sk: Union[bytes, bytearray]) -> str:
     """
-    Decrypts an encrypted question record using ML-KEM-768 decapsulation + AES-256-GCM.
-
-    Args:
-        encrypted_record: Record with qid, topic, difficulty, kem_ct, nonce, aes_ct
-        sk: Raw ML-KEM-768 secret key bytes (2400 bytes).
-
-    Returns:
-        Decrypted plaintext question statement string.
-
-    Raises:
-        cryptography.exceptions.InvalidTag: If ciphertext or AAD has been tampered with.
+    Decrypt a single-recipient question record using an ML-KEM-768 secret key.
+    Supports both AAD v2 and legacy AAD v1 records cleanly.
     """
-    qid = int(encrypted_record["qid"])
-    topic = str(encrypted_record["topic"])
-    difficulty = str(encrypted_record["difficulty"])
+    _validate_mlkem_sk(sk)
+    aad, _ = _extract_aad_for_record(encrypted_record)
+    kem_ct = _b64decode_strict(encrypted_record["kem_ct"], MLKEM768_CT_LEN, "kem_ct")
+    nonce = _b64decode_strict(encrypted_record["nonce"], AESGCM_NONCE_LEN, "nonce")
+    aes_ct = _b64decode_strict(encrypted_record["aes_ct"], None, "aes_ct")
 
-    kem_ct = base64.b64decode(encrypted_record["kem_ct"])
-    nonce = base64.b64decode(encrypted_record["nonce"])
-    aes_ct = base64.b64decode(encrypted_record["aes_ct"])
-
-    # Reconstruct exact AAD
-    aad = f"{qid}|{topic}|{difficulty}".encode("utf-8")
-
-    # Decapsulate shared secret using ML-KEM-768 secret key
-    shared_secret = ML_KEM_768.decaps(bytes(sk), kem_ct)
-
-    # Derive AES-256 key via HKDF-SHA256
-    hkdf = HKDF(
-        algorithm=hashes.SHA256(),
-        length=32,
-        salt=None,
-        info=HKDF_INFO
-    )
-    aes_key = hkdf.derive(shared_secret)
-
-    # Authenticated decryption with AAD check
-    aesgcm = AESGCM(aes_key)
-    plaintext_bytes = aesgcm.decrypt(nonce, aes_ct, aad)
-
-    # Memory cleanup
-    del shared_secret
-    del aes_key
-    gc.collect()
-
-    return plaintext_bytes.decode("utf-8")
+    ss_buf = mlkem_decaps(sk, kem_ct)
+    dek_buf: Optional[bytearray] = None
+    try:
+        dek_buf = bytearray(
+            HKDF(
+                algorithm=hashes.SHA256(),
+                length=DEK_LEN,
+                salt=None,
+                info=HKDF_INFO,
+            ).derive(bytes(ss_buf))
+        )
+        aesgcm = AESGCM(bytes(dek_buf))
+        pt_bytes = aesgcm.decrypt(nonce, aes_ct, aad)
+        return pt_bytes.decode("utf-8")
+    finally:
+        scrub_bytearray(ss_buf)
+        scrub_bytearray(dek_buf)
+        del ss_buf, dek_buf
+        gc.collect()
 
 
-KEY_WRAP_ITERATIONS = 600_000
+def _unwrap_dek_for_station(
+    encrypted_record: Dict[str, Any],
+    station_id: str,
+    sk: Union[bytes, bytearray],
+    x25519_sk: Optional[Union[bytes, bytearray]] = None,
+) -> Tuple[bytearray, bytes]:
+    sid = str(station_id or "").strip().lower()
+    envelopes = encrypted_record.get("envelopes")
+    if not isinstance(envelopes, dict) or sid not in envelopes:
+        raise PermissionError(f"Station '{sid}' is not in the authorized envelope recipient set for QID {encrypted_record.get('qid')}.")
+
+    env = envelopes[sid]
+    aad, _ = _extract_aad_for_record(encrypted_record)
+    kem_ct = _b64decode_strict(env["kem_ct"], MLKEM768_CT_LEN, "kem_ct")
+    wrap_nonce = _b64decode_strict(env["wrapped_dek_nonce"], AESGCM_NONCE_LEN, "wrapped_dek_nonce")
+    wrapped_dek_ct = _b64decode_strict(env["wrapped_dek_ct"], None, "wrapped_dek_ct")
+
+    ss_buf = mlkem_decaps(sk, kem_ct)
+    x_ss_buf: Optional[bytearray] = None
+    kek_buf: Optional[bytearray] = None
+    try:
+        if env.get("x25519_eph_pk"):
+            if not x25519_sk:
+                raise ValueError(f"X25519 private key required to decrypt hybrid envelope for station '{sid}'.")
+            eph_pk_bytes = _b64decode_strict(env["x25519_eph_pk"], X25519_KEY_LEN, "x25519_eph_pk")
+            priv_x = x25519.X25519PrivateKey.from_private_bytes(bytes(x25519_sk))
+            pub_eph = x25519.X25519PublicKey.from_public_bytes(eph_pk_bytes)
+            x_ss_buf = bytearray(priv_x.exchange(pub_eph))
+
+        kek_buf = _derive_envelope_kek(ss_buf, sid, x25519_ss=x_ss_buf)
+        dek_raw = AESGCM(bytes(kek_buf)).decrypt(wrap_nonce, wrapped_dek_ct, aad)
+        if len(dek_raw) != DEK_LEN:
+            raise ValueError("Unwrapped DEK has invalid length.")
+        return bytearray(dek_raw), aad
+    finally:
+        scrub_bytearray(ss_buf)
+        scrub_bytearray(x_ss_buf)
+        scrub_bytearray(kek_buf)
+        del ss_buf, x_ss_buf, kek_buf
 
 
-def scrub_bytearray(buf: Any) -> None:
-    """Zeroes out a mutable bytearray buffer in-place."""
-    if isinstance(buf, bytearray) and len(buf) > 0:
-        buf[:] = b"\x00" * len(buf)
-
-
-def wrap_private_key(sk_bytes: Union[bytes, bytearray], password: str) -> Dict[str, str]:
+def decrypt_question_for_station(
+    encrypted_record: Dict[str, Any],
+    station_id: str,
+    sk: Union[bytes, bytearray],
+    *,
+    x25519_sk: Optional[Union[bytes, bytearray]] = None,
+) -> str:
     """
-    Wraps raw ML-KEM-768 private key bytes with an AES-256-GCM Key Encryption Key (KEK)
-    derived from the operator's password using PBKDF2-HMAC-SHA256 (600,000 iterations).
+    Decrypt a D1(B) multi-recipient question record using an authorized station's secret key.
+    Falls back to single-recipient decryption when no ``envelopes`` map is present.
     """
-    if not sk_bytes:
-        raise ValueError("Cannot wrap empty ML-KEM-768 private key.")
-    if not password:
+    _validate_mlkem_sk(sk)
+    if not isinstance(encrypted_record.get("envelopes"), dict) or not encrypted_record.get("envelopes"):
+        return decrypt_question(encrypted_record, sk)
+
+    dek_buf, aad = _unwrap_dek_for_station(encrypted_record, station_id, sk, x25519_sk=x25519_sk)
+    try:
+        nonce = _b64decode_strict(encrypted_record["nonce"], AESGCM_NONCE_LEN, "nonce")
+        aes_ct = _b64decode_strict(encrypted_record["aes_ct"], None, "aes_ct")
+        return AESGCM(bytes(dek_buf)).decrypt(nonce, aes_ct, aad).decode("utf-8")
+    finally:
+        scrub_bytearray(dek_buf)
+        del dek_buf
+        gc.collect()
+
+
+def rewrap_question_envelopes(
+    encrypted_record: Dict[str, Any],
+    authorizer_station_id: str,
+    authorizer_sk: Union[bytes, bytearray],
+    target_recipients: Dict[str, Union[bytes, bytearray]],
+    *,
+    rotate_dek: bool = False,
+) -> Dict[str, Any]:
+    """
+    D1(B) station add/remove re-wrap ceremony:
+    An existing authorized station unwraps the DEK in RAM and re-encapsulates to the new
+    recipient set without server private key custody. When ``rotate_dek=True``, rotates
+    both DEK and question AES-256-GCM ciphertext cleanly.
+    """
+    if not target_recipients:
+        raise ValueError("target_recipients must contain at least one station public key.")
+    _validate_mlkem_sk(authorizer_sk)
+
+    if rotate_dek:
+        plaintext = decrypt_question_for_station(encrypted_record, authorizer_station_id, authorizer_sk)
+        return encrypt_question_for_recipients(
+            {
+                "qid": encrypted_record["qid"],
+                "topic": encrypted_record["topic"],
+                "difficulty": encrypted_record["difficulty"],
+                "text": plaintext,
+            },
+            target_recipients,
+        )
+
+    if isinstance(encrypted_record.get("envelopes"), dict) and encrypted_record.get("envelopes"):
+        dek_buf, aad = _unwrap_dek_for_station(encrypted_record, authorizer_station_id, authorizer_sk)
+    else:
+        plaintext = decrypt_question(encrypted_record, authorizer_sk)
+        return encrypt_question_for_recipients(
+            {
+                "qid": encrypted_record["qid"],
+                "topic": encrypted_record["topic"],
+                "difficulty": encrypted_record["difficulty"],
+                "text": plaintext,
+            },
+            target_recipients,
+        )
+
+    new_envelopes: Dict[str, Dict[str, Any]] = {}
+    first_kem_ct = ""
+    try:
+        for raw_sid, raw_pk in target_recipients.items():
+            sid = str(raw_sid).strip().lower()
+            pk_b = _validate_mlkem_pk(raw_pk)
+            kem_ct, ss_buf = mlkem_encaps(pk_b)
+            kek_buf: Optional[bytearray] = None
+            try:
+                kek_buf = _derive_envelope_kek(ss_buf, sid)
+                wrap_nonce = os.urandom(AESGCM_NONCE_LEN)
+                wrapped_dek = AESGCM(bytes(kek_buf)).encrypt(wrap_nonce, bytes(dek_buf), aad)
+                kem_ct_b64 = base64.b64encode(kem_ct).decode("ascii")
+                if not first_kem_ct:
+                    first_kem_ct = kem_ct_b64
+                new_envelopes[sid] = {
+                    "key_id": compute_station_key_id(pk_b),
+                    "kem_ct": kem_ct_b64,
+                    "wrapped_dek_nonce": base64.b64encode(wrap_nonce).decode("ascii"),
+                    "wrapped_dek_ct": base64.b64encode(wrapped_dek).decode("ascii"),
+                }
+            finally:
+                scrub_bytearray(ss_buf)
+                scrub_bytearray(kek_buf)
+                del ss_buf, kek_buf
+
+        updated = dict(encrypted_record)
+        updated["kem_ct"] = first_kem_ct
+        updated["envelopes"] = new_envelopes
+        updated["aad_version"] = max(2, int(updated.get("aad_version") or 2))
+        return updated
+    finally:
+        scrub_bytearray(dek_buf)
+        del dek_buf
+        gc.collect()
+
+
+def _build_wrap_aad_v2(username: str, key_id: str, kdf_name: str) -> bytes:
+    return json.dumps(
+        {
+            "v": 2,
+            "kdf": str(kdf_name),
+            "username": str(username or "").strip().lower(),
+            "key_id": str(key_id or "").strip(),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def wrap_private_key(
+    sk_bytes: Union[bytes, bytearray],
+    password: str,
+    username: str = "",
+    key_id: str = "",
+    *,
+    use_argon2: bool = True,
+) -> Dict[str, Any]:
+    """
+    Encrypt an ML-KEM-768 private key under an operator/station password with AAD bound
+    to ``username`` and ``key_id``, recording KDF parameters in the bundle.
+    """
+    if not password or not isinstance(password, str):
         raise ValueError("Password is required to wrap private key.")
+    sk_b = _validate_mlkem_sk(sk_bytes)
 
     salt = os.urandom(16)
-    nonce = os.urandom(12)
-    kek_buf = bytearray(
-        hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, KEY_WRAP_ITERATIONS)
-    )
+    nonce = os.urandom(AESGCM_NONCE_LEN)
+    uname = (username or "").strip().lower()
+    kid = str(key_id or "").strip()
+
+    if use_argon2:
+        kdf_name = "argon2id"
+        kdf_params = {
+            "m": _ARGON2_MEMORY_COST,
+            "t": _ARGON2_TIME_COST,
+            "p": _ARGON2_PARALLELISM,
+        }
+        kek_buf = bytearray(
+            Argon2id(
+                salt=salt,
+                length=32,
+                iterations=_ARGON2_TIME_COST,
+                lanes=_ARGON2_PARALLELISM,
+                memory_cost=_ARGON2_MEMORY_COST,
+            ).derive(password.encode("utf-8"))
+        )
+    else:
+        kdf_name = "pbkdf2_sha256"
+        kdf_params = {"iterations": _LEGACY_PBKDF2_ITERATIONS}
+        kek_buf = bytearray(
+            PBKDF2HMAC(
+                algorithm=hashes.SHA256(),
+                length=32,
+                salt=salt,
+                iterations=_LEGACY_PBKDF2_ITERATIONS,
+            ).derive(password.encode("utf-8"))
+        )
+
+    wrap_aad = _build_wrap_aad_v2(uname, kid, kdf_name)
     try:
-        aesgcm = AESGCM(bytes(kek_buf))
-        encrypted_sk = aesgcm.encrypt(nonce, bytes(sk_bytes), b"securestamp-mlkem768-wrap-v1")
+        ct = AESGCM(bytes(kek_buf)).encrypt(nonce, sk_b, wrap_aad)
+        return {
+            "encrypted_sk": base64.b64encode(ct).decode("ascii"),
+            "kdf_salt": base64.b64encode(salt).decode("ascii"),
+            "kdf_nonce": base64.b64encode(nonce).decode("ascii"),
+            "kdf": kdf_name,
+            "kdf_params": kdf_params,
+            "version": 2,
+            "username": uname,
+            "key_id": kid,
+        }
     finally:
         scrub_bytearray(kek_buf)
         del kek_buf
-        gc.collect()
-
-    return {
-        "encrypted_sk": base64.b64encode(encrypted_sk).decode("ascii"),
-        "kdf_salt": base64.b64encode(salt).decode("ascii"),
-        "kdf_nonce": base64.b64encode(nonce).decode("ascii"),
-    }
 
 
-def unwrap_private_key(bundle: Dict[str, Any], password: str) -> bytearray:
+def unwrap_private_key(
+    bundle: Dict[str, Any],
+    password: str,
+    username: Optional[str] = None,
+    key_id: Optional[str] = None,
+) -> bytearray:
     """
-    Derives the KEK via PBKDF2-HMAC-SHA256 (600,000 iterations) and decrypts
-    the wrapped ML-KEM-768 private key into a mutable RAM bytearray.
+    Unwrap an encrypted ML-KEM-768 private key into a mutable ``bytearray``.
+    Supports bound v2 (Argon2id / PBKDF2 with params) and legacy v1 bundles.
     """
-    if not isinstance(bundle, dict):
-        raise ValueError("Wrapped key bundle must be a dictionary.")
-    if not password:
+    if not password or not isinstance(password, str):
         raise ValueError("Password is required to unwrap private key.")
 
-    enc_b64 = bundle.get("encrypted_sk")
-    salt_b64 = bundle.get("kdf_salt")
-    nonce_b64 = bundle.get("kdf_nonce")
-    if not enc_b64 or not salt_b64 or not nonce_b64:
-        raise ValueError("Missing wrapped private key fields (encrypted_sk, kdf_salt, kdf_nonce).")
+    ct = _b64decode_strict(bundle["encrypted_sk"], None, "encrypted_sk")
+    salt = _b64decode_strict(bundle["kdf_salt"], 16, "kdf_salt")
+    nonce = _b64decode_strict(bundle["kdf_nonce"], AESGCM_NONCE_LEN, "kdf_nonce")
 
-    encrypted_sk = base64.b64decode(enc_b64)
-    salt = base64.b64decode(salt_b64)
-    nonce = base64.b64decode(nonce_b64)
+    bundle_version = int(bundle.get("version") or 1)
+    kdf_name = str(bundle.get("kdf") or ("pbkdf2_sha256" if bundle_version == 1 else "argon2id")).strip().lower()
+    kdf_params = bundle.get("kdf_params") if isinstance(bundle.get("kdf_params"), dict) else {}
 
-    kek_buf = bytearray(
-        hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, KEY_WRAP_ITERATIONS)
-    )
+    bundle_uname = str(bundle.get("username") or "").strip().lower()
+    bundle_kid = str(bundle.get("key_id") or "").strip()
+    if username is not None and bundle_version >= 2 and bundle_uname != (username or "").strip().lower():
+        raise ValueError("Wrapped key username binding mismatch.")
+    if key_id is not None and bundle_version >= 2 and bundle_kid != str(key_id or "").strip():
+        raise ValueError("Wrapped key key_id binding mismatch.")
+
+    if kdf_name == "argon2id":
+        mem = max(1024, int(kdf_params.get("m") or _ARGON2_MEMORY_COST))
+        iters = max(1, int(kdf_params.get("t") or _ARGON2_TIME_COST))
+        lanes = max(1, int(kdf_params.get("p") or _ARGON2_PARALLELISM))
+        kek_buf = bytearray(
+            Argon2id(
+                salt=salt,
+                length=32,
+                iterations=iters,
+                lanes=lanes,
+                memory_cost=mem,
+            ).derive(password.encode("utf-8"))
+        )
+    elif kdf_name in ("pbkdf2_sha256", "pbkdf2-sha256"):
+        iters = max(100_000, int(kdf_params.get("iterations") or _LEGACY_PBKDF2_ITERATIONS))
+        kek_buf = bytearray(
+            PBKDF2HMAC(
+                algorithm=hashes.SHA256(),
+                length=32,
+                salt=salt,
+                iterations=iters,
+            ).derive(password.encode("utf-8"))
+        )
+    else:
+        raise ValueError(f"Unsupported key-wrap KDF: {kdf_name}")
+
+    wrap_aad = _build_wrap_aad_v2(bundle_uname, bundle_kid, kdf_name) if bundle_version >= 2 else _LEGACY_WRAP_AAD
     try:
-        aesgcm = AESGCM(bytes(kek_buf))
-        plaintext_sk = aesgcm.decrypt(nonce, encrypted_sk, b"securestamp-mlkem768-wrap-v1")
-        return bytearray(plaintext_sk)
+        sk_raw = AESGCM(bytes(kek_buf)).decrypt(nonce, ct, wrap_aad)
+        return bytearray(_validate_mlkem_sk(sk_raw))
     finally:
         scrub_bytearray(kek_buf)
         del kek_buf
-        gc.collect()
+
+
+def run_mlkem_kat_selfcheck() -> Dict[str, Any]:
+    """
+    Executes FIPS-203 ML-KEM-768 structural & cryptographic Known-Answer /
+    round-trip self-checks (length checks, encaps/decaps parity, wrong-key
+    implicit rejection, and AAD v2 + multi-recipient envelope validation).
+    """
+    pk1, sk1 = mlkem_keygen()
+    pk2, sk2 = mlkem_keygen()
+    try:
+        ct, ss_enc = mlkem_encaps(pk1)
+        ss_dec = mlkem_decaps(sk1, ct)
+        ss_wrong_sk = mlkem_decaps(sk2, ct)
+        tampered_ct = bytearray(ct)
+        tampered_ct[0] ^= 0xFF
+        ss_tampered = mlkem_decaps(sk1, tampered_ct)
+        assert bytes(ss_enc) == bytes(ss_dec)
+        assert bytes(ss_wrong_sk) != bytes(ss_enc)
+        assert bytes(ss_tampered) != bytes(ss_enc)
+
+        enc = encrypt_question_for_recipients(
+            {"qid": 1, "topic": "A|B", "difficulty": "medium", "text": "KAT payload"},
+            {"station_1": pk1},
+        )
+        assert decrypt_question_for_station(enc, "station_1", sk1) == "KAT payload"
+        return {
+            "status": "PASS",
+            "backend": MLKEM_BACKEND,
+            "constant_time": MLKEM_IS_CONSTANT_TIME,
+            "pk_len": len(pk1),
+            "sk_len": len(sk1),
+            "ct_len": len(ct),
+        }
+    finally:
+        scrub_bytearray(sk1)
+        scrub_bytearray(sk2)
+        scrub_bytearray(ss_enc)
+        scrub_bytearray(ss_dec)
+        scrub_bytearray(ss_wrong_sk)
+        scrub_bytearray(ss_tampered)

@@ -10,8 +10,52 @@ CREATE TABLE IF NOT EXISTS public.questions (
     aes_ct TEXT NOT NULL,
     algo TEXT DEFAULT 'ML-KEM-768+AES-256-GCM',
     aad_version INTEGER NOT NULL DEFAULT 1,
+    question_type TEXT NOT NULL DEFAULT 'standard',
+    envelopes JSONB,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+ALTER TABLE public.questions ADD COLUMN IF NOT EXISTS question_type TEXT NOT NULL DEFAULT 'standard';
+ALTER TABLE public.questions ADD COLUMN IF NOT EXISTS envelopes JSONB;
+
+CREATE TABLE IF NOT EXISTS public.print_stations (
+    station_id TEXT PRIMARY KEY,
+    operator_username TEXT NOT NULL,
+    key_id TEXT NOT NULL UNIQUE,
+    mlkem_public_key_b64 TEXT NOT NULL,
+    algo TEXT NOT NULL DEFAULT 'ML-KEM-768+AES-256-GCM',
+    status TEXT NOT NULL DEFAULT 'ACTIVE',
+    enrolled_by TEXT NOT NULL DEFAULT 'COE',
+    enrolled_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    revoked_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS public.question_envelopes (
+    qid BIGINT NOT NULL,
+    station_id TEXT NOT NULL,
+    key_id TEXT NOT NULL,
+    kem_ct TEXT NOT NULL,
+    wrapped_dek_nonce TEXT NOT NULL,
+    wrapped_dek_ct TEXT NOT NULL,
+    algo TEXT NOT NULL DEFAULT 'ML-KEM-768+AES-256-GCM',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (qid, station_id)
+);
+
+ALTER TABLE public.print_stations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.question_envelopes ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.print_stations FROM anon, authenticated;
+REVOKE ALL ON TABLE public.question_envelopes FROM anon, authenticated;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'print_stations' AND policyname = 'service_role_all_print_stations') THEN
+        CREATE POLICY service_role_all_print_stations ON public.print_stations FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'question_envelopes' AND policyname = 'service_role_all_question_envelopes') THEN
+        CREATE POLICY service_role_all_question_envelopes ON public.question_envelopes FOR ALL TO service_role USING (true) WITH CHECK (true);
+    END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS public.print_operators (
     id TEXT PRIMARY KEY,
@@ -21,6 +65,7 @@ CREATE TABLE IF NOT EXISTS public.print_operators (
     encrypted_sk TEXT,
     kdf_salt TEXT,
     kdf_nonce TEXT,
+    kdf_meta JSONB,
     active BOOLEAN DEFAULT TRUE,
     security_violations INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ DEFAULT NOW()

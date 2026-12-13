@@ -235,14 +235,8 @@ class TestOperatorChecklist(unittest.TestCase):
                     client.post("/admin/operators", headers=coe_hdr, json={"username": "op_chk", "full_name": "Op Chk", "password": "pw123"}).status_code,
                     200,
                 )
-                wrapped = crypto_core.wrap_private_key(sk_buf, "pw123")
-                conn = sqlite3.connect(server.VAULT_DB_PATH)
-                conn.execute(
-                    "UPDATE print_operators SET encrypted_sk = ?, kdf_salt = ?, kdf_nonce = ? WHERE username = 'op_chk'",
-                    (wrapped["encrypted_sk"], wrapped["kdf_salt"], wrapped["kdf_nonce"]),
-                )
-                conn.commit()
-                conn.close()
+                from tests.offline_guard import store_test_operator_wrapped_key
+                store_test_operator_wrapped_key(server.VAULT_DB_PATH, "op_chk", sk_buf, "pw123")
 
                 r_login = client.post("/api/v1/operator/login", json={"username": "op_chk", "password": "pw123"})
                 self.assertEqual(r_login.status_code, 200)

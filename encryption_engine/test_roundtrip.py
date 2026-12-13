@@ -142,12 +142,12 @@ def test_aad_metadata_tampering(sk: bytes, valid_record: Dict[str, Any]):
 
 def test_key_wrapping_and_ram_zeroing():
     print("\n" + "=" * 70)
-    print(" [TEST 5/5] PBKDF2 KEY WRAPPING, WRONG-PASSWORD & RAM BYTEARRAY ZEROING")
+    print(" [TEST 5/5] ARGON2ID KEY WRAPPING, WRONG-PASSWORD & RAM BYTEARRAY ZEROING")
     print("=" * 70)
 
     pk, sk = ML_KEM_768.keygen()
-    bundle = wrap_private_key(sk, "CorrectHorseBattery!99")
-    assert set(bundle.keys()) == {"encrypted_sk", "kdf_salt", "kdf_nonce"}
+    bundle = wrap_private_key(sk, "CorrectHorseBattery!99", username="op_roundtrip", key_id="STA-TEST")
+    assert {"encrypted_sk", "kdf_salt", "kdf_nonce", "kdf", "kdf_params", "version", "username", "key_id"}.issubset(bundle.keys())
 
     # 1. Wrong password must fail with InvalidTag
     try:
