@@ -259,7 +259,7 @@ def build_investigation_report(
     eff_geo_status = "SUCCESS" if (page_geo_res.get("status") == "SUCCESS" or q_geo_res.get("status") == "SUCCESS" or q_img_res.get("status") == "SUCCESS") else "FAILED"
     eff_geo_hmac = bool(geo_auth.get("authenticated") or q_geo_auth.get("authenticated") or q_img_auth.get("authenticated"))
 
-    # Consolidated user-facing final attribution (any authenticated layer -> VERIFIED; never expose unverified IDs)
+    # Consolidated user-facing final attribution (truthful status; never promote PROBABLE_MATCH to VERIFIED)
     is_attributed = bool(
         primary is not None
         and not batch_match.get("conflict")
@@ -307,10 +307,19 @@ def build_investigation_report(
         )
         raw_print_ts = _resolve_stored_print_timestamp(batch_rec, fp_rec, job_rec, primary.get("attempts") if primary else None)
         fmt_print_dt = _format_stored_print_datetime(raw_print_ts)
+        human_review_notice = (
+            "INDICATIVE FORENSIC EVIDENCE ONLY — HUMAN REVIEW REQUIRED BEFORE ATTRIBUTION"
+        )
         final_attribution: Dict[str, Any] = {
             "attributed": True,
-            "status": "VERIFIED",
-            "message": "VERIFIED",
+            "status": verification_status,
+            "message": (
+                "VERIFIED (Human Review Required)"
+                if verification_status == "VERIFIED"
+                else f"{verification_status} (Indicative Only — Human Review Required)"
+            ),
+            "human_review_required": True,
+            "notice": human_review_notice,
             "exam_id": attr_exam_id,
             "exam_title": attr_exam_title,
             "subject": attr_subject,
@@ -323,10 +332,15 @@ def build_investigation_report(
             "identified_questions": dedup_qs,
         }
     else:
+        human_review_notice = (
+            "INDICATIVE FORENSIC EVIDENCE ONLY — HUMAN REVIEW REQUIRED BEFORE ATTRIBUTION"
+        )
         final_attribution = {
             "attributed": False,
-            "status": "UNIDENTIFIED",
+            "status": verification_status if verification_status in ("INVALID_OR_TAMPERED", "INCONCLUSIVE") else "UNIDENTIFIED",
             "message": "Unable to establish reliable attribution.",
+            "human_review_required": True,
+            "notice": human_review_notice,
             "exam_id": None,
             "exam_title": None,
             "subject": None,
@@ -343,6 +357,8 @@ def build_investigation_report(
         "investigation_id": investigation_id,
         "investigator_id": investigator_id,
         "verification_status": verification_status,
+        "human_review_required": True,
+        "notice": human_review_notice,
         "final_attribution": final_attribution,
         "confidence_score": round(float(confidence_score), 4),
         "score_breakdown": score_breakdown,
@@ -500,6 +516,9 @@ def render_report_html(report_payload: Dict[str, Any]) -> str:
     <div>Investigation ID: <strong>{esc(report_payload.get('investigation_id'))}</strong> &middot;
          Status: <span class="badge">{esc(status)}</span> &middot;
          Evidence Score: <strong>{esc(score)}</strong></div>
+    <div style="margin-top:10px;padding:10px 12px;border:1px solid #f59e0b;background:#fffbeb;color:#92400e;border-radius:6px;font-weight:600;">
+      INDICATIVE FORENSIC EVIDENCE ONLY &mdash; HUMAN REVIEW REQUIRED BEFORE ANY ATTRIBUTION OR ACTION.
+    </div>
   </div>
   <div class="card">
     <h2>Uploaded Document Details</h2>

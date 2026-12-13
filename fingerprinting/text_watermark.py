@@ -51,12 +51,12 @@ _H_COLS: Tuple[int, ...] = tuple(
 
 def is_experimental_text_watermark_enabled(explicit_flag: Optional[bool] = None) -> bool:
     """
-    Returns True by default unless explicitly disabled via explicit_flag=False
-    or ENABLE_EXPERIMENTAL_TEXT_WATERMARK=0.
+    Disabled by default (ENABLE_EXPERIMENTAL_TEXT_WATERMARK=0) until Layer 3
+    uses dedicated server-side HMAC keys instead of QR-public tags.
     """
     if explicit_flag is not None:
         return bool(explicit_flag)
-    return os.environ.get("ENABLE_EXPERIMENTAL_TEXT_WATERMARK", "1").strip() != "0"
+    return os.environ.get("ENABLE_EXPERIMENTAL_TEXT_WATERMARK", "0").strip() == "1"
 
 
 def _digest_to_bits(digest: bytes, bit_count: int) -> List[int]:

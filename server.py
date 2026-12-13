@@ -4972,7 +4972,7 @@ class OperatorReprintJammedRequest(BaseModel):
     paper_size: Optional[str] = None
     color_mode: str = "mono"
     duplex_mode: str = "simplex"
-    enable_text_watermark: bool = True
+    enable_text_watermark: bool = False
 
 
 class PrinterFlushDramRequest(BaseModel):
@@ -7195,7 +7195,7 @@ async def api_embed_fingerprint_into_pdf(
 @app.post("/api/forensics/trace")
 async def api_forensics_trace(
     file: UploadFile = File(...),
-    enable_experimental_text: bool = Form(True),
+    enable_experimental_text: bool = Form(False),
     investigator_id: str = Form("COE-CHIEF"),
     persist: bool = Form(True),
     _coe: Dict[str, Any] = Depends(require_coe),

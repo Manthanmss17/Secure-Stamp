@@ -147,16 +147,28 @@ def _compute_status_and_score(
 
     score = min(1.0, round(score, 4))
 
-    if qr_ok or pdf_hash_match is True:
+    if pdf_hash_match is False:
+        breakdown.append({
+            "signal": "pdf_sha256_mismatch",
+            "delta": 0.0,
+            "detail": "Uploaded PDF SHA-256 differs from registered finalized PDF; downgraded from VERIFIED.",
+        })
+        if score >= 0.60:
+            return "PROBABLE_MATCH", score, breakdown
+        return "INCONCLUSIVE", score, breakdown
+
+    if score >= 0.80:
         return "VERIFIED", score, breakdown
-    return "PROBABLE_MATCH", score, breakdown
+    if score >= 0.60:
+        return "PROBABLE_MATCH", score, breakdown
+    return "INCONCLUSIVE", score, breakdown
 
 
 def run_forensic_trace(
     filename: str,
     raw_bytes: bytes,
     investigator_id: str = "COE-CHIEF",
-    enable_experimental_text: Optional[bool] = True,
+    enable_experimental_text: Optional[bool] = None,
     secret: Optional[bytes] = None,
     db_path: str = DEFAULT_DB_PATH,
     persist: bool = True,
