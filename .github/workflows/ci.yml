@@ -1,0 +1,79 @@
+name: SecureStamp Security & Build CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt ruff bandit pip-audit
+      - name: Route Authorization Gate & RLS Verification
+        run: |
+          python scripts/verify_route_auth.py
+          python scripts/verify_rls_schema.py
+      - name: Offline Security Test Suite
+        run: python -m unittest discover -s tests/security -v
+      - name: Station Agent Self-Test
+        run: python station_agent/edge_selftest.py
+      - name: Lint & Static Security Scan
+        run: |
+          ruff check .
+          bandit -r server.py audit_log.py job_spec.py pattern_schema.py encryption_engine fingerprinting forensics station_agent backend -ll
+          pip-audit -r requirements.txt
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - name: Web Build (No Hardware Code)
+        env:
+          VITE_TARGET: web
+          VITE_API_URL: https://api.securestamp.example
+        run: npm run build
+      - name: Desktop Build
+        env:
+          VITE_TARGET: desktop
+          VITE_API_URL: http://127.0.0.1:8000
+        run: npm run build
+
+  container-supply-chain:
+    runs-on: ubuntu-latest
+    needs: [backend-security]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Cloud API Container
+        run: docker build -f deploy/Dockerfile -t securestamp-api:ci .
+      - name: Trivy Vulnerability Scan (Fail on High/Critical)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: securestamp-api:ci
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+      - name: Secret Scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

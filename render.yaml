@@ -1,9 +1,32 @@
 services:
   - type: web
     name: securestamp-backend
-    env: python
+    runtime: python
     buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn server:app --host 0.0.0.0 --port $PORT
+    startCommand: uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/v1/health/live
     envVars:
       - key: PYTHON_VERSION
-        value: 3.10.0
+        value: 3.12.4
+      - key: SECURESTAMP_ENV
+        value: production
+      - key: REQUIRE_STATION_IDENTITY
+        value: "1"
+      - key: SESSION_TOKEN_SECRET
+        sync: false
+      - key: JOB_SIGNING_KEY
+        sync: false
+      - key: AUDIT_SIGNING_KEY
+        sync: false
+      - key: FINGERPRINT_HMAC_SECRET
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      - key: INSTITUTE_ADMIN_PASSWORD
+        sync: false

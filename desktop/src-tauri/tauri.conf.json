@@ -1,0 +1,39 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "SecureStamp Station",
+  "version": "2.0.0",
+  "identifier": "edu.securestamp.station",
+  "build": {
+    "beforeBuildCommand": "cd ../../frontend && npm run build",
+    "frontendDist": "../../frontend/dist",
+    "devUrl": "http://localhost:5173"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "SecureStamp Print Station (Desktop)",
+        "width": 1280,
+        "height": 840,
+        "resizable": true,
+        "fullscreen": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https: http://127.0.0.1:*; frame-ancestors 'none'; object-src 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["msi", "nsis"],
+    "externalBin": ["binaries/station-agent"],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "REPLACE_WITH_MINISIGN_PUBLIC_KEY_IN_RELEASE_CI",
+      "endpoints": [
+        "https://releases.securestamp.example/station/{{target}}/{{arch}}/{{current_version}}"
+      ]
+    }
+  }
+}

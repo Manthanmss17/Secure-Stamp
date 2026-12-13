@@ -1,0 +1,25 @@
+# Exclude secrets, key stores, local databases, logs, and dev artifacts from Docker images
+.env
+.env.*
+keys/
+vault.db
+vault.db-*
+local_audit_log.jsonl*
+*.key
+*.pem
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.git/
+frontend/node_modules/
+frontend/dist/
+desktop/
+out/
+forensic_storage/
+edge_node/edge_state/
+station_agent/station_state/
+tmpfs_sandbox/
+test_drive_sim/
+simulated_usb/
+*.pdf

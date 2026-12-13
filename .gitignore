@@ -65,3 +65,13 @@ uploaded_paper.*
 Thumbs.db
 .vscode/
 .idea/
+
+# Runtime DB, audit logs, station state, keys, and Tauri build artifacts
+vault.db
+vault.db-*
+local_audit_log.jsonl*
+station_agent/station_state/
+edge_state/
+desktop/src-tauri/target/
+*.key
+*.pem
