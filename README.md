@@ -1,58 +1,36 @@
-# Project SecureStamp: Zero-Trust Post-Quantum Ephemeral Exam Printing, Fingerprinting & Forensics Ecosystem
+# Project SecureStamp: Post-Quantum Ephemeral Exam Printing, Governance & Forensics Platform
 
-> **ML-KEM-768 (Kyber) + AES-256-GCM | Blind Vault & RBAC Print Queue | `[check Noise]` CSPRNG Selection | 3-Layer Document Fingerprinting & Forensic Backtracking**
+> **ML-KEM-768 Multi-Recipient Envelopes (`D1(B)`) + AES-256-GCM | 4-Role Authenticated Governance (`TEACHER`, `COE`, `PRINT_OPERATOR`, `INSTITUTE_ADMIN`) | `[check Noise]` CSPRNG Selection | Resilient Flat-RAM Windows GDI Streaming | Multi-Layer & Question-Level Forensics**
 
-Project SecureStamp is a zero-trust, blind-vault examination paper ingestion, post-quantum encryption, ephemeral Windows GDI printing, and forensic leak-attribution ecosystem. Questions are extracted via adaptive OCR, scanned for post-OCR duplicates, classified by Bloom's Taxonomy and difficulty (`"easy"`, `"medium"`, `"hard"`), encrypted with hybrid post-quantum cryptography (**ML-KEM-768 + HKDF-SHA256 + AES-256-GCM**), and stored strictly as ciphertexts in Supabase. At print time, question selection passes fail-closed hardware/OS noise health checks (`[check Noise]`), decrypts only inside volatile RAM, embeds 3-layer batch watermarks, prints silently via Windows GDI (`pywin32`), and scrubs sensitive buffers (`0x00`) immediately.
+Project SecureStamp (`secure-stamp2`) is an exam-paper authoring, post-quantum encrypted vaulting, Windows print-station GDI streaming, and forensic leak-attribution platform:
+
+- **Cloud API & Role Governance (`backend/app/main.py` / `server.py`):** Server-issued `HttpOnly; SameSite=Strict` cookie sessions + CSRF, Argon2id accounts, `token_version` revocation, `service_role`-only Supabase RLS across all 18 `public.*` tables, and **D1(B) Multi-Recipient ML-KEM-768 Envelopes** (cloud server stores **station public keys only**; station private keys never leave authorized workstations).
+- **Windows Print Station (`station_agent/` + `desktop/` Tauri shell):** Station-local Argon2id-wrapped ML-KEM-768 keys, `[check Noise]` OS CSPRNG + CPU jitter entropy harvesting, server-side single-use job state machine (`BEGIN IMMEDIATE`), fsync'd crash-recovery WAL, and **flat-RAM 300 DPI Windows GDI streaming** with zero plaintext PDF written to disk.
+- **USB Pendrives, Raspberry Pi & Legacy RSA-2048 Retired:** Per owner policy, USB key drives and RSA-2048 demos have been permanently removed; the **printer** (USB cable or IPPS/TCP 9100 on an isolated VLAN) is the sole physical hardware dependency.
 
 ---
 
-## System Architecture
+## Documentation Suite
 
-```text
-┌───────────────────────────────────────────────────────────────────────────────┐
-│ 1. AI OCR, Deduplication & Pedagogical Ingestion Pipeline                     │
-│    - Adaptive preprocessing (ocr_preprocessor.py)                             │
-│    - Multimodal GLM-OCR + PyMuPDF / EasyOCR fallback (glm_ocr.py)             │
-│    - Multi-format boundary segmentation (question_segmenter.py)               │
-│    - Diagram extraction & spell repair (diagram_extractor.py, spell_corrector)│
-│    - Multi-factor difficulty & Bloom classifier (question_classifier.py)      │
-│    - Post-OCR duplicate detection & pre-vault review gate (dedup_engine.py)   │
-└───────────────────────────────────────┬───────────────────────────────────────┘
-                                        │ Normalized & Deduplicated Records
-                                        ▼
-┌───────────────────────────────────────────────────────────────────────────────┐
-│ 2. Post-Quantum Encryption Engine (encryption_engine/)                        │
-│    - ML-KEM-768 encapsulation -> 32B shared secret + 1088B kem_ct             │
-│    - HKDF-SHA256(shared_secret, info="exam-vault-dek-v1") -> 32B DEK         │
-│    - AES-256-GCM(DEK, nonce, plaintext, AAD="qid|topic|difficulty")           │
-│    - Plaintext & DEK scrubbed from RAM immediately                            │
-└───────────────────────────────────────┬───────────────────────────────────────┘
-                                        │ Ciphertext Only (Zero Plaintext)
-                                        ▼
-┌───────────────────────────────────────────────────────────────────────────────┐
-│ 3. Blind Vault, RBAC & Multi-Machine Cloud Sync (server.py + Supabase/SQLite) │
-│    - Cloud-first Supabase tables + SQLite backup & startup/manual sync        │
-│    - COE Admin RBAC, Print Operator password-wrapped ML-KEM secret keys       │
-│    - HMAC-SHA256 signed print_jobs + USB provisioning (job_spec.py)           │
-│    - Cloud & local hash-chained tamper-evident audit log (audit_log.py)       │
-└───────────────────────────────────────┬───────────────────────────────────────┘
-                                        │ Assigned Operator Job / USB Key
-                                        ▼
-┌───────────────────────────────────────────────────────────────────────────────┐
-│ 4. Entropy Health, Ephemeral Printing & 3-Layer Fingerprinting                │
-│    - OS CSPRNG + CPU jitter + [check Noise] health validator & replay guard   │
-│    - Unbiased HMAC-SHA256 Fisher-Yates stratified selection (selection.py)     │
-│    - 3-layer batch fingerprinting: QR + Geometric + Text + Reed-Solomon ECC   │
-│    - RAM-only decryption, Windows GDI printing (paper_builder.py), 0x00 scrub │
-└───────────────────────────────────────┬───────────────────────────────────────┘
-                                        │ Leaked Scan / Photo / PDF
-                                        ▼
-┌───────────────────────────────────────────────────────────────────────────────┐
-│ 5. Forensic Backtracking Engine (forensics/)                                  │
-│    - Image preprocessing, QR/Geometric/Text extraction & RS error correction  │
-│    - HMAC payload verification, batch attribution & investigation reports     │
-└───────────────────────────────────────────────────────────────────────────────┘
-```
+| Document | Purpose |
+| :--- | :--- |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Cloud/station split, D1(B) multi-recipient ML-KEM envelope, single-use job lifecycle & repo map |
+| [`docs/PRINTER_SECURITY.md`](docs/PRINTER_SECURITY.md) | USB/IPPS/TCP 9100 transport policy, printer EWS/HDD hardening & Windows spooler residual risk |
+| [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md) | Protected assets, trust boundaries, mitigated threat scenarios & non-goals |
+| [`docs/RUNBOOK.md`](docs/RUNBOOK.md) | Emergency Print Freeze (`423`), D1(B) key rotation (`rotate_and_migrate_d1b.py`), operator lockout recovery, audit verify & lost-printer procedure |
+| [`docs/DESKTOP.md`](docs/DESKTOP.md) | `VITE_TARGET=web\|desktop` build model, Tauri container, `127.0.0.1` sidecar IPC (`X-Sidecar-Token`) & signing |
+| [`docs/AUDIT_REPORT.md`](docs/AUDIT_REPORT.md) | Consolidated Phase 1 audit evidence & Waves 0–5 remediation matrix |
+
+---
+
+## 4-Role Governance Architecture
+
+| Portal Role | Core Capabilities | Strict Security Boundaries |
+| :--- | :--- | :--- |
+| **Teacher / Paper Setter** (`TEACHER`) | Provisioned login (`/api/v1/auth/login`); assigned-department/subject dropdown (`/api/v1/teacher/my-subjects`); PDF/DOCX/Image OCR + raw extracted text review; spellcheck & pre-vault dedup gate | Strict per-teacher submissions (`teacher_id` derived from verified token); restricted (`HTTP 403`) to Institute-Admin-assigned subjects & semesters |
+| **Controller of Examinations** (`COE`) | Department submissions audit; VPPCOE Paper Pattern & Preview builder (`pattern_schema.py` — IA, End-Sem & custom presets, Paper Size & Duplex lock); Blind Vault inventory; Entropy monitor; Signed Ed25519 Print Queue; Station public-key enrollment; Forensics | Cannot view decrypted questions directly via print routes or unlock struck-out Print Operators (`HTTP 403`) |
+| **Print Operator** (`PRINT_OPERATOR`) | **Desktop-only** print room console (`VITE_TARGET=desktop` + `X-Station-Token`, rejected on web builds with `403`); RAM dry-run preflight; hardware/spooler checklist; Live Print Console with RAM watchdog & WAL crash recovery | Zero access to vault ingestion or pattern authoring (`HTTP 403`); cannot override COE-locked paper size/duplex; >3 persistent workspace strikes lock out account |
+| **Institute Admin** (`INSTITUTE_ADMIN`) | Governance Watchtower; Emergency Print Freeze (`HTTP 423`); People & Time-Bound Access Control (`token_version` force-logout, dual-role conflict block `409`); Exclusive Print Operator strike reactivation; Curriculum catalog & subject matrix; Audit Chain verifier | RBAC-isolated (`HTTP 403`) from question text, exam PDF previews, and print execution; paired with D1(B) station public-key custody isolation once existing vault items are migrated |
 
 ---
 
@@ -60,293 +38,102 @@ Project SecureStamp is a zero-trust, blind-vault examination paper ingestion, po
 
 ```text
 secure-stamp2/
-├── server.py                        # FastAPI Blind Vault, RBAC, Sync, Fingerprinting & Forensics API (port 8000)
-├── ingestion.py                     # Core OCR, classification, deduplication & ingestion pipeline
-├── dedup_engine.py                  # Post-OCR duplicate detection, similarity scoring & pre-vault gate
-├── glm_ocr.py                       # Vision-Language GLM-OCR integration with EasyOCR/PyMuPDF fallback
-├── ocr_preprocessor.py              # Adaptive image deskewing, denoise, shadow & contrast repair
-├── question_segmenter.py            # Multi-format exam question boundary parser & page stitching
-├── question_classifier.py           # Calibrated 0-100 multi-factor difficulty & Bloom scorer
-├── diagram_extractor.py             # PDF/DOCX/image diagram & schematic extractor
-├── spell_corrector.py               # OCR typo correction & text normalization
-├── provision_key.py                 # Removable USB drive detector, key writer & SHA-256 verifier
-├── job_spec.py                      # Canonical JSON serialization & HMAC-SHA256 job signing
-├── audit_log.py                     # Cloud-synced (public.audit_logs) + local hash-chained JSONL audit logger
-├── supabase_schema.sql              # Idempotent Supabase DDL (operators, jobs, audit, fingerprinting, forensics)
-├── .env.example                     # Team environment variable template & cross-laptop sync checklist
-├── edge_node.py                     # Legacy/integrated edge print node module
-├── run_securestamp.py               # End-to-end local simulation orchestrator
-├── encryption_engine/               # Post-quantum cryptography & Supabase uploader
-│   ├── crypto_core.py               # ML-KEM-768 + HKDF-SHA256 + AES-256-GCM + PBKDF2 key wrapping
-│   ├── keygen.py                    # ML-KEM-768 keypair generator CLI
-│   ├── input_adapter.py             # Normalizes OCR/JSON records for encryption
-│   ├── ingest.py                    # Batch encryption & upload CLI (--dry-run, --skip-existing)
-│   ├── upload_supabase.py           # Supabase upsert & resume client
-│   ├── test_roundtrip.py            # Encrypt/decrypt, bit-flip, AAD & RAM scrub verification
-│   ├── requirements.txt             # Crypto engine dependencies
-│   └── README.md                    # Encryption engine documentation
-├── edge_node/                       # Standalone & Operator Edge Print Engine (Windows / PC)
-│   ├── edge_main.py                 # Main watcher / --once print execution engine
-│   ├── drive_detect.py              # USB removable drive & volume serial detection
-│   ├── key_source.py                # USB secret key loader
-│   ├── job_verify.py                # HMAC-SHA256 print_job.json verification
-│   ├── selection.py                 # OS CSPRNG + CPU jitter, [check Noise] validator, HMAC Fisher-Yates selection
-│   ├── paper_builder.py             # In-RAM PDF builder + Windows GDI (pywin32) silent printing
-│   ├── state.py                     # Replay protection state tracker
-│   ├── rearm.py                     # Utility to clear consumed test pendrive state
-│   ├── status.py                    # Edge station status inspection
-│   ├── audit_emitter.py             # Edge audit event emitter
-│   ├── edge_selftest.py             # Edge station self-test suite
-│   ├── requirements.txt             # Minimal edge node dependencies
-│   └── README.md                    # Windows / PC Edge Print Station runbook
-├── fingerprinting/                  # 3-Layer Digital Document Fingerprinting Package
-│   ├── fingerprint_generator.py     # Canonical batch payload & HMAC signature generator
-│   ├── payload_encoder.py           # Binary packet & QR payload codec
-│   ├── error_correction.py          # Reed-Solomon ECC encoder/decoder
-│   ├── qr_fingerprint.py            # QR watermark layer generator
-│   ├── geometric_watermark.py       # Micro-geometric page pattern watermarker
-│   ├── text_watermark.py            # Experimental text-layer watermark helper
-│   ├── pdf_embedder.py              # In-RAM PDF watermark embedder
-│   ├── fingerprint_validator.py     # Pre-release watermark integrity checks
-│   └── fingerprint_registry.py      # Supabase / local fingerprint & print batch registry
-├── forensics/                       # Leak Attribution & Forensic Backtracking Engine
-│   ├── upload_handler.py            # Leaked PDF/image ingestion handler
-│   ├── image_preprocessor.py        # Perspective correction, denoise & page normalization
-│   ├── qr_extractor.py              # QR watermark extractor
-│   ├── geometric_extractor.py       # Geometric watermark recovery & alignment
-│   ├── text_extractor.py            # Text watermark extractor
-│   ├── error_corrector.py           # Reed-Solomon forensic payload recovery
-│   ├── fingerprint_verifier.py      # HMAC payload verification against registry
-│   ├── batch_matcher.py             # Registry print-batch attribution matcher
-│   ├── attribution_engine.py        # Orchestrator (`run_forensic_trace`)
-│   └── report_generator.py          # Structured forensic investigation report builder
-├── frontend/                        # React 19 + Vite web dashboard
-│   ├── src/
-│   │   ├── App.jsx                  # Teacher, COE Admin, Operator Print Queue & Forensics UI
-│   │   ├── lib/api.js               # Central API client
-│   │   └── ...
-│   ├── package.json
-│   └── vite.config.js
-├── test_randomness_noise.py         # Live [check Noise] telemetry, fail-closed & Fisher-Yates verification
-├── test_job_tamper.py               # HMAC tamper, RBAC queue, in-RAM print & cloud sync acceptance suite
-├── test_dedup_engine.py             # Post-OCR deduplication & pre-vault gate unit tests
-├── test_fingerprinting_forensics.py # 3-layer fingerprinting & forensic attribution test suite
-├── test_ocr_evaluation.py           # OCR preprocessing, segmentation & classification test suite
-├── test_provision_suite.py          # Key + print job provisioning acceptance suite
-├── test_provisioning_suite.py       # API provisioning security gates & key immutability suite
-├── laptop_e2e_test.py               # Live Supabase vault decryption smoke test
-├── requirements.txt                 # Root Python dependencies (including pywin32 & PyMuPDF)
-├── DATA_CONTRACT.md                 # Ingestion-to-crypto schema & data contract
-├── PROVISIONING_PLAN.md             # Physical USB key provisioning specification
-├── JOB_PROVISION_PLAN.md            # Print job provisioning specification
-├── render.yaml                      # Render deployment configuration
-├── Procfile                         # Process start command for cloud hosting
-└── vercel.json                      # Vercel frontend build & SPA rewrite config
+├── backend/                       # Canonical modular API package
+│   ├── app/
+│   │   ├── main.py                # FastAPI ASGI entry point mounting /api/v1 & legacy aliases
+│   │   ├── api/v1/__init__.py     # Canonical /api/v1 route mirrors + Deprecation headers
+│   │   ├── core/database.py       # SQLite WAL (busy_timeout=15000) & Postgres pool readiness
+│   │   ├── ingestion/             # OCR, segmenter, classifier, dedup, spell, diagrams, vault writer
+│   │   └── workers/job_queue.py   # Background ThreadPool worker + task tracking
+│   ├── crypto/                    # crypto_core, keygen, job_spec facades
+│   └── pyproject.toml
+├── station_agent/                 # Standalone Windows Print Station runtime (replaces edge_node/)
+│   ├── edge_main.py               # Station print orchestration (RAM -> GDI only)
+│   ├── selection.py               # OS CSPRNG + CPU jitter + [check Noise] validator + Fisher-Yates
+│   ├── paper_builder.py           # Volatile-RAM PDF layout + 300 DPI Windows GDI streaming
+│   ├── printer_health.py          # USB/network transport probes, spooler & workspace hardening checks
+│   ├── job_verify.py              # Ed25519 signature, pattern_hash, expiry & lock digest verifier
+│   ├── audit_emitter.py           # public.audit_logs + keyed JSONL emitter with offline flush retry
+│   ├── wal_journal.py             # Fsync'd crash-recovery Write-Ahead Journal
+│   ├── service_runner.py          # Hardened 127.0.0.1 ephemeral-port sidecar for Tauri IPC
+│   └── edge_selftest.py
+├── edge_node/                     # Backward-compatible module proxies forwarding to station_agent/
+├── encryption_engine/             # ML-KEM-768 multi-recipient envelope, Argon2id keygen, paginated uploader
+├── fingerprinting/                # Layer 1 QR, Layer 2A Geo, Layer 2B QIMG, default-OFF Layer 3 text
+├── forensics/                     # Bounded upload handler, extractors, attribution engine & IST reports
+├── frontend/                      # React + Vite dashboard (VITE_TARGET=web|desktop, lazy role portals)
+├── desktop/                       # Tauri v2 Windows container + station_agent sidecar configuration
+├── deploy/                        # Non-root, read-only, cap_drop Docker API stack (Dockerfile, compose, nginx)
+├── scripts/                       # verify_route_auth.py, verify_rls_schema.py, rotate_and_migrate_d1b.py
+├── tests/
+│   ├── unit/                      # Core cryptographic & schema unit tests
+│   ├── integration/               # API & DB integration tests
+│   ├── security/                  # Auth, IDOR, traversal, RLS, crypto D1(B), chaos, fuzz & 100-user load
+│   ├── e2e/                       # Offline E2E station enrollment -> signed job -> single-use lock
+│   └── fixtures/                  # Sample offline PDF fixtures (tests/fixtures/uploaded_preview.pdf)
+├── server.py                      # Core FastAPI app (wrapped by backend/app/main.py)
+├── job_spec.py / audit_log.py / pattern_schema.py / security_config.py / supabase_schema.sql
+├── render.yaml / vercel.json / requirements.txt / .env.example / .github/workflows/ci.yml
+└── docs/                          # AUDIT_REPORT, ARCHITECTURE, THREAT_MODEL, PRINTER_SECURITY, RUNBOOK, DESKTOP & archive/
 ```
 
 ---
 
-## Prerequisites
+## Configuration (`.env` & Secrets)
 
-- **Windows 10/11 (x64)** for silent Windows GDI printing (`pywin32`) and USB drive detection
-- **Python** 3.10+ (`.venv` recommended)
-- **Node.js** 18+ and **npm** (for `frontend/`)
-- **Supabase Project** for multi-machine cloud sync (`questions`, RBAC queue, audit logs, fingerprinting, and forensics)
+Copy [`.env.example`](.env.example) to `.env` and populate high-entropy unique secrets (>= 32 bytes / 64 hex characters each). **Never use defaults (`1234`) or expose `SUPABASE_SERVICE_KEY` to browsers or print stations.**
 
----
-
-## Multi-Machine Configuration (`.env` & `./keys/`)
-
-Copy [`.env.example`](.env.example) to `.env` in the repository root on every workstation:
-
-```ini
-# Supabase Cloud Vault & Sync Database (run supabase_schema.sql first)
-SUPABASE_URL=https://your-project-id.supabase.co
-SUPABASE_KEY=your-supabase-service-or-anon-key
-# Optional explicit overrides (recommended: use service key so RLS-protected tables work seamlessly):
-# SUPABASE_SERVICE_KEY=your-supabase-service-role-key
-# SUPABASE_ANON_KEY=your-supabase-anon-key
-
-# Cryptographic Signing Key for print_jobs HMAC-SHA256 & Operator Tokens
-JOB_SIGNING_KEY=replace-with-shared-64-char-hex-secret
-
-# Controller of Examinations (COE) Admin Passcode
-ADMIN_PASSWORD=1234
-
-# Optional Edge Hardware & Fallback Print Flags
-# ALLOWED_SERIALS=<comma-separated-usb-volume-serials>
-# OTP_REQUIRED=0
-# SUMATRA_PATH=C:\Program Files\SumatraPDF\SumatraPDF.exe
-
-# Optional GLM-OCR Overrides
-# GLM_OCR_MODEL_ID=zai-org/GLM-OCR
-# GLM_OCR_ENDPOINT=http://localhost:11434
-
-# Testing-Only Flags (keep disabled / 0 in production)
-# ALLOW_TEST_PAPER_PREVIEW=0
-# EDGE_NO_OPEN_PDF=0
-# ENABLE_EXPERIMENTAL_TEXT_WATERMARK=0
-```
-
-> **Team Sync Note:** `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`/`SUPABASE_KEY`, `JOB_SIGNING_KEY`, and the `./keys/` folder (`public_key.json` & `secret_key.json`) **must match across all team laptops** so encrypted vault rows, HMAC print jobs, and wrapped operator keys work interchangeably across machines.
+Required environment secrets (backend refuses to start if missing, weak, or matching retired dev defaults):
+- `SESSION_TOKEN_SECRET`, `JOB_SIGNING_KEY`, `AUDIT_SIGNING_KEY`, `FINGERPRINT_HMAC_SECRET`
+- `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` (all 18 Supabase tables enforce `service_role`-only RLS via [`supabase_schema.sql`](supabase_schema.sql))
+- `CORS_ALLOWED_ORIGINS` (explicit comma-separated allowlist, no `*`)
+- `INSTITUTE_ADMIN_USER`, `INSTITUTE_ADMIN_PASSWORD` (first-time bootstrap only)
 
 ---
 
-## Supabase Schema Setup
+## Local Development & Verification
 
-1. Ensure `public.questions` exists:
-
-```sql
-CREATE TABLE IF NOT EXISTS public.questions (
-    qid BIGINT PRIMARY KEY,
-    topic TEXT NOT NULL,
-    difficulty TEXT NOT NULL,
-    kem_ct TEXT NOT NULL,
-    nonce TEXT NOT NULL,
-    aes_ct TEXT NOT NULL,
-    created_at TIMESTAMPTZ DEFAULT NOW()
-);
-```
-
-2. Run [`supabase_schema.sql`](supabase_schema.sql) in the **Supabase SQL Editor** to create and configure all multi-machine synchronization tables:
-   - **Cloud RBAC & Audit:** `public.print_operators`, `public.print_jobs`, `public.audit_logs`
-   - **Fingerprinting & Batch Tracking:** `public.document_fingerprints`, `public.print_batches`, `public.print_batch_attempts`
-   - **Forensics:** `public.forensic_investigations`, `public.forensic_evidence`
-
-   *(Note: The fingerprinting and forensics tables enable Row Level Security with `service_role` policies, so ensure `SUPABASE_SERVICE_KEY` is configured in `.env` on backend workstations.)*
-
----
-
-## Local Quickstart
-
-### 1. Install Dependencies
-
-**Backend, OCR, Printing & Fingerprinting (Windows `.venv`):**
 ```powershell
+# 1. Install backend dependencies (Windows .venv)
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-```
 
-**Frontend:**
-```powershell
+# 2. Run API server (canonical modular entrypoint)
+.\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+
+# 3. Build / run Frontend (web or desktop target)
 cd frontend
 npm install
+$env:VITE_TARGET="web"; npm run build
+$env:VITE_TARGET="desktop"; npm run build
+npm run lint
 ```
 
-### 2. Run the Backend & Frontend
+### Offline Security & Functional Test Suites
 
-**Terminal 1 — FastAPI Blind Vault Server (`http://127.0.0.1:8000`):**
-```powershell
-.\.venv\Scripts\python.exe server.py
-```
+All tests in `tests/` enforce `tests/offline_guard.py` (outbound non-loopback sockets blocked, `.env` cloud keys cleared, `tmp_path` storage isolation):
 
-**Terminal 2 — React Dashboard (`http://localhost:5173`):**
-```powershell
-cd frontend
-npm run dev
-```
-
-### 3. Post-Quantum Key Generation & Ingestion CLI
-
-See [`encryption_engine/README.md`](encryption_engine/README.md) for full details.
-
-```powershell
-# 1. Generate ML-KEM-768 master keypair in ./keys
-.\.venv\Scripts\python.exe encryption_engine/keygen.py --out-keys ./keys
-
-# 2. Verify cryptographic roundtrip & tamper detection
-.\.venv\Scripts\python.exe encryption_engine/test_roundtrip.py
-
-# 3. Offline dry-run ingestion (no Supabase credentials needed)
-.\.venv\Scripts\python.exe encryption_engine/ingest.py --input uploaded_preview.pdf --keys ./keys --dry-run
-
-# 4. Live upload to Supabase Vault
-.\.venv\Scripts\python.exe encryption_engine/ingest.py --input uploaded_preview.pdf --keys ./keys --qid-start 1
-```
-
-### 4. Standalone Edge Print Station
-
-See [`edge_node/README.md`](edge_node/README.md) for Windows/PC Edge Print Station setup instructions.
-
-```powershell
-# Run edge station self-tests
-.\.venv\Scripts\python.exe edge_node/edge_selftest.py
-
-# Execute once against a provisioned USB drive (or EDGE_DRIVE_PATH)
-.\.venv\Scripts\python.exe edge_node/edge_main.py --once
-
-# Run continuous USB watch loop
-.\.venv\Scripts\python.exe edge_node/edge_main.py
-
-# Reset consumed drive state during testing
-.\.venv\Scripts\python.exe edge_node/rearm.py --list
-.\.venv\Scripts\python.exe edge_node/rearm.py
-```
-
----
-
-## Verification & Test Suites
-
-| Script | Purpose | Command |
-| :--- | :--- | :--- |
-| Post-Quantum Crypto Suite | ML-KEM-768 + AES-GCM roundtrip, bit-flip, AAD swap & PBKDF2 wrap checks | `python encryption_engine/test_roundtrip.py` |
-| Randomness & `[check Noise]` Suite | Shannon entropy, monobit balance, CPU jitter variance, replay guard & Fisher-Yates | `python test_randomness_noise.py` |
-| Queue Tamper, RBAC & Cloud Sync | HMAC `print_job.json` tamper checks, operator RBAC isolation, in-RAM print & cloud sync | `python test_job_tamper.py` |
-| Deduplication Engine Suite | Post-OCR duplicate detection, similarity scoring & pre-vault gate checks | `python test_dedup_engine.py` |
-| Fingerprinting & Forensics Suite | 3-layer watermarking, Reed-Solomon ECC recovery & forensic batch attribution | `python test_fingerprinting_forensics.py` |
-| OCR & Classifier Evaluation | Adaptive preprocessing, multi-format segmentation, Bloom/difficulty scoring | `python test_ocr_evaluation.py` |
-| Provisioning Acceptance Suite | Tests `PROVISION_TEST_MODE=1` drive write, audit logs & key immutability | `python test_provision_suite.py` |
-| API Provisioning Security Suite | Validates localhost `127.0.0.1` & `X-Admin-Password` gates (requires running `server.py`) | `python test_provisioning_suite.py` |
-| Edge Node Self-Test | Verifies edge drive detection, HMAC verification & state handling | `python edge_node/edge_selftest.py` |
-| Live Vault E2E Smoke Test | Fetches and decrypts row 0 from live Supabase `questions` table | `python laptop_e2e_test.py` |
-
----
-
-## Key API Endpoints (`server.py`)
-
-### Health, Entropy & Audit
-- `GET /api/v1/health` — Server status plus live `storage_backend` (`"supabase"` vs. `"local_sqlite"`) and `sync_error`
-- `GET /api/v1/entropy` — Multi-round CPU jitter + OS CSPRNG `[check Noise]` health telemetry & `seed_commitment`
-- `GET /api/v1/security-logs` & `GET /admin/audit-logs` — Tamper-evident hash-chained audit logs (Supabase-first with local fallback)
-
-### OCR, Deduplication & Vault Ingestion
-- `POST /api/v1/preview-upload` & `POST /api/v1/preview-questions` — OCR/typed preview extraction, diagram recovery & automatic post-OCR duplicate scan (`dedup_summary`)
-- `POST /api/v1/spellcheck` — OCR spell correction
-- `POST /api/v1/dedup/scan` & `POST /api/v1/dedup/remove` — Post-OCR duplicate scan & removal gate
-- `POST /api/v1/upload-paper`, `POST /api/v1/ingest`, `POST /api/v1/ingest-text` — Document/text ingestion
-- `POST /api/v1/confirm-vault` — Enforces pre-vault duplicate gate, encrypts, and commits curated questions to the vault
-- `GET /api/v1/vault-stats` & `GET /api/v1/supabase-vault/questions` — Ciphertext vault statistics
-- `GET /api/v1/teacher/my-submissions` & `GET /api/v1/controller/all-submissions` — Submission tracking
-
-### COE Admin, Cloud Sync, Operators & Provisioning
-- `GET/POST/DELETE /admin/operators` — Manage Print Operators with password-wrapped ML-KEM-768 keys
-- `POST /admin/sync-cloud` — Reconcile local `vault.db` operators and print jobs up to Supabase
-- `GET /admin/print-jobs`, `POST /admin/print-jobs/{job_id}/assign`, `POST /admin/print-jobs/{job_id}/unassign` — Queue visibility & operator assignment
-- `GET /admin/provision/drives`, `GET /admin/provision/topics`, `POST /admin/provision/provision` — Localhost-gated (`127.0.0.1`) USB key & signed print-job provisioning
-- `POST /api/v1/save-blueprint`, `GET /api/v1/get-blueprint`, `POST /api/v1/fetch-paper`, `POST /api/v1/simulate-edge-print` — Exam blueprint management & paper generation
-
-### Print Operator Queue & Silent Printing
-- `POST /api/v1/operator/login` — Print Operator authentication
-- `GET /api/v1/operator/printers` — Enumerate available Windows printers
-- `GET /api/v1/operator/jobs` — Operator-isolated queued print jobs
-- `POST /api/v1/operator/jobs/{job_id}/print` — Unwraps ML-KEM SK in RAM, runs `[check Noise]` selection, builds fingerprinted PDF in memory, prints silently via Windows GDI, and zeroes RAM buffers
-- `GET /api/v1/papers/preview-status`, `GET /api/v1/papers/{job_id}/pdf`, `GET /api/v1/edge/latest-paper/{job_id}` — Testing-only generated PDF inspection (requires `ALLOW_TEST_PAPER_PREVIEW=1`)
-
-### Document Fingerprinting & Forensic Backtracking
-- `POST /api/fingerprints/generate`, `GET /api/fingerprints`, `GET /api/fingerprints/{fingerprint_id}`, `POST /api/fingerprints/{fingerprint_id}/embed` — Batch fingerprint generation, lookup & PDF embedding
-- `POST /api/forensics/trace` — Run forensic leak attribution trace on an uploaded scan/photo/PDF
-- `GET /api/forensics/history`, `GET /api/forensics/{investigation_id}`, `GET /api/forensics/{investigation_id}/report`, `DELETE /api/forensics`, `DELETE /api/forensics/{investigation_id}` — Forensic investigation history, reports & cleanup
+| Suite | Command |
+| :--- | :--- |
+| CI Route Auth Gate (all routes) | `.\.venv\Scripts\python.exe scripts/verify_route_auth.py` |
+| CI Supabase RLS Schema Gate (18 tables) | `.\.venv\Scripts\python.exe scripts/verify_rls_schema.py` |
+| Security, Unit, Integration, E2E, Chaos/Fuzz & 100-User Load | `.\.venv\Scripts\python.exe -m unittest discover -s tests -v` |
+| Station Agent Self-Test | `.\.venv\Scripts\python.exe station_agent/edge_selftest.py` |
+| Post-Quantum Crypto Roundtrip & KAT | `.\.venv\Scripts\python.exe encryption_engine/test_roundtrip.py` |
+| Institute Admin Governance & RBAC | `.\.venv\Scripts\python.exe test_institute_admin.py` |
+| Job Ed25519 Signature & Tamper Suite | `.\.venv\Scripts\python.exe test_job_tamper.py` |
+| Operator Checklist & Hardware Guard | `.\.venv\Scripts\python.exe test_operator_checklist.py` |
+| Print Resilience, Watchdog & WAL | `.\.venv\Scripts\python.exe test_print_resilience.py` |
+| VPPCOE Paper Patterns & Preset Guard | `.\.venv\Scripts\python.exe test_paper_patterns.py` |
+| Randomness & `[check Noise]` Health Check | `.\.venv\Scripts\python.exe test_randomness_noise.py` |
+| Upload Pipeline Audit Suite | `.\.venv\Scripts\python.exe test_upload_pipeline_audit.py` |
+| Deduplication Engine Suite | `.\.venv\Scripts\python.exe test_dedup_engine.py` |
+| Multi-Layer Fingerprinting & Forensics | `.\.venv\Scripts\python.exe test_fingerprinting_forensics.py` |
 
 ---
 
 ## Deployment
 
-### Frontend (Vercel)
-Configured via `vercel.json` (`frontend/` build output `frontend/dist`):
-1. Import the GitHub repository into Vercel (Root Directory: `frontend`, Framework Preset: `Vite`, or use root `vercel.json`).
-2. Set environment variable `VITE_API_URL` to your deployed backend URL.
-
-### Backend (Render)
-Configured via `render.yaml` and `Procfile`:
-- **Build Command:** `pip install -r requirements.txt`
-- **Start Command:** `uvicorn server:app --host 0.0.0.0 --port $PORT`
+- **Cloud Backend (`deploy/Dockerfile`, `deploy/docker-compose.yml`, `render.yaml`):** Deploy `uvicorn backend.app.main:app` behind TLS reverse proxy (`deploy/nginx.conf`). Containers run non-root, `read_only`, `cap_drop: [ALL]`, `no-new-privileges`, with `/api/v1/health/live` healthchecks and `sync: false` secrets.
+- **Web Frontend (`vercel.json`):** Builds `frontend/` with `VITE_TARGET=web`, fail-closed `VITE_API_URL`, CSP, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, and HSTS.
+- **Windows Print Station (`desktop/`):** Tauri v2 Windows application spawning `station_agent/service_runner.py` over authenticated loopback IPC. See [`docs/DESKTOP.md`](docs/DESKTOP.md).
