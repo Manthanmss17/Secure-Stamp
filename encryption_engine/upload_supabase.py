@@ -50,45 +50,50 @@ def get_supabase_client():
 
 
 def get_existing_qids(client) -> set:
-    """Retrieves all currently uploaded question IDs for crash resumption."""
+    """Retrieves all currently uploaded question IDs using paginated .range() queries."""
+    qids = set()
+    page_size = 1000
+    offset = 0
     try:
-        response = client.table("questions").select("qid").execute()
-        if response.data:
-            return {r["qid"] for r in response.data if "qid" in r}
-        return set()
+        while True:
+            response = (
+                client.table("questions")
+                .select("qid")
+                .order("qid")
+                .range(offset, offset + page_size - 1)
+                .execute()
+            )
+            batch = response.data or []
+            for r in batch:
+                if "qid" in r and r["qid"] is not None:
+                    qids.add(int(r["qid"]))
+            if len(batch) < page_size:
+                break
+            offset += page_size
+        return qids
     except Exception as e:
         logger.warning("Could not query existing QIDs from Supabase: %s", e)
-        return set()
+        raise
 
 
 def upload_records(
     records: List[Dict[str, Any]],
-    skip_existing: bool = False
+    skip_existing: bool = False,
+    overwrite: bool = False,
 ) -> Dict[str, Any]:
     """
     Uploads list of encrypted records to Supabase 'questions' table.
-    Record format expected:
-    {
-        "qid": int,
-        "topic": str,
-        "difficulty": str,
-        "algo": "ML-KEM-768+AES-256-GCM",
-        "kem_ct": str (base64),
-        "nonce": str (base64),
-        "aes_ct": str (base64)
-    }
-
-    Table columns:
-    qid (int primary key), topic, difficulty, kem_ct, nonce, aes_ct
+    Insert-only by default (overwrite=False) so existing QIDs are never silently replaced.
     """
     client = get_supabase_client()
-    
+
     existing_qids = get_existing_qids(client) if skip_existing else set()
     if skip_existing:
         logger.info("Found %d existing records in vault. Resuming crash-safe upload.", len(existing_qids))
 
     uploaded_count = 0
     skipped_count = 0
+    failed_count = 0
 
     rows_to_upload = []
     for rec in records:
@@ -110,32 +115,45 @@ def upload_records(
 
     if rows_to_upload:
         try:
-            # High-speed batch upsert in chunks of 50
             chunk_size = 50
             for i in range(0, len(rows_to_upload), chunk_size):
                 chunk = rows_to_upload[i:i + chunk_size]
-                client.table("questions").upsert(chunk, on_conflict="qid").execute()
+                if overwrite:
+                    client.table("questions").upsert(chunk, on_conflict="qid").execute()
+                else:
+                    client.table("questions").insert(chunk).execute()
                 uploaded_count += len(chunk)
                 logger.info(
-                    "Batch uploaded %d encrypted question(s) to Supabase (QIDs %d..%d)",
+                    "Batch uploaded %d encrypted question(s) to Supabase (QIDs %s..%s)",
                     len(chunk), chunk[0]["qid"], chunk[-1]["qid"]
                 )
         except Exception as batch_err:
-            logger.warning("Batch upsert encountered note (%s); executing resilient individual upsert fallback", batch_err)
+            logger.warning("Batch write encountered note (%s); executing individual fallback", batch_err)
             for r in rows_to_upload:
                 try:
-                    client.table("questions").upsert(r, on_conflict="qid").execute()
+                    if overwrite:
+                        client.table("questions").upsert(r, on_conflict="qid").execute()
+                    else:
+                        client.table("questions").insert(r).execute()
                     uploaded_count += 1
                 except Exception as inner_err:
-                    logger.error("Failed to upload QID %d to Supabase: %s", r["qid"], inner_err)
+                    failed_count += 1
+                    logger.error("Failed to upload QID %s to Supabase: %s", r["qid"], inner_err)
 
-    # Cleanup client reference
     del client
     gc.collect()
 
+    if rows_to_upload and uploaded_count == 0:
+        status = "FAILED"
+    elif failed_count > 0:
+        status = "PARTIAL"
+    else:
+        status = "SUCCESS"
+
     return {
-        "status": "SUCCESS",
+        "status": status,
         "total": len(records),
         "uploaded": uploaded_count,
-        "skipped": skipped_count
+        "skipped": skipped_count,
+        "failed": failed_count,
     }

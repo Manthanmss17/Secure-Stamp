@@ -13,7 +13,7 @@ import json
 import base64
 import argparse
 import logging
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 # Enforce UTF-8 stdout encoding
 if hasattr(sys.stdout, "reconfigure"):
@@ -60,17 +60,18 @@ def load_public_key(keys_dir: str) -> bytes:
 def run_ingest(
     input_source: str,
     keys_dir: str,
-    qid_start: int = 1,
+    qid_start: Optional[int] = None,
     dry_run: bool = False,
-    skip_existing: bool = False
+    skip_existing: bool = False,
+    overwrite: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     Executes end-to-end ingestion pipeline:
     1. Loads questions via input_adapter.load_questions
     2. Loads ML-KEM-768 public key
-    3. Sequentially assigns integer QIDs and encrypts questions
+    3. Assigns non-overlapping sequential QIDs (auto-advancing past max existing QID on live upload)
     4. Purges plaintext statements from memory
-    5. Uploads to Supabase or logs sanitized summary on dry-run
+    5. Inserts into Supabase (insert-only by default) or logs sanitized summary on dry-run
     """
     logger.info("Starting SecureStamp Ingestion Engine | Source: '%s'", input_source)
 
@@ -80,7 +81,16 @@ def run_ingest(
         logger.error("No valid questions found to ingest from source: %s", input_source)
         return []
 
-    logger.info("Loaded %d questions for encryption. Assigning QIDs starting at %d...", len(questions), qid_start)
+    eff_qid_start = qid_start
+    if eff_qid_start is None:
+        if dry_run:
+            eff_qid_start = 1
+        else:
+            from upload_supabase import get_existing_qids, get_supabase_client
+            existing = get_existing_qids(get_supabase_client())
+            eff_qid_start = (max(existing) + 1) if existing else 1
+
+    logger.info("Loaded %d questions for encryption. Assigning QIDs starting at %d...", len(questions), eff_qid_start)
 
     # 2. Load Station Public Key (1184 bytes)
     pk_bytes = load_public_key(keys_dir)
@@ -88,7 +98,7 @@ def run_ingest(
 
     # 3. Encrypt each record
     encrypted_records: List[Dict[str, Any]] = []
-    current_qid = qid_start
+    current_qid = eff_qid_start
 
     for q in questions:
         record_to_encrypt = {
@@ -126,7 +136,7 @@ def run_ingest(
         print("=" * 70)
         print(f" Total Encrypted Records: {len(encrypted_records)}")
         print(f" Algorithm: ML-KEM-768 + AES-256-GCM")
-        print(f" QID Range: {qid_start} -> {current_qid - 1}")
+        print(f" QID Range: {eff_qid_start} -> {current_qid - 1}")
         print("\n First 3 Encrypted Ciphertext Records (Sanitized):")
         for rec in encrypted_records[:3]:
             print(json.dumps({
@@ -144,8 +154,10 @@ def run_ingest(
     # Live Supabase Upload
     logger.info("Uploading %d encrypted records to Supabase Vault...", len(encrypted_records))
     from upload_supabase import upload_records
-    res = upload_records(encrypted_records, skip_existing=skip_existing)
+    res = upload_records(encrypted_records, skip_existing=skip_existing, overwrite=overwrite)
     logger.info("Supabase Vault Ingestion Complete: %s", res)
+    if res.get("status") == "FAILED":
+        raise RuntimeError(f"Supabase Vault upload failed for all records: {res}")
 
     return encrypted_records
 
@@ -167,8 +179,8 @@ def main():
     parser.add_argument(
         "--qid-start",
         type=int,
-        default=1,
-        help="Starting sequential integer QID (default: 1)"
+        default=None,
+        help="Starting sequential integer QID (default: auto max(existing)+1 on live upload, 1 on dry-run)"
     )
     parser.add_argument(
         "--dry-run",
@@ -180,6 +192,11 @@ def main():
         action="store_true",
         help="Skip records whose QID already exists in Supabase table (crash resume)"
     )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Explicitly allow overwriting existing QIDs via upsert instead of insert-only"
+    )
     args = parser.parse_args()
 
     run_ingest(
@@ -187,7 +204,8 @@ def main():
         keys_dir=args.keys,
         qid_start=args.qid_start,
         dry_run=args.dry_run,
-        skip_existing=args.skip_existing
+        skip_existing=args.skip_existing,
+        overwrite=args.overwrite,
     )
 
 
