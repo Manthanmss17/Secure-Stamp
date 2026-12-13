@@ -870,24 +870,41 @@ def _ensure_rbac_sqlite_tables() -> None:
                 total_questions INTEGER NOT NULL,
                 difficulty_quota TEXT NOT NULL,
                 copies INTEGER NOT NULL DEFAULT 1,
+                paper_size TEXT DEFAULT 'A4',
                 operator_note TEXT NOT NULL DEFAULT '',
                 assigned_operator TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'pending',
                 signature TEXT NOT NULL,
+                signature_alg TEXT DEFAULT 'Ed25519',
+                provisioned_by TEXT,
+                not_before TEXT,
+                exp TEXT,
                 created_at TEXT NOT NULL,
                 completed_at TEXT,
                 blueprint_json TEXT,
                 pattern_id TEXT,
                 pattern_hash TEXT,
                 selected_qids_lock TEXT,
+                selected_qids_lock_digest TEXT,
                 locked_batch_id TEXT,
-                copies_confirmed INTEGER NOT NULL DEFAULT 0
+                copies_confirmed INTEGER NOT NULL DEFAULT 0,
+                idempotency_key TEXT
             )
             """
         )
         job_cols = {
             row[1] for row in conn.execute("PRAGMA table_info(print_jobs)").fetchall()
         }
+        if "paper_size" not in job_cols:
+            conn.execute("ALTER TABLE print_jobs ADD COLUMN paper_size TEXT DEFAULT 'A4'")
+        if "signature_alg" not in job_cols:
+            conn.execute("ALTER TABLE print_jobs ADD COLUMN signature_alg TEXT DEFAULT 'Ed25519'")
+        if "provisioned_by" not in job_cols:
+            conn.execute("ALTER TABLE print_jobs ADD COLUMN provisioned_by TEXT")
+        if "not_before" not in job_cols:
+            conn.execute("ALTER TABLE print_jobs ADD COLUMN not_before TEXT")
+        if "exp" not in job_cols:
+            conn.execute("ALTER TABLE print_jobs ADD COLUMN exp TEXT")
         if "blueprint_json" not in job_cols:
             conn.execute("ALTER TABLE print_jobs ADD COLUMN blueprint_json TEXT")
         if "pattern_id" not in job_cols:
@@ -896,10 +913,17 @@ def _ensure_rbac_sqlite_tables() -> None:
             conn.execute("ALTER TABLE print_jobs ADD COLUMN pattern_hash TEXT")
         if "selected_qids_lock" not in job_cols:
             conn.execute("ALTER TABLE print_jobs ADD COLUMN selected_qids_lock TEXT")
+        if "selected_qids_lock_digest" not in job_cols:
+            conn.execute("ALTER TABLE print_jobs ADD COLUMN selected_qids_lock_digest TEXT")
         if "locked_batch_id" not in job_cols:
             conn.execute("ALTER TABLE print_jobs ADD COLUMN locked_batch_id TEXT")
         if "copies_confirmed" not in job_cols:
             conn.execute("ALTER TABLE print_jobs ADD COLUMN copies_confirmed INTEGER NOT NULL DEFAULT 0")
+        if "idempotency_key" not in job_cols:
+            conn.execute("ALTER TABLE print_jobs ADD COLUMN idempotency_key TEXT")
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_print_jobs_idempotency_key ON print_jobs(idempotency_key) WHERE idempotency_key IS NOT NULL"
+        )
 
         bp_cols = {
             row[1] for row in conn.execute("PRAGMA table_info(paper_blueprints)").fetchall()
@@ -1255,8 +1279,19 @@ def _cache_job_locally(job_record: Dict[str, Any]) -> None:
     pat_hash = str(job_record.get("pattern_hash") or (_pattern_schema.canonical_pattern_hash(bp_obj) if isinstance(bp_obj, dict) else "") or "").strip() or None
     lock_obj = job_record.get("selected_qids_lock")
     lock_json_str = json.dumps(lock_obj) if isinstance(lock_obj, dict) else (str(lock_obj) if lock_obj else None)
+    lock_digest = str(
+        job_record.get("selected_qids_lock_digest")
+        or (_job_spec_mod.compute_selected_qids_lock_digest(lock_obj) if isinstance(lock_obj, dict) else "")
+        or ""
+    ).strip() or None
     locked_bid = str(job_record.get("locked_batch_id") or "").strip() or None
     copies_conf = int(job_record.get("copies_confirmed") or 0)
+    paper_sz = str(job_record.get("paper_size") or "").strip() or None
+    sig_alg = str(job_record.get("signature_alg") or "Ed25519").strip()
+    prov_by = str(job_record.get("provisioned_by") or "").strip() or None
+    nbf_val = str(job_record.get("not_before") or "").strip() or None
+    exp_val = str(job_record.get("exp") or "").strip() or None
+    idem_key = str(job_record.get("idempotency_key") or "").strip() or None
     conn = sqlite3.connect(VAULT_DB_PATH)
     try:
         jid = job_record["job_id"]
@@ -1264,16 +1299,26 @@ def _cache_job_locally(job_record: Dict[str, Any]) -> None:
             """
             INSERT OR REPLACE INTO print_jobs (
                 job_id, exam_title, topics, total_questions, difficulty_quota,
-                copies, operator_note, assigned_operator, status, signature, created_at, completed_at,
-                blueprint_json, pattern_id, pattern_hash, selected_qids_lock, locked_batch_id, copies_confirmed
+                copies, paper_size, operator_note, assigned_operator, status, signature, signature_alg,
+                provisioned_by, not_before, exp, created_at, completed_at,
+                blueprint_json, pattern_id, pattern_hash, selected_qids_lock,
+                selected_qids_lock_digest, locked_batch_id, copies_confirmed, idempotency_key
             ) VALUES (
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                ?, ?, ?, ?, ?, ?,
+                COALESCE(?, (SELECT paper_size FROM print_jobs WHERE job_id = ?), 'A4'),
+                ?, ?, ?, ?, ?,
+                COALESCE(?, (SELECT provisioned_by FROM print_jobs WHERE job_id = ?)),
+                COALESCE(?, (SELECT not_before FROM print_jobs WHERE job_id = ?)),
+                COALESCE(?, (SELECT exp FROM print_jobs WHERE job_id = ?)),
+                ?, ?,
                 COALESCE(?, (SELECT blueprint_json FROM print_jobs WHERE job_id = ?)),
                 COALESCE(?, (SELECT pattern_id FROM print_jobs WHERE job_id = ?)),
                 COALESCE(?, (SELECT pattern_hash FROM print_jobs WHERE job_id = ?)),
                 COALESCE(?, (SELECT selected_qids_lock FROM print_jobs WHERE job_id = ?)),
+                COALESCE(?, (SELECT selected_qids_lock_digest FROM print_jobs WHERE job_id = ?)),
                 COALESCE(?, (SELECT locked_batch_id FROM print_jobs WHERE job_id = ?)),
-                MAX(?, COALESCE((SELECT copies_confirmed FROM print_jobs WHERE job_id = ?), 0))
+                MAX(?, COALESCE((SELECT copies_confirmed FROM print_jobs WHERE job_id = ?), 0)),
+                COALESCE(?, (SELECT idempotency_key FROM print_jobs WHERE job_id = ?))
             )
             """,
             (
@@ -1283,18 +1328,25 @@ def _cache_job_locally(job_record: Dict[str, Any]) -> None:
                 int(job_record.get("total_questions") or 0),
                 json.dumps(quota),
                 max(1, int(job_record.get("copies") or 1)),
+                paper_sz, jid,
                 str(job_record.get("operator_note") or ""),
                 str(job_record.get("assigned_operator") or ""),
                 str(job_record.get("status") or "pending"),
                 str(job_record.get("signature") or ""),
+                sig_alg,
+                prov_by, jid,
+                nbf_val, jid,
+                exp_val, jid,
                 str(job_record.get("created_at") or ""),
                 job_record.get("completed_at"),
                 bp_json_str, jid,
                 pat_id, jid,
                 pat_hash, jid,
                 lock_json_str, jid,
+                lock_digest, jid,
                 locked_bid, jid,
                 copies_conf, jid,
+                idem_key, jid,
             ),
         )
         conn.commit()
@@ -2544,10 +2596,11 @@ def _attach_job_blueprint_fallback(job_dict: Dict[str, Any]) -> Dict[str, Any]:
         job_dict["pattern_blueprint"] = bp_found
         if not job_dict.get("pattern_id") and bp_found.get("pattern_id"):
             job_dict["pattern_id"] = bp_found["pattern_id"]
-        try:
-            job_dict["pattern_hash"] = _pattern_schema.canonical_pattern_hash(bp_found)
-        except Exception:
-            pass
+        if not job_dict.get("pattern_hash"):
+            try:
+                job_dict["pattern_hash"] = _pattern_schema.canonical_pattern_hash(bp_found)
+            except Exception:
+                pass
     return job_dict
 
 
@@ -2596,18 +2649,33 @@ def _deserialize_print_job(row: Dict[str, Any]) -> Dict[str, Any]:
         job_dict["pattern_id"] = str(row["pattern_id"]).strip()
     if row.get("pattern_hash"):
         job_dict["pattern_hash"] = str(row["pattern_hash"]).strip()
+    if row.get("provisioned_by"):
+        job_dict["provisioned_by"] = str(row["provisioned_by"]).strip()
+    if row.get("not_before"):
+        job_dict["not_before"] = str(row["not_before"]).strip()
+    if row.get("exp"):
+        job_dict["exp"] = str(row["exp"]).strip()
+    if row.get("signature_alg"):
+        job_dict["signature_alg"] = str(row["signature_alg"]).strip()
     if isinstance(bp_raw, dict):
         job_dict["blueprint"] = bp_raw
         job_dict["pattern_blueprint"] = bp_raw
     if isinstance(lock_raw, dict):
         job_dict["selected_qids_lock"] = lock_raw
+    if row.get("selected_qids_lock_digest"):
+        job_dict["selected_qids_lock_digest"] = str(row["selected_qids_lock_digest"]).strip()
     if row.get("locked_batch_id"):
         job_dict["locked_batch_id"] = str(row["locked_batch_id"]).strip()
+    if row.get("idempotency_key"):
+        job_dict["idempotency_key"] = str(row["idempotency_key"]).strip()
     job_dict["copies_confirmed"] = max(0, int(row.get("copies_confirmed") or 0))
     _attach_job_blueprint_fallback(job_dict)
     bp_resolved = job_dict.get("pattern_blueprint") or job_dict.get("blueprint") or {}
     bp_meta_r = (bp_resolved.get("exam_metadata") if isinstance(bp_resolved, dict) else None) or {}
-    job_dict["paper_size"] = _pattern_schema.normalize_paper_size(bp_meta_r.get("paper_layout_standard"))
+    if row.get("paper_size"):
+        job_dict["paper_size"] = _pattern_schema.normalize_paper_size(row.get("paper_size"))
+    else:
+        job_dict["paper_size"] = _pattern_schema.normalize_paper_size(bp_meta_r.get("paper_layout_standard"))
     signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip()
     job_dict["signature_valid"] = bool(signing_key and _job_spec_mod.verify_job_hmac(job_dict, signing_key))
     return job_dict
@@ -2625,7 +2693,7 @@ def _db_insert_print_job(job_record: Dict[str, Any]) -> Dict[str, Any]:
     if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_jobs", False):
         sb_payload = {
             k: v for k, v in job_record.items()
-            if k not in ("blueprint", "pattern_blueprint", "pattern_id", "pattern_hash")
+            if k not in ("blueprint", "pattern_blueprint", "signature_valid")
         }
         if isinstance(bp_active, dict):
             sb_payload["blueprint_json"] = bp_active
@@ -2636,8 +2704,14 @@ def _db_insert_print_job(job_record: Dict[str, Any]) -> Dict[str, Any]:
             return job_record
         except Exception as e:
             err_s = str(e)
-            if "blueprint_json" in err_s or "PGRST204" in err_s or "42703" in err_s:
-                core_payload = {k: v for k, v in sb_payload.items() if k != "blueprint_json"}
+            if "42703" in err_s or "PGRST204" in err_s or "column" in err_s.lower():
+                ext_cols = {
+                    "blueprint_json", "pattern_id", "pattern_hash", "paper_size",
+                    "provisioned_by", "not_before", "exp", "signature_alg",
+                    "selected_qids_lock", "selected_qids_lock_digest",
+                    "locked_batch_id", "copies_confirmed", "idempotency_key",
+                }
+                core_payload = {k: v for k, v in sb_payload.items() if k not in ext_cols}
                 try:
                     sb.table("print_jobs").insert(core_payload).execute()
                     if isinstance(bp_active, dict):
@@ -3029,46 +3103,92 @@ def _db_lock_job_for_printing(
     job_id: str,
     selected_qids_lock: Dict[str, Any],
     locked_batch_id: str,
+    idempotency_key: Optional[str] = None,
 ) -> None:
     """
-    Phase 1 of Two-Phase Print Lifecycle:
-    Transitions job status to PRINTING_IN_PROGRESS and persists HMAC-signed selected_qids_lock
-    + locked_batch_id before physical GDI streaming starts (never persists plaintext/PDF).
+    Phase 1 of Two-Phase Print Lifecycle (U5 server-side single-use state machine):
+    Atomically transitions job pending -> PRINTING_IN_PROGRESS using BEGIN IMMEDIATE,
+    persists selected_qids_lock + digest + locked_batch_id, and re-signs Ed25519 job signature.
     """
     _ensure_rbac_sqlite_tables()
+    pre_job = _db_get_print_job(job_id)
+    if pre_job is None:
+        raise HTTPException(status_code=404, detail=f"Print job '{job_id}' not found.")
+
     lock_str = json.dumps(selected_qids_lock)
-    conn = sqlite3.connect(VAULT_DB_PATH)
+    lock_digest = _job_spec_mod.compute_selected_qids_lock_digest(selected_qids_lock)
+    clean_idem = str(idempotency_key or "").strip() or None
+    signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip()
+    if not signing_key:
+        raise HTTPException(status_code=500, detail="JOB_SIGNING_KEY environment variable is not configured.")
+
+    job_obj = dict(pre_job)
+    job_obj["selected_qids_lock"] = selected_qids_lock
+    if lock_digest:
+        job_obj["selected_qids_lock_digest"] = lock_digest
+    job_obj["locked_batch_id"] = str(locked_batch_id)
+    new_sig = _job_spec_mod.compute_job_hmac(job_obj, signing_key)
+
+    conn = sqlite3.connect(VAULT_DB_PATH, isolation_level=None)
+    conn.row_factory = sqlite3.Row
     try:
-        conn.execute(
-            """
-            UPDATE print_jobs
-            SET status = 'PRINTING_IN_PROGRESS',
-                selected_qids_lock = ?,
-                locked_batch_id = ?,
-                copies_confirmed = 0
-            WHERE job_id = ?
-            """,
-            (lock_str, str(locked_batch_id), job_id),
-        )
-        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT status FROM print_jobs WHERE job_id = ?", (job_id,)).fetchone()
+        if row is None:
+            conn.execute("ROLLBACK")
+            raise HTTPException(status_code=404, detail=f"Print job '{job_id}' not found.")
+        cur_status = str(row["status"] or "pending")
+        if cur_status != "pending":
+            conn.execute("ROLLBACK")
+            raise HTTPException(status_code=409, detail=f"Print job '{job_id}' is already {cur_status} and locked.")
+
+        try:
+            cur = conn.execute(
+                """
+                UPDATE print_jobs
+                SET status = 'PRINTING_IN_PROGRESS',
+                    selected_qids_lock = ?,
+                    selected_qids_lock_digest = ?,
+                    locked_batch_id = ?,
+                    copies_confirmed = 0,
+                    idempotency_key = COALESCE(?, idempotency_key),
+                    signature = ?
+                WHERE job_id = ? AND status = 'pending'
+                """,
+                (lock_str, lock_digest, str(locked_batch_id), clean_idem, new_sig, job_id),
+            )
+        except sqlite3.IntegrityError:
+            conn.execute("ROLLBACK")
+            raise HTTPException(status_code=409, detail=f"Duplicate idempotency_key or already locked job '{job_id}'.")
+        if cur.rowcount != 1:
+            conn.execute("ROLLBACK")
+            raise HTTPException(status_code=409, detail=f"Print job '{job_id}' is already locked or completed.")
+        conn.execute("COMMIT")
     finally:
         conn.close()
 
     sb = _create_supabase_client()
     if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("print_jobs", False):
+        sb_upd: Dict[str, Any] = {
+            "status": "PRINTING_IN_PROGRESS",
+            "selected_qids_lock": selected_qids_lock,
+            "selected_qids_lock_digest": lock_digest,
+            "locked_batch_id": str(locked_batch_id),
+            "copies_confirmed": 0,
+            "signature": new_sig,
+        }
+        if clean_idem:
+            sb_upd["idempotency_key"] = clean_idem
         try:
-            sb.table("print_jobs").update({
-                "status": "PRINTING_IN_PROGRESS",
-                "selected_qids_lock": selected_qids_lock,
-                "locked_batch_id": str(locked_batch_id),
-                "copies_confirmed": 0,
-            }).eq("job_id", job_id).execute()
+            sb.table("print_jobs").update(sb_upd).eq("job_id", job_id).execute()
             _record_supabase_ok()
         except Exception as e:
             err_s = str(e)
             if "selected_qids_lock" in err_s or "42703" in err_s or "PGRST204" in err_s:
                 try:
-                    sb.table("print_jobs").update({"status": "PRINTING_IN_PROGRESS"}).eq("job_id", job_id).execute()
+                    sb.table("print_jobs").update(
+                        {"status": "PRINTING_IN_PROGRESS", "signature": new_sig}
+                    ).eq("job_id", job_id).execute()
                 except Exception:
                     pass
             else:
@@ -3115,19 +3235,20 @@ def _db_mark_print_job_completed(job_id: str, completed_at: str, copies_confirme
                 _record_supabase_err("print_jobs", e)
 
     _ensure_rbac_sqlite_tables()
-    conn = sqlite3.connect(VAULT_DB_PATH)
+    conn = sqlite3.connect(VAULT_DB_PATH, isolation_level=None)
     try:
+        conn.execute("BEGIN IMMEDIATE")
         if copies_confirmed is not None:
             conn.execute(
-                "UPDATE print_jobs SET status = 'completed', completed_at = ?, copies_confirmed = ? WHERE job_id = ?",
+                "UPDATE print_jobs SET status = 'completed', completed_at = ?, copies_confirmed = ? WHERE job_id = ? AND status IN ('PRINTING_IN_PROGRESS', 'pending')",
                 (completed_at, int(copies_confirmed), job_id),
             )
         else:
             conn.execute(
-                "UPDATE print_jobs SET status = 'completed', completed_at = ? WHERE job_id = ?",
+                "UPDATE print_jobs SET status = 'completed', completed_at = ? WHERE job_id = ? AND status IN ('PRINTING_IN_PROGRESS', 'pending')",
                 (completed_at, job_id),
             )
-        conn.commit()
+        conn.execute("COMMIT")
     finally:
         conn.close()
 
@@ -5164,6 +5285,7 @@ class OperatorPrintConfirmRequest(BaseModel):
     send_flush_page_after: bool = True
     async_stream: bool = False
     station_id: Optional[str] = None
+    idempotency_key: Optional[str] = None
 
 
 class OperatorPreflightRequest(BaseModel):
@@ -5807,6 +5929,7 @@ def _validate_and_unwrap_operator_job(
         raise HTTPException(status_code=403, detail="Print job HMAC-SHA256 verification failed: potential DB tampering.")
 
     try:
+        _jv.validate_job_time_bounds(job)
         _jv.validate_difficulty_quota(job)
         if int(job.get("copies", 0)) < 1:
             raise _jv.JobVerificationError("copies must be >= 1")
@@ -6630,7 +6753,12 @@ def execute_operator_print_job(
                 fingerprint_id=fp_rec["fingerprint_id"],
                 signing_key=signing_key,
             )
-            _db_lock_job_for_printing(job_id, qids_lock, batch_rec["batch_id"])
+            _db_lock_job_for_printing(
+                job_id,
+                qids_lock,
+                batch_rec["batch_id"],
+                idempotency_key=req.idempotency_key,
+            )
 
         try:
             eff_printer_id = (req.printer_name or batch_rec.get("printer_id") or "").strip()
@@ -9242,7 +9370,7 @@ def get_institute_audit_logs(
 
 @app.get("/api/v1/institute-admin/audit-logs/verify")
 def verify_institute_audit_chain(_admin: Dict[str, Any] = Depends(require_institute_admin)):
-    """Executes audit_log.verify_audit_log() across stored local hash-chain entries."""
+    """Executes fail-closed local + cloud audit chain & HMAC verification."""
     import audit_log as _al
 
     log_path = _al.DEFAULT_AUDIT_LOG_PATH
@@ -9252,12 +9380,22 @@ def verify_institute_audit_chain(_admin: Dict[str, Any] = Depends(require_instit
             total_entries = sum(1 for ln in fh if ln.strip())
 
     try:
-        _al.verify_audit_log(log_path)
+        _al.verify_audit_log(log_path, fail_on_missing=True)
+        cloud_res = _al.verify_cloud_audit_logs()
+        if cloud_res.get("checked") and not cloud_res.get("valid"):
+            return {
+                "valid": False,
+                "total_entries": total_entries,
+                "broken_index": cloud_res.get("broken_index") or 1,
+                "detail": str(cloud_res.get("detail") or "Cloud audit chain verification failed."),
+                "cloud_verification": cloud_res,
+            }
         return {
             "valid": True,
             "total_entries": total_entries,
             "broken_index": None,
             "detail": f"Chain Verified ({total_entries} Entries, 0 Tampered)",
+            "cloud_verification": cloud_res,
         }
     except ValueError as err:
         m = re.search(r"at line (\d+)", str(err))

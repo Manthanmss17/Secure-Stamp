@@ -1,182 +1,263 @@
 """
 Module: audit_log.py
 Project: SecureStamp - Zero-Trust Ephemeral Post-Quantum Exam Ecosystem
-Role: Tamper-evident, hash-chained local audit logger.
-      Writes JSONL records where every record cryptographically binds the
-      SHA-256 hash of the previous record, ensuring tamper-evidence.
+Role: Keyed HMAC-SHA256 hash-chained local JSONL + head-anchored audit ledger
+      with cross-platform file locking, fsync, Supabase cloud mirroring/verification,
+      and fail-closed missing/corrupt/truncated log detection (A-01, A-02).
 """
 
-import os
-import sys
-import json
-import hashlib
 import datetime
-from typing import Any, Dict, Optional
+import hashlib
+import hmac
+import json
+import logging
+import os
+import threading
+from contextlib import contextmanager
+from typing import Any, Dict, List, Optional, Tuple
 
-# Enforce UTF-8 stdout encoding
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+import security_config as _sec_cfg
+
+try:
+    import fcntl as _fcntl
+except ImportError:
+    _fcntl = None
+
+try:
+    import msvcrt as _msvcrt
+except ImportError:
+    _msvcrt = None
+
+logger = logging.getLogger("securestamp.audit_log")
 
 DEFAULT_AUDIT_LOG_PATH = "./local_audit_log.jsonl"
-GENESIS_HASH = "0000000000000000000000000000000000000000000000000000000000000000"
-LAST_AUDIT_SYNC_ERROR: Optional[str] = None
+GENESIS_HASH = "0" * 64
+_APPEND_THREAD_LOCK = threading.RLock()
 
 
-def _get_supabase_client():
-    """Returns a configured Supabase client when SUPABASE_URL and key are present, else None."""
-    try:
-        from dotenv import load_dotenv
-        load_dotenv()
-    except Exception:
-        pass
-    url = (os.environ.get("SUPABASE_URL") or "").strip()
-    key = (
-        os.environ.get("SUPABASE_SERVICE_KEY")
-        or os.environ.get("SUPABASE_KEY")
-        or os.environ.get("SUPABASE_ANON_KEY")
-        or ""
-    ).strip()
-    if not url or not key:
-        return None
-    try:
-        from supabase import create_client
-        return create_client(url, key)
-    except Exception as e:
-        print(f"[SUPABASE SYNC ERROR] audit_logs client init: {e}")
-        return None
+def _head_anchor_path(log_path: str) -> str:
+    return f"{log_path}.head.json"
 
 
-def get_audit_sync_status() -> Dict[str, Any]:
-    return {
-        "storage_backend": "supabase" if (_get_supabase_client() is not None and LAST_AUDIT_SYNC_ERROR is None) else "local_sqlite",
-        "sync_error": LAST_AUDIT_SYNC_ERROR,
-    }
+def _compute_entry_hash(prev_hash: str, entry_without_hashes: Dict[str, Any]) -> str:
+    payload_str = json.dumps(entry_without_hashes, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    hasher = hashlib.sha256()
+    hasher.update(prev_hash.encode("utf-8"))
+    hasher.update(payload_str.encode("utf-8"))
+    return hasher.hexdigest()
+
+
+def _get_audit_hmac_key() -> bytes:
+    secret = _sec_cfg.get_audit_signing_key()
+    return secret.encode("utf-8")
+
+
+def _compute_entry_hmac(entry: Dict[str, Any], key: bytes) -> str:
+    canonical = json.dumps(
+        {
+            "seq": int(entry.get("seq") or 0),
+            "timestamp": str(entry.get("timestamp") or ""),
+            "event": str(entry.get("event") or ""),
+            "details": entry.get("details") if isinstance(entry.get("details"), dict) else {},
+            "prev_hash": str(entry.get("prev_hash") or ""),
+            "entry_hash": str(entry.get("entry_hash") or ""),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return hmac.new(key, canonical, hashlib.sha256).hexdigest()
+
+
+def _compute_head_hmac(last_seq: int, last_entry_hash: str, key: bytes) -> str:
+    msg = json.dumps(
+        {"last_seq": int(last_seq), "last_entry_hash": str(last_entry_hash)},
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hmac.new(key, msg, hashlib.sha256).hexdigest()
+
+
+@contextmanager
+def _audit_file_lock(log_path: str):
+    parent = os.path.dirname(os.path.abspath(log_path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    lock_path = f"{log_path}.lock"
+    with _APPEND_THREAD_LOCK:
+        lf = open(lock_path, "a+", encoding="utf-8")
+        try:
+            if _fcntl is not None:
+                _fcntl.flock(lf.fileno(), _fcntl.LOCK_EX)
+            elif _msvcrt is not None:
+                try:
+                    lf.seek(0)
+                    _msvcrt.locking(lf.fileno(), _msvcrt.LK_LOCK, 1)
+                except OSError:
+                    pass
+            yield
+        finally:
+            try:
+                if _fcntl is not None:
+                    _fcntl.flock(lf.fileno(), _fcntl.LOCK_UN)
+                elif _msvcrt is not None:
+                    try:
+                        lf.seek(0)
+                        _msvcrt.locking(lf.fileno(), _msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+            finally:
+                lf.close()
+
+
+def _read_existing_entries(log_path: str) -> List[Dict[str, Any]]:
+    if not os.path.exists(log_path):
+        return []
+    entries: List[Dict[str, Any]] = []
+    with open(log_path, "r", encoding="utf-8") as fh:
+        for idx, raw_line in enumerate(fh, start=1):
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            try:
+                entries.append(json.loads(stripped))
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Corrupted audit log JSON at line {idx}: {exc}") from exc
+    return entries
 
 
 def get_last_entry_hash(log_path: Optional[str] = None) -> str:
     """
-    Reads the last line of the audit log file and returns its entry_hash.
-    If the file does not exist or is empty, returns GENESIS_HASH.
+    Fail-closed read of the last entry hash (never silently resets to GENESIS_HASH
+    on unreadable or corrupted JSONL).
     """
-    log_path = log_path or DEFAULT_AUDIT_LOG_PATH
-    if not os.path.exists(log_path) or os.path.getsize(log_path) == 0:
+    target_path = log_path or DEFAULT_AUDIT_LOG_PATH
+    if not os.path.exists(target_path):
         return GENESIS_HASH
+    entries = _read_existing_entries(target_path)
+    if not entries:
+        return GENESIS_HASH
+    last = entries[-1]
+    if not isinstance(last, dict) or not last.get("entry_hash"):
+        raise ValueError("Corrupted audit log tail entry missing 'entry_hash'.")
+    return str(last["entry_hash"])
 
+
+def _get_supabase_client() -> Optional[Any]:
+    url = os.environ.get("SUPABASE_URL", "").strip()
+    key = (
+        os.environ.get("SUPABASE_SERVICE_KEY", "").strip()
+        or os.environ.get("SUPABASE_KEY", "").strip()
+    )
+    if not url or not key:
+        return None
+    if url.startswith("mock") or key.startswith("mock"):
+        return None
     try:
-        with open(log_path, "r", encoding="utf-8") as f:
-            lines = [l.strip() for l in f.readlines() if l.strip()]
-            if not lines:
-                return GENESIS_HASH
-            last_record = json.loads(lines[-1])
-            return last_record.get("entry_hash", GENESIS_HASH)
+        from supabase import create_client
+        return create_client(url, key)
     except Exception:
-        return GENESIS_HASH
+        return None
+
+
+def _sync_audit_entry_to_supabase(entry: Dict[str, Any]) -> None:
+    sb = _get_supabase_client()
+    if sb is None:
+        return
+    try:
+        details = entry.get("details") if isinstance(entry.get("details"), dict) else {}
+        job_id = details.get("job_id")
+        actor = details.get("user_id") or details.get("actor") or details.get("operator") or "SYSTEM"
+        payload = {
+            "event_type": entry.get("event", "UNKNOWN"),
+            "job_id": str(job_id) if job_id else None,
+            "actor": str(actor),
+            "details": {
+                **details,
+                "_seq": int(entry.get("seq") or 0),
+                "_entry_hmac": entry.get("entry_hmac"),
+                "_audit_timestamp": entry.get("timestamp"),
+            },
+            "entry_hash": entry.get("entry_hash", ""),
+            "prev_hash": entry.get("prev_hash", GENESIS_HASH),
+            "entry_hmac": entry.get("entry_hmac", ""),
+            "seq": int(entry.get("seq") or 0),
+            "created_at": entry.get("timestamp"),
+        }
+        try:
+            sb.table("audit_logs").insert(payload).execute()
+        except Exception as col_err:
+            err_s = str(col_err)
+            if "entry_hmac" in err_s or "seq" in err_s or "PGRST204" in err_s or "42703" in err_s:
+                core = {k: v for k, v in payload.items() if k not in ("entry_hmac", "seq")}
+                sb.table("audit_logs").insert(core).execute()
+            else:
+                raise
+    except Exception as exc:
+        logger.warning("Failed syncing audit event to Supabase public.audit_logs: %s", exc)
 
 
 def append_audit_event(
     event_type: str,
     details: Dict[str, Any],
-    log_path: Optional[str] = None
+    log_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Appends a new hash-chained audit event to Supabase public.audit_logs (when configured)
-    and mirrors locally to the JSONL audit log file.
-
-    Security Rule: details must NEVER contain secret key bytes or private credentials.
+    Append a keyed HMAC-signed, hash-chained audit entry atomically (locked + fsync'd),
+    update the signed chain-head anchor, and mirror to Supabase ``public.audit_logs``.
     """
-    global LAST_AUDIT_SYNC_ERROR
-    explicit_custom_path = log_path is not None or DEFAULT_AUDIT_LOG_PATH != "./local_audit_log.jsonl"
-    log_path = log_path or DEFAULT_AUDIT_LOG_PATH
-    prev_hash = get_last_entry_hash(log_path)
-    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    target_path = log_path or DEFAULT_AUDIT_LOG_PATH
+    if not isinstance(details, dict):
+        details = {"raw": str(details)}
 
-    record_content = {
-        "prev_hash": prev_hash,
-        "timestamp": now_iso,
-        "event": event_type,
-        "details": details
-    }
+    key = _get_audit_hmac_key()
+    with _audit_file_lock(target_path):
+        existing = _read_existing_entries(target_path)
+        prev_hash = str(existing[-1]["entry_hash"]) if existing else GENESIS_HASH
+        next_seq = len(existing) + 1
+        timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
-    # Canonical JSON string for hashing
-    canonical_str = json.dumps(record_content, sort_keys=True)
-    entry_hash = hashlib.sha256(canonical_str.encode("utf-8")).hexdigest()
+        entry_core = {
+            "seq": next_seq,
+            "timestamp": timestamp,
+            "event": event_type,
+            "details": details,
+        }
+        entry_hash = _compute_entry_hash(prev_hash, entry_core)
+        entry = {
+            **entry_core,
+            "prev_hash": prev_hash,
+            "entry_hash": entry_hash,
+        }
+        entry["entry_hmac"] = _compute_entry_hmac(entry, key)
 
-    full_record = dict(record_content)
-    full_record["entry_hash"] = entry_hash
-
-    # Atomic local append (cache/backup)
-    with open(log_path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(full_record) + "\n")
-
-    # Cloud-first audit log sync (skipped only when isolated tests pass temp log paths)
-    if not explicit_custom_path:
-        sb = _get_supabase_client()
-        if sb is not None:
+        with open(target_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, sort_keys=True, ensure_ascii=False) + "\n")
+            fh.flush()
             try:
-                job_id_val = details.get("job_id") if isinstance(details, dict) else None
-                actor_val = (
-                    details.get("operator")
-                    or details.get("actor")
-                    or details.get("user_id")
-                    or details.get("rearmed_by")
-                ) if isinstance(details, dict) else None
-                sb.table("audit_logs").insert({
-                    "event_type": event_type,
-                    "job_id": str(job_id_val) if job_id_val else None,
-                    "actor": str(actor_val) if actor_val else None,
-                    "details": details if isinstance(details, dict) else {"value": details},
-                    "entry_hash": entry_hash,
-                    "prev_hash": prev_hash,
-                    "created_at": now_iso,
-                }).execute()
-                LAST_AUDIT_SYNC_ERROR = None
-            except Exception as e:
-                LAST_AUDIT_SYNC_ERROR = str(e)
-                print(f"[SUPABASE SYNC ERROR] audit_logs: {e}")
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
 
-    return full_record
+        anchor = {
+            "last_seq": next_seq,
+            "last_entry_hash": entry_hash,
+            "head_hmac": _compute_head_hmac(next_seq, entry_hash, key),
+            "updated_at": timestamp,
+        }
+        anchor_path = _head_anchor_path(target_path)
+        tmp_anchor = f"{anchor_path}.tmp"
+        with open(tmp_anchor, "w", encoding="utf-8") as afh:
+            json.dump(anchor, afh, sort_keys=True, indent=2)
+            afh.flush()
+            try:
+                os.fsync(afh.fileno())
+            except OSError:
+                pass
+        os.replace(tmp_anchor, anchor_path)
 
-
-def verify_audit_log(log_path: Optional[str] = None) -> bool:
-    """
-    Verifies cryptographic integrity of the entire audit log chain.
-    Returns True if 100% valid, raises ValueError if tampered.
-    """
-    log_path = log_path or DEFAULT_AUDIT_LOG_PATH
-    if not os.path.exists(log_path):
-        return True
-
-    expected_prev = GENESIS_HASH
-    with open(log_path, "r", encoding="utf-8") as f:
-        for line_num, line in enumerate(f, 1):
-            line = line.strip()
-            if not line:
-                continue
-            rec = json.loads(line)
-            actual_prev = rec.get("prev_hash")
-            if actual_prev != expected_prev:
-                raise ValueError(
-                    f"Audit log broken at line {line_num}: prev_hash mismatch! "
-                    f"Expected {expected_prev}, got {actual_prev}"
-                )
-
-            entry_hash = rec.get("entry_hash")
-            content = {
-                "prev_hash": rec["prev_hash"],
-                "timestamp": rec["timestamp"],
-                "event": rec["event"],
-                "details": rec["details"]
-            }
-            computed_hash = hashlib.sha256(json.dumps(content, sort_keys=True).encode("utf-8")).hexdigest()
-            if computed_hash != entry_hash:
-                raise ValueError(
-                    f"Audit log broken at line {line_num}: entry_hash mismatch! "
-                    f"Computed {computed_hash}, got {entry_hash}"
-                )
-
-            expected_prev = entry_hash
-
-    return True
+    _sync_audit_entry_to_supabase(entry)
+    return entry
 
 
 def has_seed_commitment(
@@ -184,110 +265,230 @@ def has_seed_commitment(
     log_path: Optional[str] = None,
 ) -> bool:
     """
-    Seed Replay Guard helper: checks whether a given SHA-256 seed commitment
-    has already been recorded in Supabase audit_logs or the local hash-chained audit log.
+    Seed-Replay Guard across local log and paginated Supabase ``public.audit_logs``
+    (no 500-row cap).
     """
-    explicit_custom_path = log_path is not None or DEFAULT_AUDIT_LOG_PATH != "./local_audit_log.jsonl"
-    log_path = log_path or DEFAULT_AUDIT_LOG_PATH
-    target = (seed_commitment or "").strip().lower()
+    target_path = log_path or DEFAULT_AUDIT_LOG_PATH
+    target = str(seed_commitment or "").strip().lower()
     if not target:
         return False
 
-    if not explicit_custom_path:
-        sb = _get_supabase_client()
-        if sb is not None:
-            try:
-                res = sb.table("audit_logs").select("details").order("id", desc=True).limit(500).execute()
-                for row in (res.data or []):
-                    details = row.get("details") or {}
+    if os.path.exists(target_path):
+        try:
+            with open(target_path, "r", encoding="utf-8") as fh:
+                for raw_line in fh:
+                    line = raw_line.strip()
+                    if not line or target not in line.lower():
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    details = rec.get("details") or {}
                     if str(details.get("seed_commitment") or "").strip().lower() == target:
                         return True
-                    bucket_commits = details.get("bucket_commitments") or {}
-                    if isinstance(bucket_commits, dict):
-                        for c_val in bucket_commits.values():
-                            if str(c_val or "").strip().lower() == target:
-                                return True
-            except Exception as e:
-                print(f"[SUPABASE SYNC ERROR] audit_logs replay check: {e}")
+        except Exception as exc:
+            raise RuntimeError(f"Failed inspecting local audit log for seed replay guard: {exc}") from exc
 
-    if not os.path.exists(log_path):
-        return False
-
-    try:
-        with open(log_path, "r", encoding="utf-8") as f:
-            for line in f:
-                s = line.strip()
-                if not s:
-                    continue
-                try:
-                    rec = json.loads(s)
-                except Exception:
-                    continue
-                details = rec.get("details") or {}
-                if str(details.get("seed_commitment") or "").strip().lower() == target:
-                    return True
-                bucket_commits = details.get("bucket_commitments") or {}
-                if isinstance(bucket_commits, dict):
-                    for c_val in bucket_commits.values():
-                        if str(c_val or "").strip().lower() == target:
-                            return True
-    except Exception:
-        return False
-    return False
-
-
-def fetch_cloud_audit_logs(
-    limit: int = 50,
-    log_path: Optional[str] = None,
-) -> tuple[list[Dict[str, Any]], str, Optional[str]]:
-    """
-    Reads tamper-evident audit logs from Supabase public.audit_logs first,
-    falling back to local JSONL file if Supabase is unconfigured or errors.
-    Returns (entries_list, storage_backend, sync_error).
-    """
-    global LAST_AUDIT_SYNC_ERROR
-    eff_limit = max(1, min(int(limit or 50), 500))
     sb = _get_supabase_client()
     if sb is not None:
         try:
-            res = (
-                sb.table("audit_logs")
-                .select("id,event_type,job_id,actor,details,entry_hash,prev_hash,created_at")
-                .order("id", desc=True)
-                .limit(eff_limit)
-                .execute()
+            page_size = 1000
+            offset = 0
+            while True:
+                res = (
+                    sb.table("audit_logs")
+                    .select("details")
+                    .order("id", desc=True)
+                    .range(offset, offset + page_size - 1)
+                    .execute()
+                )
+                rows = res.data or []
+                for row in rows:
+                    det = row.get("details")
+                    if isinstance(det, dict) and str(det.get("seed_commitment") or "").strip().lower() == target:
+                        return True
+                if len(rows) < page_size:
+                    break
+                offset += page_size
+        except Exception as exc:
+            logger.warning("Supabase seed_commitment check note: %s", exc)
+
+    return False
+
+
+def verify_audit_log(
+    log_path: Optional[str] = None,
+    *,
+    fail_on_missing: bool = True,
+) -> bool:
+    """
+    Fail-closed verification of local JSONL hash chain, keyed HMAC tags, and
+    signed head-anchor (detects modification, deletion, reordering, and truncation).
+    """
+    target_path = log_path or DEFAULT_AUDIT_LOG_PATH
+    if not os.path.exists(target_path):
+        if fail_on_missing:
+            raise ValueError(f"Audit log file missing at '{target_path}' (fail-closed).")
+        return False
+
+    entries = _read_existing_entries(target_path)
+    if not entries:
+        raise ValueError(f"Audit log file at '{target_path}' is empty (fail-closed).")
+
+    key = _get_audit_hmac_key()
+    expected_prev = GENESIS_HASH
+    for idx, entry in enumerate(entries, start=1):
+        if entry.get("prev_hash") != expected_prev:
+            raise ValueError(
+                f"Audit log broken at line {idx}: prev_hash mismatch! "
+                f"Expected {expected_prev}, got {entry.get('prev_hash')}"
             )
-            rows = list(reversed(res.data or []))
-            entries = [
-                {
+        core: Dict[str, Any] = {
+            "timestamp": entry.get("timestamp"),
+            "event": entry.get("event"),
+            "details": entry.get("details"),
+        }
+        if "seq" in entry:
+            core["seq"] = entry["seq"]
+        recomputed = _compute_entry_hash(expected_prev, core)
+        if not hmac.compare_digest(recomputed, str(entry.get("entry_hash") or "")):
+            raise ValueError(
+                f"Audit log tampered at line {idx}: entry_hash mismatch! "
+                f"Expected {recomputed}, got {entry.get('entry_hash')}"
+            )
+        if not entry.get("entry_hmac"):
+            raise ValueError(f"Audit log entry at line {idx} is missing keyed 'entry_hmac'.")
+        expected_hmac = _compute_entry_hmac(entry, key)
+        if not hmac.compare_digest(expected_hmac, str(entry.get("entry_hmac") or "")):
+            raise ValueError(f"Audit log tampered at line {idx}: entry_hmac signature mismatch!")
+        expected_prev = str(entry["entry_hash"])
+
+    anchor_path = _head_anchor_path(target_path)
+    if os.path.exists(anchor_path):
+        try:
+            with open(anchor_path, "r", encoding="utf-8") as afh:
+                anchor = json.load(afh)
+            exp_anchor_hmac = _compute_head_hmac(int(anchor["last_seq"]), str(anchor["last_entry_hash"]), key)
+            if not hmac.compare_digest(exp_anchor_hmac, str(anchor.get("head_hmac") or "")):
+                raise ValueError("Audit log head anchor HMAC mismatch!")
+            if int(anchor["last_seq"]) != len(entries) or not hmac.compare_digest(str(anchor["last_entry_hash"]), expected_prev):
+                raise ValueError(
+                    f"Audit log tail truncation/fork detected: anchor expects seq={anchor['last_seq']}, log has {len(entries)} entries."
+                )
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(f"Corrupted audit head anchor: {exc}") from exc
+
+    return True
+
+
+def verify_cloud_audit_logs(limit: int = 1000) -> Dict[str, Any]:
+    """
+    Verify hash-chain links and keyed entry HMACs across Supabase ``public.audit_logs``.
+    Returns dict with ``checked``, ``valid``, ``broken_index``, and ``detail``.
+    """
+    sb = _get_supabase_client()
+    if sb is None:
+        return {"checked": False, "valid": True, "total_entries": 0, "broken_index": None, "detail": "Offline/no Supabase configured"}
+
+    res = sb.table("audit_logs").select("*").order("id", desc=False).limit(limit).execute()
+    rows = res.data or []
+    if not rows:
+        return {"checked": True, "valid": True, "total_entries": 0, "broken_index": None, "detail": "Cloud audit_logs empty"}
+
+    key = _get_audit_hmac_key()
+    expected_prev = str(rows[0].get("prev_hash") or GENESIS_HASH)
+    for idx, row in enumerate(rows, start=1):
+        prev_h = str(row.get("prev_hash") or "")
+        if idx > 1 and not hmac.compare_digest(prev_h, expected_prev):
+            return {
+                "checked": True,
+                "valid": False,
+                "total_entries": len(rows),
+                "broken_index": idx,
+                "detail": f"Cloud audit chain broken at row {idx}: prev_hash mismatch.",
+            }
+        details_raw = row.get("details") if isinstance(row.get("details"), dict) else {}
+        clean_details = {k: v for k, v in details_raw.items() if not str(k).startswith("_")}
+        seq_val = row.get("seq") if row.get("seq") is not None else details_raw.get("_seq")
+        ts_val = details_raw.get("_audit_timestamp") or row.get("created_at") or ""
+        entry_hmac = str(row.get("entry_hmac") or details_raw.get("_entry_hmac") or "")
+        entry_hash = str(row.get("entry_hash") or "")
+        if seq_val is not None and entry_hmac:
+            core = {
+                "seq": int(seq_val),
+                "timestamp": str(ts_val),
+                "event": str(row.get("event_type") or ""),
+                "details": clean_details,
+            }
+            recomp_hash = _compute_entry_hash(prev_h, core)
+            if not hmac.compare_digest(recomp_hash, entry_hash):
+                return {
+                    "checked": True,
+                    "valid": False,
+                    "total_entries": len(rows),
+                    "broken_index": idx,
+                    "detail": f"Cloud audit entry tampered at row {idx}: entry_hash mismatch.",
+                }
+            exp_hmac = _compute_entry_hmac({**core, "prev_hash": prev_h, "entry_hash": entry_hash}, key)
+            if not hmac.compare_digest(exp_hmac, entry_hmac):
+                return {
+                    "checked": True,
+                    "valid": False,
+                    "total_entries": len(rows),
+                    "broken_index": idx,
+                    "detail": f"Cloud audit entry tampered at row {idx}: entry_hmac mismatch.",
+                }
+        expected_prev = entry_hash
+    return {
+        "checked": True,
+        "valid": True,
+        "total_entries": len(rows),
+        "broken_index": None,
+        "detail": f"Cloud audit_logs verified ({len(rows)} entries)",
+    }
+
+
+def fetch_cloud_audit_logs(limit: int = 100) -> Tuple[List[Dict[str, Any]], str, Optional[str]]:
+    """
+    Fetches audit logs from Supabase ``public.audit_logs`` first, with local JSONL fallback.
+    """
+    sb = _get_supabase_client()
+    if sb is not None:
+        try:
+            res = sb.table("audit_logs").select("*").order("id", desc=True).limit(limit).execute()
+            rows = res.data or []
+            normalized = []
+            for r in rows:
+                normalized.append({
                     "id": r.get("id"),
-                    "event": r.get("event_type", "EVENT"),
+                    "event": r.get("event_type") or "EVENT",
                     "job_id": r.get("job_id"),
                     "actor": r.get("actor"),
-                    "details": r.get("details") or {},
+                    "details": r.get("details") if isinstance(r.get("details"), dict) else {},
                     "entry_hash": r.get("entry_hash", ""),
                     "prev_hash": r.get("prev_hash", ""),
+                    "entry_hmac": r.get("entry_hmac", ""),
                     "timestamp": r.get("created_at", ""),
-                }
-                for r in rows
-            ]
-            LAST_AUDIT_SYNC_ERROR = None
-            return entries, "supabase", None
-        except Exception as e:
-            LAST_AUDIT_SYNC_ERROR = str(e)
-            print(f"[SUPABASE SYNC ERROR] audit_logs: {e}")
+                })
+            return normalized, "supabase", None
+        except Exception as exc:
+            sync_err = str(exc)
+    else:
+        sync_err = "SUPABASE_URL / SUPABASE_SERVICE_KEY not configured"
 
-    eff_path = log_path or DEFAULT_AUDIT_LOG_PATH
-    local_entries: list[Dict[str, Any]] = []
-    if os.path.exists(eff_path):
+    local_entries: List[Dict[str, Any]] = []
+    if os.path.exists(DEFAULT_AUDIT_LOG_PATH):
         try:
-            with open(eff_path, "r", encoding="utf-8") as f:
-                lines = [l.strip() for l in f if l.strip()]
-            for line in lines[-eff_limit:]:
+            with open(DEFAULT_AUDIT_LOG_PATH, "r", encoding="utf-8") as fh:
+                lines = [ln.strip() for ln in fh if ln.strip()]
+            for ln in reversed(lines[-limit:]):
                 try:
-                    local_entries.append(json.loads(line))
-                except Exception:
-                    continue
+                    local_entries.append(json.loads(ln))
+                except json.JSONDecodeError:
+                    pass
         except Exception:
             pass
-    return local_entries, "local_sqlite", LAST_AUDIT_SYNC_ERROR
+    return local_entries, "local_sqlite", sync_err

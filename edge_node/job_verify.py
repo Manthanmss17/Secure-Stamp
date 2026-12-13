@@ -1,169 +1,112 @@
 """
 edge_node/job_verify.py
-Authenticates and verifies print_job.json from pendrive root using HMAC-SHA256:
-- Enforces JOB_SIGNING_KEY presence on edge node
-- Recomputes canonical HMAC-SHA256 over job fields
-- Rejects before any vault access if tampered, corrupted, or unsigned
+Fail-closed verification of print job specifications:
+- Enforces JOB_SIGNING_KEY (>= 32 bytes)
+- Verifies Ed25519 signature via job_spec.verify_job_hmac
+- Enforces not_before / exp validity window bounds (J-02)
+- Recomputes canonical_pattern_hash and selected_qids_lock_digest (J-01)
 """
 
-import os
-import sys
+import datetime
+import hmac
 import json
 import logging
+import os
+import sys
 from typing import Any, Dict
 
-# Permitted import: job_spec.py from root
-# Add project root to sys.path if not present so job_spec can be loaded cleanly
-_root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if _root_dir not in sys.path:
-    sys.path.insert(0, _root_dir)
+_ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
 
-import job_spec
+import job_spec  # noqa: E402
 
 logger = logging.getLogger("edge_node.job_verify")
 
 
 class JobVerificationError(Exception):
-    """Raised when print_job.json is missing, malformed, or fails HMAC verification."""
-    pass
-
-
-DIFFICULTY_QUOTA_KEYS = ("easy", "medium", "hard")
+    """Raised when print_job.json is missing, unsigned, tampered, or expired."""
 
 
 def validate_difficulty_quota(job_dict: Dict[str, Any]) -> None:
-    """
-    Validates difficulty_quota when present in print_job.json.
-    Expects canonical lowercase keys {"easy", "medium", "hard"}.
-    Legacy jobs that omit difficulty_quota remain valid for backwards compatibility.
-    """
-    if "difficulty_quota" not in job_dict or job_dict["difficulty_quota"] is None:
+    """Validate structural integrity and sum matching of ``difficulty_quota``."""
+    dq = job_dict.get("difficulty_quota")
+    if dq is None:
         return
+    if not isinstance(dq, dict):
+        raise JobVerificationError("difficulty_quota must be a dictionary.")
 
-    quota = job_dict["difficulty_quota"]
-    if not isinstance(quota, dict):
-        raise JobVerificationError(
-            "Invalid difficulty_quota in print_job.json: expected object with easy, medium, hard."
-        )
-
-    normalized_quota: Dict[str, Any] = {}
-    for raw_k, raw_v in quota.items():
-        k_norm = str(raw_k).strip().lower()
-        if k_norm == "moderate":
-            k_norm = "medium"
-        normalized_quota[k_norm] = raw_v
-
-    missing = [k for k in DIFFICULTY_QUOTA_KEYS if k not in normalized_quota]
-    if missing:
-        raise JobVerificationError(
-            f"Invalid difficulty_quota in print_job.json: missing required key(s) {missing}."
-        )
-
-    quota_sum = 0
-    for key in DIFFICULTY_QUOTA_KEYS:
-        val = normalized_quota[key]
+    for tier in ("easy", "medium", "hard"):
+        if tier not in dq:
+            raise JobVerificationError(f"difficulty_quota missing required tier '{tier}'.")
+        val = dq[tier]
         if isinstance(val, bool) or not isinstance(val, int) or val < 0:
-            raise JobVerificationError(
-                f"Invalid difficulty_quota['{key}']={val!r}: must be a non-negative integer."
-            )
-        quota_sum += val
+            raise JobVerificationError(f"difficulty_quota['{tier}'] must be a non-negative integer (got {val!r}).")
 
-    if "total_questions" in job_dict and job_dict["total_questions"] is not None:
-        total_q = job_dict["total_questions"]
-        if isinstance(total_q, bool) or not isinstance(total_q, int) or total_q < 0:
+    tq = job_dict.get("total_questions")
+    if tq is not None:
+        if isinstance(tq, bool) or not isinstance(tq, int) or tq < 0:
+            raise JobVerificationError(f"total_questions must be a non-negative integer (got {tq!r}).")
+        if dq["easy"] + dq["medium"] + dq["hard"] != tq:
             raise JobVerificationError(
-                f"Invalid total_questions={total_q!r}: must be a non-negative integer."
+                f"difficulty_quota sum ({dq['easy'] + dq['medium'] + dq['hard']}) "
+                f"does not match total_questions ({tq})."
             )
-        expected_total = total_q
-    else:
-        sections = job_dict.get("sections") or []
+
+
+def validate_job_time_bounds(job_dict: Dict[str, Any]) -> None:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    nbf_raw = job_dict.get("not_before")
+    if nbf_raw:
         try:
-            import pattern_schema as _ps_cnt
-        except Exception:
-            _ps_cnt = None
-        expected_total = 0
-        for s in sections:
-            if _ps_cnt is not None and (
-                "block_type" in s or "sub_questions" in s or "question_no" in s or "allocated_marks" in s
-            ):
-                expected_total += max(0, int(_ps_cnt.section_question_count(s)))
-            else:
-                btype = str(s.get("block_type") or "SUB_QUESTIONS").upper()
-                subs = s.get("sub_questions") or []
-                if btype == "SINGLE_QUESTION":
-                    expected_total += 1
-                elif btype == "SHORT_NOTE_GROUP":
-                    expected_total += max(len(subs), int(s.get("short_note_count") or 2))
-                elif subs:
-                    expected_total += max(0, int(len(subs)))
-                else:
-                    expected_total += max(0, int(
-                        s.get("count", int(s.get("easy", 0)) + int(s.get("medium", s.get("moderate", 0))) + int(s.get("hard", 0)))
-                    ))
+            nbf = datetime.datetime.fromisoformat(str(nbf_raw).replace("Z", "+00:00"))
+            if nbf.tzinfo is None:
+                nbf = nbf.replace(tzinfo=datetime.timezone.utc)
+        except Exception as exc:
+            raise JobVerificationError(f"Invalid not_before timestamp: {exc}") from exc
+        if now < nbf - datetime.timedelta(seconds=30):
+            raise JobVerificationError(f"Print job is not active yet (not_before={nbf_raw}).")
 
-    if quota_sum != expected_total:
+    exp_raw = job_dict.get("exp")
+    if exp_raw:
+        try:
+            exp = datetime.datetime.fromisoformat(str(exp_raw).replace("Z", "+00:00"))
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=datetime.timezone.utc)
+        except Exception as exc:
+            raise JobVerificationError(f"Invalid exp timestamp: {exc}") from exc
+        if now > exp:
+            raise JobVerificationError(f"Print job has expired (exp={exp_raw}).")
+
+
+_validate_job_time_bounds = validate_job_time_bounds
+
+
+def verify_job_dict(job_dict: Dict[str, Any], signing_key: str = "") -> Dict[str, Any]:
+    """Verify an in-memory print job dict strictly and return it."""
+    eff_key = (signing_key or os.environ.get("JOB_SIGNING_KEY", "")).strip()
+    if not eff_key:
+        raise JobVerificationError("FATAL: JOB_SIGNING_KEY is not configured. Refusing unauthenticated job execution.")
+
+    if not isinstance(job_dict, dict):
+        raise JobVerificationError("Print job payload must be a dictionary.")
+
+    if not job_dict.get("hmac") and not job_dict.get("signature"):
+        raise JobVerificationError("SECURITY VIOLATION: Print job is missing Ed25519 signature.")
+
+    if not job_spec.verify_job_hmac(job_dict, eff_key):
         raise JobVerificationError(
-            f"Invalid difficulty_quota sum ({quota_sum}) != total_questions ({expected_total})."
+            "SECURITY VIOLATION: Print job Ed25519 signature verification failed! Job payload tampered or invalid key."
         )
 
-
-def load_and_verify_job(drive_mount: str) -> Dict[str, Any]:
-    """
-    Loads print_job.json from the drive root and validates its HMAC-SHA256 signature.
-
-    Hard security rule:
-    - JOB_SIGNING_KEY must be configured on this edge machine.
-    - If signature does not match canonical payload, hard REJECT immediately.
-
-    Args:
-        drive_mount: Root path of the pendrive (e.g. 'E:\\' or 'F:\\')
-
-    Returns:
-        Verified print job dictionary.
-
-    Raises:
-        JobVerificationError: If file is missing or signature verification fails.
-    """
-    signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip()
-    if not signing_key:
-        raise JobVerificationError(
-            "FATAL: JOB_SIGNING_KEY environment variable is not configured on this edge node. "
-            "Refusing to execute unverified print job."
-        )
-
-    job_path = os.path.join(drive_mount, "print_job.json")
-    if not os.path.exists(job_path):
-        raise JobVerificationError(f"Missing print job blueprint on drive: '{job_path}'")
-
-    try:
-        with open(job_path, "r", encoding="utf-8") as f:
-            job_dict = json.load(f)
-    except Exception as e:
-        raise JobVerificationError(f"Malformed print_job.json on drive '{drive_mount}': {e}")
-
-    # Check required fields (accept either 'hmac' for USB print_job.json or 'signature' for DB print_jobs)
-    if not isinstance(job_dict, dict) or not (job_dict.get("hmac") or job_dict.get("signature")):
-        raise JobVerificationError(
-            "Invalid print job: missing cryptographic HMAC signature field."
-        )
-
-    # Verify HMAC signature
-    is_valid = job_spec.verify_job_hmac(job_dict, signing_key)
-    if not is_valid:
-        raise JobVerificationError(
-            f"JOB_TAMPERED: HMAC-SHA256 signature mismatch on drive '{drive_mount}'! "
-            f"The print job blueprint has been modified or corrupted. Execution ABORTED."
-        )
-
-    # Validate difficulty_quota structural integrity when present
+    _validate_job_time_bounds(job_dict)
     validate_difficulty_quota(job_dict)
 
-    # Validate signed queue/print metadata fields if present
     if "copies" in job_dict and job_dict["copies"] is not None:
         try:
             copies_val = int(job_dict["copies"])
-        except (TypeError, ValueError):
-            raise JobVerificationError(f"Invalid copies count: {job_dict['copies']!r}")
+        except (TypeError, ValueError) as exc:
+            raise JobVerificationError(f"Invalid copies count: {job_dict['copies']!r}") from exc
         if copies_val < 1:
             raise JobVerificationError(f"Invalid copies count ({copies_val}): must be >= 1.")
 
@@ -181,12 +124,26 @@ def load_and_verify_job(drive_mount: str) -> Dict[str, Any]:
             _ps.PaperPatternBlueprint.model_validate(bp_obj)
             job_dict["blueprint"] = bp_obj
             job_dict["pattern_blueprint"] = bp_obj
+            computed_hash = _ps.canonical_pattern_hash(bp_obj)
+            signed_hash = str(job_dict.get("pattern_hash") or "").strip()
+            if signed_hash and not hmac.compare_digest(computed_hash, signed_hash):
+                raise JobVerificationError(
+                    f"SECURITY VIOLATION: pattern_hash mismatch (expected {signed_hash}, got {computed_hash})."
+                )
+            if not signed_hash:
+                job_dict["pattern_hash"] = computed_hash
             if not job_dict.get("pattern_id") and isinstance(bp_obj, dict) and bp_obj.get("pattern_id"):
                 job_dict["pattern_id"] = bp_obj["pattern_id"]
-            if not job_dict.get("pattern_hash") and isinstance(bp_obj, dict):
-                job_dict["pattern_hash"] = _ps.canonical_pattern_hash(bp_obj)
+        except JobVerificationError:
+            raise
         except Exception as bp_exc:
-            raise JobVerificationError(f"Invalid blueprint schema in print_job.json: {bp_exc}") from bp_exc
+            raise JobVerificationError(f"Invalid blueprint schema in print job: {bp_exc}") from bp_exc
+
+    lock_obj = job_dict.get("selected_qids_lock")
+    if isinstance(lock_obj, dict) and lock_obj and job_dict.get("selected_qids_lock_digest"):
+        computed_lock = job_spec.compute_selected_qids_lock_digest(lock_obj) or ""
+        if not hmac.compare_digest(computed_lock, str(job_dict["selected_qids_lock_digest"]).strip()):
+            raise JobVerificationError("SECURITY VIOLATION: selected_qids_lock digest mismatch.")
 
     if job_dict.get("header_photo_base64"):
         try:
@@ -195,7 +152,24 @@ def load_and_verify_job(drive_mount: str) -> Dict[str, Any]:
             if _buf is not None:
                 _buf[:] = b"\x00" * len(_buf)
         except Exception as img_exc:
-            raise JobVerificationError(f"Invalid header_photo_base64 in print_job.json: {img_exc}") from img_exc
+            raise JobVerificationError(f"Invalid header_photo_base64 in print job: {img_exc}") from img_exc
 
-    logger.info("Successfully verified print job %s (HMAC valid)", job_dict.get("job_id"))
+    logger.info("Verified print job %s", job_dict.get("job_id"))
     return job_dict
+
+
+def load_and_verify_job(job_dir_or_path: str) -> Dict[str, Any]:
+    """Load a serialized print_job JSON file and run full verify_job_dict checks."""
+    job_file = (
+        job_dir_or_path
+        if job_dir_or_path.endswith(".json") and os.path.isfile(job_dir_or_path)
+        else os.path.join(job_dir_or_path, "print_job.json")
+    )
+    if not os.path.exists(job_file):
+        raise JobVerificationError(f"Print job specification missing at: {job_file}")
+    try:
+        with open(job_file, "r", encoding="utf-8") as fh:
+            job_dict = json.load(fh)
+    except Exception as exc:
+        raise JobVerificationError(f"Corrupt JSON in {job_file}: {exc}") from exc
+    return verify_job_dict(job_dict)

@@ -1,268 +1,350 @@
 """
 Module: job_spec.py
 Project: SecureStamp - Zero-Trust Ephemeral Post-Quantum Exam Ecosystem
-Role: Pure functions for canonical JSON serialization, HMAC-SHA256 signing,
-      and verification of print_job.json.
+Role: Canonical JSON serialization, Ed25519 job signing (S1/J-01..J-03),
+      and signature verification for print jobs.
 """
 
-import os
-import json
-import hmac
-import hashlib
+import base64
 import datetime
+import hashlib
+import hmac
+import json
+import os
 from typing import Any, Dict, List, Optional
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+MIN_JOB_SIGNING_KEY_BYTES = 32
+DEFAULT_JOB_TTL_SECONDS = 86400  # 24 hours
+
+# Only ephemeral DB lifecycle statuses are excluded from the immutable job signature.
+# Every field that alters printed output or execution scope IS signed.
+_UNSIGNED_FIELDS = frozenset({
+    "hmac",
+    "signature",
+    "signature_alg",
+    "signer_pubkey_b64",
+    "signature_valid",
+    "status",
+    "completed_at",
+    "copies_confirmed",
+    # Blueprint dicts are represented canonically via pattern_hash + pattern_id + paper_size
+    # so Postgres JSONB formatting / key ordering never causes false mismatches;
+    # job_verify recomputes canonical_pattern_hash(pattern_blueprint) and checks equality.
+    "blueprint",
+    "pattern_blueprint",
+    # Lock payload digest + batch ID are signed via selected_qids_lock_digest + locked_batch_id
+    "selected_qids_lock",
+    "idempotency_key",
+})
+
+
+def _validate_signing_key(signing_key: str) -> bytes:
+    if not signing_key or not isinstance(signing_key, str) or not signing_key.strip():
+        raise ValueError("FATAL: JOB_SIGNING_KEY cannot be empty.")
+    raw = signing_key.strip().encode("utf-8")
+    if len(raw) < MIN_JOB_SIGNING_KEY_BYTES:
+        raise ValueError(
+            f"FATAL: JOB_SIGNING_KEY must be at least {MIN_JOB_SIGNING_KEY_BYTES} bytes."
+        )
+    return raw
+
+
+def _derive_ed25519_keypair(signing_key: str) -> Ed25519PrivateKey:
+    key_bytes = _validate_signing_key(signing_key)
+    seed = HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=None,
+        info=b"securestamp-job-ed25519-v1",
+    ).derive(key_bytes)
+    return Ed25519PrivateKey.from_private_bytes(seed)
+
+
+def compute_selected_qids_lock_digest(lock_obj: Any) -> Optional[str]:
+    if not isinstance(lock_obj, dict) or not lock_obj:
+        return None
+    canon = json.dumps(lock_obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(canon).hexdigest()
+
+
+def _prepare_signed_payload(job_dict: Dict[str, Any]) -> Dict[str, Any]:
+    payload: Dict[str, Any] = {
+        k: v for k, v in job_dict.items()
+        if k not in _UNSIGNED_FIELDS and v is not None
+    }
+    raw_bp = (
+        job_dict.get("pattern_blueprint")
+        if job_dict.get("pattern_blueprint") is not None
+        else job_dict.get("blueprint")
+    )
+    if isinstance(raw_bp, dict) and raw_bp and "pattern_hash" not in payload:
+        import pattern_schema as _ps
+        payload["pattern_hash"] = _ps.canonical_pattern_hash(raw_bp)
+    if isinstance(raw_bp, dict) and raw_bp.get("pattern_id") and "pattern_id" not in payload:
+        payload["pattern_id"] = str(raw_bp["pattern_id"]).strip()
+    if "paper_size" not in payload:
+        import pattern_schema as _ps
+        bp_meta = (raw_bp.get("exam_metadata") if isinstance(raw_bp, dict) else None) or {}
+        if bp_meta.get("paper_layout_standard"):
+            payload["paper_size"] = _ps.normalize_paper_size(bp_meta.get("paper_layout_standard"))
+    lock_obj = job_dict.get("selected_qids_lock")
+    if isinstance(lock_obj, dict) and lock_obj and "selected_qids_lock_digest" not in payload:
+        digest = compute_selected_qids_lock_digest(lock_obj)
+        if digest:
+            payload["selected_qids_lock_digest"] = digest
+    return payload
 
 
 def compute_job_hmac(job_dict: Dict[str, Any], signing_key: str) -> str:
     """
-    Computes HMAC-SHA256 over the canonical JSON representation of the job
-    excluding the 'hmac' key itself.
-
-    Canonical format rule:
-      json.dumps(job_without_hmac_field, sort_keys=True, separators=(",",":")).encode("utf-8")
+    Signs canonical job payload with Ed25519 derived from JOB_SIGNING_KEY (>= 32 bytes).
+    Function name preserved for backwards compatibility with existing callers.
     """
-    if not signing_key or not isinstance(signing_key, str) or not signing_key.strip():
-        raise ValueError("FATAL: Signing key cannot be empty.")
-
-    # Strip mutable status/signature/computed & redundant alias fields so DB status transitions & computed flags don't alter HMAC
-    job_payload = {
-        k: v for k, v in job_dict.items()
-        if k not in (
-            "hmac", "signature", "status", "completed_at", "signature_valid",
-            "pattern_blueprint", "pattern_id", "pattern_hash",
-            "selected_qids_lock", "locked_batch_id", "copies_confirmed", "paper_size",
-        )
-    }
-
-    canonical_bytes = json.dumps(job_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    mac = hmac.new(signing_key.encode("utf-8"), canonical_bytes, hashlib.sha256).hexdigest()
-    return mac
+    priv = _derive_ed25519_keypair(signing_key)
+    payload = _prepare_signed_payload(job_dict)
+    canonical_bytes = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    sig = priv.sign(canonical_bytes)
+    return sig.hex()
 
 
 def verify_job_hmac(job_dict: Dict[str, Any], signing_key: str) -> bool:
     """
-    Verifies that the 'hmac' field in job_dict matches the HMAC-SHA256 computed
-    over all other fields. Uses constant-time comparison (hmac.compare_digest).
+    Verifies the Ed25519 signature ('hmac' or 'signature' field) over canonical job fields
+    and ensures any attached pattern_blueprint / selected_qids_lock matches its signed digest.
     """
-    if not job_dict or not isinstance(job_dict, dict):
-        return False
-    sig = job_dict.get("hmac") or job_dict.get("signature")
-    if not sig or not isinstance(sig, str):
-        return False
-    if not signing_key:
+    try:
+        priv = _derive_ed25519_keypair(signing_key)
+    except Exception:
         return False
 
-    expected_mac = compute_job_hmac(job_dict, signing_key)
-    return hmac.compare_digest(sig, expected_mac)
+    sig_hex = job_dict.get("hmac") or job_dict.get("signature")
+    if not sig_hex or not isinstance(sig_hex, str):
+        return False
+
+    try:
+        sig_bytes = bytes.fromhex(sig_hex.strip())
+    except ValueError:
+        return False
+
+    # Recompute and compare pattern_hash & selected_qids_lock_digest if payloads are present
+    raw_bp = (
+        job_dict.get("pattern_blueprint")
+        if job_dict.get("pattern_blueprint") is not None
+        else job_dict.get("blueprint")
+    )
+    if isinstance(raw_bp, dict) and raw_bp and job_dict.get("pattern_hash"):
+        import pattern_schema as _ps
+        try:
+            computed_bp_hash = _ps.canonical_pattern_hash(raw_bp)
+        except Exception:
+            return False
+        if not hmac.compare_digest(computed_bp_hash, str(job_dict["pattern_hash"]).strip()):
+            return False
+
+    lock_obj = job_dict.get("selected_qids_lock")
+    if isinstance(lock_obj, dict) and lock_obj and job_dict.get("selected_qids_lock_digest"):
+        computed_lock_dig = compute_selected_qids_lock_digest(lock_obj) or ""
+        if not hmac.compare_digest(computed_lock_dig, str(job_dict["selected_qids_lock_digest"]).strip()):
+            return False
+
+    payload = _prepare_signed_payload(job_dict)
+    canonical_bytes = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+    if len(sig_bytes) == 64:
+        try:
+            priv.public_key().verify(sig_bytes, canonical_bytes)
+            return True
+        except InvalidSignature:
+            return False
+    return False
 
 
-DIFFICULTY_QUOTA_KEYS = ("easy", "medium", "hard")
+def compute_difficulty_quota_from_pct(
+    total_questions: int,
+    easy_pct: float = 0.0,
+    moderate_pct: float = 0.0,
+    hard_pct: float = 0.0,
+) -> Dict[str, int]:
+    """
+    Deterministic Largest-Remainder (Hamilton) allocation mapping percentage sliders
+    into exact non-negative integer counts summing strictly to ``total_questions``.
+    """
+    if total_questions < 1:
+        raise ValueError("total_questions must be >= 1.")
+
+    e_raw = max(0.0, float(easy_pct or 0.0))
+    m_raw = max(0.0, float(moderate_pct or 0.0))
+    h_raw = max(0.0, float(hard_pct or 0.0))
+    total_pct = e_raw + m_raw + h_raw
+    if abs(total_pct - 100.0) > 1.0:
+        raise ValueError(
+            f"Difficulty percentages must total 100% (got {total_pct:.1f}%)."
+        )
+
+    exact = [
+        ("easy", total_questions * (e_raw / total_pct)),
+        ("medium", total_questions * (m_raw / total_pct)),
+        ("hard", total_questions * (h_raw / total_pct)),
+    ]
+    floors = {k: int(v) for k, v in exact}
+    remainder = total_questions - sum(floors.values())
+    ranked = sorted(exact, key=lambda item: (item[1] - int(item[1]), item[0] == "medium"), reverse=True)
+    for idx in range(remainder):
+        floors[ranked[idx][0]] += 1
+    return floors
 
 
 def normalize_difficulty_quota(
-    raw_quota: Optional[Dict[str, Any]],
-    sections: Optional[List[Dict[str, Any]]] = None
+    difficulty_quota: Optional[Dict[str, Any]] = None,
+    sections: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, int]:
-    """
-    Produces a canonical {"easy": int, "medium": int, "hard": int} quota dict.
-    Normalizes keys with .strip().lower() (accepting 'moderate' as alias for 'medium'),
-    otherwise aggregates section counts.
-    """
-    if raw_quota is not None:
-        if not isinstance(raw_quota, dict):
-            raise ValueError("difficulty_quota must be a dictionary.")
-
-        lowered = {str(k).strip().lower(): v for k, v in raw_quota.items()}
-
-        def _extract(aliases: List[str]) -> int:
-            for k in aliases:
-                if k in lowered and lowered[k] is not None:
-                    val = lowered[k]
-                    if isinstance(val, bool) or not isinstance(val, int):
-                        try:
-                            val = int(val)
-                        except (TypeError, ValueError) as exc:
-                            raise ValueError(f"Invalid non-integer quota value for '{k}'.") from exc
-                    if val < 0:
-                        raise ValueError(f"Quota for '{k}' cannot be negative.")
-                    return val
-            return 0
-
+    """Canonical lowercase difficulty quota dictionary."""
+    if difficulty_quota is not None:
         return {
-            "easy": _extract(["easy", "ez", "low"]),
-            "medium": _extract(["medium", "moderate", "med", "mod", "intermediate"]),
-            "hard": _extract(["hard", "difficult", "high"]),
+            "easy": max(0, int(difficulty_quota.get("easy", 0) or 0)),
+            "medium": max(
+                0,
+                int(
+                    difficulty_quota.get("medium")
+                    if difficulty_quota.get("medium") is not None
+                    else (difficulty_quota.get("moderate", 0) or 0)
+                ),
+            ),
+            "hard": max(0, int(difficulty_quota.get("hard", 0) or 0)),
         }
 
-    easy_sum = 0
-    mod_sum = 0
-    hard_sum = 0
-    for sec in (sections or []):
-        easy_sum += max(0, int(sec.get("easy", 0)))
-        mod_sum += max(0, int(sec.get("medium", sec.get("moderate", 0))))
-        hard_sum += max(0, int(sec.get("hard", 0)))
+    if sections:
+        easy = 0
+        medium = 0
+        hard = 0
+        for sec in sections:
+            if any(k in sec for k in ("easy", "medium", "moderate", "hard")):
+                easy += max(0, int(sec.get("easy", 0) or 0))
+                medium += max(0, int(sec.get("medium", sec.get("moderate", 0)) or 0))
+                hard += max(0, int(sec.get("hard", 0) or 0))
+            else:
+                diff = str(sec.get("difficulty", "medium") or "medium").strip().lower()
+                if diff in ("mod", "moderate"):
+                    diff = "medium"
+                cnt = max(0, int(sec.get("count", 0) or 0))
+                if diff == "easy":
+                    easy += cnt
+                elif diff == "hard":
+                    hard += cnt
+                else:
+                    medium += cnt
+        return {"easy": easy, "medium": medium, "hard": hard}
 
-    return {
-        "easy": easy_sum,
-        "medium": mod_sum,
-        "hard": hard_sum,
-    }
+    return {"easy": 0, "medium": 0, "hard": 0}
+
+
+def _extract_topic_names(raw_topics: Any, cleaned_sections: Optional[List[Dict[str, Any]]] = None) -> List[str]:
+    """Extract clean string topic names without stringifying section dicts (J-03)."""
+    if isinstance(raw_topics, list) and raw_topics:
+        out = []
+        for t in raw_topics:
+            if isinstance(t, dict):
+                t_val = str(t.get("topic") or t.get("subject") or "").strip()
+            else:
+                t_val = str(t).strip()
+            if t_val:
+                out.append(t_val)
+        if out:
+            return out
+    if cleaned_sections:
+        seen = []
+        for s in cleaned_sections:
+            t_val = str(s.get("topic") or "").strip()
+            if t_val and t_val not in seen:
+                seen.append(t_val)
+        if seen:
+            return seen
+    return ["General"]
 
 
 def create_signed_job(
     job_params: Dict[str, Any],
     signing_key: str,
-    user_id: str = "COE-CHIEF"
+    user_id: str = "COE-CHIEF",
+    ttl_seconds: int = DEFAULT_JOB_TTL_SECONDS,
 ) -> Dict[str, Any]:
-    """
-    Constructs a complete print_job dictionary adhering to the shared contract:
-    {
-      "job_id": "JOB-<UTC timestamp compact>",
-      "layout": "...",
-      "exam_title": "...",
-      "institute": "...",
-      "duration": "...",
-      "instructions": "...",
-      "semester_name": "...",
-      "branch_name": "...",
-      "sections": [
-        {"topic": "...", "easy": 2, "medium": 3, "hard": 1}
-      ],
-      "total_questions": 6,
-      "difficulty_quota": {"Easy": 2, "Moderate": 3, "Hard": 1},
-      "copies": 1,
-      "created_at": "<ISO 8601 UTC>",
-      "provisioned_by": "<admin identity>",
-      "hmac": "<hex HMAC-SHA256>"
-    }
-    """
-    if not signing_key or not signing_key.strip():
-        raise ValueError(
-            "FATAL: JOB_SIGNING_KEY environment variable is not set or empty. "
-            "Refusing to write an unsigned print job."
-        )
+    """Creates a strictly formatted and Ed25519-signed print_job specification."""
+    _validate_signing_key(signing_key)
 
     now_utc = datetime.datetime.now(datetime.timezone.utc)
-    compact_ts = now_utc.strftime("%Y%m%d%H%M%S")
-    job_id = job_params.get("job_id") or f"JOB-{compact_ts}"
-    created_at = job_params.get("created_at") or now_utc.isoformat()
+    job_id = str(job_params.get("job_id") or f"JOB-{now_utc.strftime('%Y%m%d%H%M%S')}").strip()
+    created_at = str(job_params.get("created_at") or now_utc.isoformat()).strip()
+    not_before = str(job_params.get("not_before") or created_at).strip()
+    exp_dt = now_utc + datetime.timedelta(seconds=max(60, int(job_params.get("ttl_seconds") or ttl_seconds)))
+    exp = str(job_params.get("exp") or exp_dt.isoformat()).strip()
 
-    subject_val = str(job_params.get("subject", "Data Mining & Analytics")).strip()
-
-    # Normalize sections list
-    try:
-        import pattern_schema as _ps
-    except Exception:
-        _ps = None
-
-    raw_sections = job_params.get("sections") or []
-    cleaned_sections = []
-    for s in raw_sections:
-        if "sub_questions" in s or "question_no" in s or "allocated_marks" in s or "block_type" in s:
-            subs = s.get("sub_questions") or s.get("subparts") or []
-            block_type = str(s.get("block_type") or "SUB_QUESTIONS").strip().upper()
-            if block_type not in ("SUB_QUESTIONS", "SINGLE_QUESTION", "SHORT_NOTE_GROUP"):
-                block_type = "SUB_QUESTIONS"
-            short_note_count = max(1, int(s.get("short_note_count") or (len(subs) if subs else 2)))
-            if _ps is not None:
-                cnt = _ps.section_question_count(s)
-            elif block_type == "SINGLE_QUESTION":
-                cnt = 1
-            elif block_type == "SHORT_NOTE_GROUP":
-                cnt = max(len(subs), short_note_count)
-            else:
-                cnt = len(subs) if subs else max(1, int(s.get("count", 1)))
-            sec_dict = {
-                "id": str(s.get("id") or f"sec_{len(cleaned_sections) + 1}").strip(),
-                "question_no": str(s.get("question_no") or s.get("name") or f"Q.{len(cleaned_sections) + 1}").strip(),
-                "name": str(s.get("name") or s.get("question_no") or f"Q.{len(cleaned_sections) + 1}").strip(),
-                "title": str(s.get("title") or "Answer the following:").strip(),
-                "block_type": block_type,
-                "attempt_rule": str(s.get("attempt_rule") or "").strip(),
-                "short_note_count": short_note_count,
-                "allocated_marks": int(s.get("allocated_marks") or sum(int(sp.get("marks", 5)) for sp in subs) or (cnt * 5)),
-                "attempt_count": int(s.get("attempt_count") or cnt),
-                "attempt_label": str(s.get("attempt_label") or "").strip(),
-                "sub_questions": subs,
-                "topic": str(s.get("topic") or subject_val or "General").strip(),
-                "count": cnt,
-                "easy": max(0, int(s.get("easy", 0))),
-                "medium": max(0, int(s.get("medium", 0))),
-                "hard": max(0, int(s.get("hard", 0))),
+    raw_sections = job_params.get("sections", [])
+    cleaned_sections: List[Dict[str, Any]] = []
+    if isinstance(raw_sections, list):
+        for s in raw_sections:
+            sec_entry = {
+                "name": str(s.get("name", "Section")).strip(),
+                "instructions": str(s.get("instructions", "Answer all questions.")).strip(),
+                "topic": str(s.get("topic", job_params.get("subject", "General"))).strip(),
+                "difficulty": str(s.get("difficulty", "medium")).strip().lower(),
+                "count": int(s.get("count", 0)),
+                "marks_per_question": int(s.get("marks_per_question", 5)),
             }
-            cleaned_sections.append(sec_dict)
-        elif "difficulty" in s or "count" in s or "marks_per_question" in s or "name" in s:
-            sec_dict = {}
-            if "name" in s:
-                sec_dict["name"] = str(s["name"]).strip()
-            if "instructions" in s:
-                sec_dict["instructions"] = str(s["instructions"]).strip()
-            sec_dict["topic"] = str(s.get("topic") or subject_val or "Data Mining & Analytics").strip()
-            diff = str(s.get("difficulty", "medium")).strip().lower()
-            if diff == "moderate":
-                diff = "medium"
-            sec_dict["difficulty"] = diff
-            cnt = max(0, int(s.get("count", 1)))
-            sec_dict["count"] = cnt
-            if "marks_per_question" in s:
-                sec_dict["marks_per_question"] = max(0, int(s.get("marks_per_question", 5)))
-            # Enforce edge node selection quotas (easy, medium, hard)
-            sec_dict["easy"] = max(0, int(s.get("easy", cnt if diff == "easy" else 0)))
-            sec_dict["medium"] = max(0, int(s.get("medium", cnt if diff == "medium" else 0)))
-            sec_dict["hard"] = max(0, int(s.get("hard", cnt if diff == "hard" else 0)))
-            cleaned_sections.append(sec_dict)
-        else:
-            # Legacy format support
-            sec_dict = {
-                "topic": str(s.get("topic", subject_val or "General")).strip(),
-                "easy": max(0, int(s.get("easy", 0))),
-                "medium": max(0, int(s.get("medium", s.get("moderate", 0)))),
-                "hard": max(0, int(s.get("hard", 0))),
-            }
-            sec_dict["count"] = sec_dict["easy"] + sec_dict["medium"] + sec_dict["hard"]
-            sec_dict["difficulty"] = "easy" if sec_dict["easy"] > 0 else "hard" if sec_dict["hard"] > 0 else "medium"
-            cleaned_sections.append(sec_dict)
+            if any(k in s for k in ("easy", "medium", "moderate", "hard")):
+                sec_entry["easy"] = max(0, int(s.get("easy", 0) or 0))
+                sec_entry["medium"] = max(0, int(s.get("medium", s.get("moderate", 0)) or 0))
+                sec_entry["hard"] = max(0, int(s.get("hard", 0) or 0))
+                if sec_entry["count"] == 0:
+                    sec_entry["count"] = sec_entry["easy"] + sec_entry["medium"] + sec_entry["hard"]
+            cleaned_sections.append(sec_entry)
 
+    subject_val = str(job_params.get("subject") or "").strip()
     if not cleaned_sections:
+        subj = subject_val or "General"
         cleaned_sections = [
             {
-                "name": "Section A: Conceptual & Objective",
-                "instructions": "Answer all questions",
-                "topic": subject_val or "Data Mining & Analytics",
+                "name": "Section A: Conceptual & Analytical",
+                "instructions": "Answer all questions.",
+                "topic": subj,
                 "difficulty": "easy",
                 "count": 2,
                 "easy": 2,
                 "medium": 0,
                 "hard": 0,
-                "marks_per_question": 2
+                "marks_per_question": 2,
             },
             {
-                "name": "Section B: Core Analytical Applications",
-                "instructions": "Answer any two questions",
-                "topic": subject_val or "Data Mining & Analytics",
+                "name": "Section B: Descriptive & Applied",
+                "instructions": "Answer all questions.",
+                "topic": subj,
                 "difficulty": "medium",
                 "count": 3,
                 "easy": 0,
                 "medium": 3,
                 "hard": 0,
-                "marks_per_question": 5
+                "marks_per_question": 5,
             },
             {
-                "name": "Section C: Advanced Design & Case Study",
-                "instructions": "Answer the compulsory design problem",
-                "topic": subject_val or "Data Mining & Analytics",
+                "name": "Section C: Long Answer & Design",
+                "instructions": "Answer all questions.",
+                "topic": subj,
                 "difficulty": "hard",
                 "count": 1,
                 "easy": 0,
                 "medium": 0,
                 "hard": 1,
-                "marks_per_question": 10
-            }
+                "marks_per_question": 10,
+            },
         ]
 
     difficulty_quota = normalize_difficulty_quota(
         job_params.get("difficulty_quota"),
-        cleaned_sections
+        cleaned_sections,
     )
     quota_total = sum(difficulty_quota.values())
     if "total_questions" in job_params and job_params["total_questions"] is not None:
@@ -274,7 +356,19 @@ def create_signed_job(
     else:
         total_questions = quota_total
 
-    job = {
+    raw_bp = job_params.get("pattern_blueprint") if job_params.get("pattern_blueprint") is not None else job_params.get("blueprint")
+    import pattern_schema as _ps
+    bp_norm: Optional[Dict[str, Any]] = None
+    if raw_bp is not None:
+        bp_norm = _ps.normalize_blueprint_payload(raw_bp, subject=subject_val or None)
+
+    eff_paper_size = _ps.normalize_paper_size(
+        job_params.get("paper_size")
+        or ((bp_norm.get("exam_metadata") or {}).get("paper_layout_standard") if isinstance(bp_norm, dict) else None)
+        or "A4"
+    )
+
+    job: Dict[str, Any] = {
         "job_id": job_id,
         "layout": str(job_params.get("layout", "autonomous")).strip(),
         "exam_title": str(job_params.get("exam_title", "INTERNAL ASSESSMENT - I (IA-I) EXAMINATION SH-2026")).strip(),
@@ -284,32 +378,40 @@ def create_signed_job(
         "semester_name": str(job_params.get("semester_name", "Class / Sem: Final Year / VIII")).strip(),
         "branch_name": str(job_params.get("branch_name", "Information Technology")).strip(),
         "subject": subject_val or "Data Mining & Analytics",
-        "topics": [str(t).strip() for t in (job_params.get("topics") or cleaned_sections) if str(t).strip()],
+        "topics": _extract_topic_names(job_params.get("topics"), cleaned_sections),
         "sections": cleaned_sections,
         "total_questions": total_questions,
         "difficulty_quota": difficulty_quota,
         "copies": max(1, int(job_params.get("copies", 5))),
+        "paper_size": eff_paper_size,
         "operator_note": str(job_params.get("operator_note") or "").strip(),
         "assigned_operator": str(job_params.get("assigned_operator") or "").strip(),
         "created_at": created_at,
+        "not_before": not_before,
+        "exp": exp,
         "provisioned_by": str(user_id or "COE-CHIEF").strip(),
     }
 
-    raw_bp = job_params.get("pattern_blueprint") if job_params.get("pattern_blueprint") is not None else job_params.get("blueprint")
-    if raw_bp is not None:
-        import pattern_schema as _ps
-        bp_norm = _ps.normalize_blueprint_payload(raw_bp, subject=subject_val or None)
+    if bp_norm is not None:
         job["blueprint"] = bp_norm
         job["pattern_blueprint"] = bp_norm
         job["pattern_id"] = bp_norm.get("pattern_id")
         job["pattern_hash"] = _ps.canonical_pattern_hash(bp_norm)
     elif job_params.get("pattern_id"):
         job["pattern_id"] = str(job_params["pattern_id"]).strip()
+    if job_params.get("locked_batch_id"):
+        job["locked_batch_id"] = str(job_params["locked_batch_id"]).strip()
+    if isinstance(job_params.get("selected_qids_lock"), dict):
+        job["selected_qids_lock"] = job_params["selected_qids_lock"]
+        dig = compute_selected_qids_lock_digest(job_params["selected_qids_lock"])
+        if dig:
+            job["selected_qids_lock_digest"] = dig
     if job_params.get("layout_options") is not None:
         job["layout_options"] = job_params["layout_options"]
     if job_params.get("header_photo_base64") is not None:
         job["header_photo_base64"] = job_params["header_photo_base64"]
 
+    job["signature_alg"] = "Ed25519"
     job["hmac"] = compute_job_hmac(job, signing_key)
     return job
 
@@ -318,22 +420,23 @@ def create_signed_queue_job(
     job_params: Dict[str, Any],
     signing_key: str,
     user_id: str = "COE-CHIEF",
+    ttl_seconds: int = DEFAULT_JOB_TTL_SECONDS,
 ) -> Dict[str, Any]:
     """
-    Create a canonically signed print_jobs queue record binding exam_title, topics,
-    total_questions, difficulty_quota, copies, operator_note, and assigned_operator.
+    Create a canonically signed (Ed25519) print_jobs queue record binding exam_title,
+    topics, total_questions, difficulty_quota, copies, operator_note, assigned_operator,
+    paper_size, pattern_id, pattern_hash, not_before, exp, and provisioned_by.
     """
-    if not signing_key:
-        raise ValueError("JOB_SIGNING_KEY is required to sign a print queue job.")
+    _validate_signing_key(signing_key)
 
     now_utc = datetime.datetime.now(datetime.timezone.utc)
     job_id = str(job_params.get("job_id") or f"JOB-{now_utc.strftime('%Y%m%d%H%M%S')}").strip()
     created_at = str(job_params.get("created_at") or now_utc.isoformat()).strip()
+    not_before = str(job_params.get("not_before") or created_at).strip()
+    exp_dt = now_utc + datetime.timedelta(seconds=max(60, int(job_params.get("ttl_seconds") or ttl_seconds)))
+    exp = str(job_params.get("exp") or exp_dt.isoformat()).strip()
 
-    raw_topics = job_params.get("topics") or []
-    topics = [str(t).strip() for t in raw_topics if str(t).strip()]
-    if not topics:
-        topics = ["General"]
+    topics = _extract_topic_names(job_params.get("topics"), None)
 
     total_questions = int(job_params.get("total_questions") or 0)
     quota_in = job_params.get("difficulty_quota")
@@ -353,6 +456,21 @@ def create_signed_queue_job(
     if copies < 1:
         raise ValueError("copies must be >= 1")
 
+    raw_bp = job_params.get("pattern_blueprint") if job_params.get("pattern_blueprint") is not None else job_params.get("blueprint")
+    import pattern_schema as _ps
+    bp_norm: Optional[Dict[str, Any]] = None
+    if raw_bp is not None:
+        bp_norm = _ps.normalize_blueprint_payload(
+            raw_bp,
+            subject=topics[0] if topics else None,
+        )
+
+    eff_paper_size = _ps.normalize_paper_size(
+        job_params.get("paper_size")
+        or ((bp_norm.get("exam_metadata") or {}).get("paper_layout_standard") if isinstance(bp_norm, dict) else None)
+        or "A4"
+    )
+
     record: Dict[str, Any] = {
         "job_id": job_id,
         "exam_title": str(job_params.get("exam_title") or "EXAMINATION PAPER").strip(),
@@ -360,24 +478,31 @@ def create_signed_queue_job(
         "total_questions": int(total_questions),
         "difficulty_quota": difficulty_quota,
         "copies": copies,
+        "paper_size": eff_paper_size,
         "operator_note": str(job_params.get("operator_note") or "").strip(),
         "assigned_operator": str(job_params.get("assigned_operator") or "").strip(),
         "status": str(job_params.get("status") or "pending").strip(),
         "created_at": created_at,
+        "not_before": not_before,
+        "exp": exp,
+        "provisioned_by": str(user_id or "COE-CHIEF").strip(),
         "completed_at": job_params.get("completed_at"),
     }
-    raw_bp = job_params.get("pattern_blueprint") if job_params.get("pattern_blueprint") is not None else job_params.get("blueprint")
-    if raw_bp is not None:
-        import pattern_schema as _ps
-        bp_norm = _ps.normalize_blueprint_payload(
-            raw_bp,
-            subject=topics[0] if topics else None,
-        )
+    if bp_norm is not None:
         record["blueprint"] = bp_norm
         record["pattern_blueprint"] = bp_norm
         record["pattern_id"] = bp_norm.get("pattern_id")
         record["pattern_hash"] = _ps.canonical_pattern_hash(bp_norm)
     elif job_params.get("pattern_id"):
         record["pattern_id"] = str(job_params["pattern_id"]).strip()
+    if job_params.get("locked_batch_id"):
+        record["locked_batch_id"] = str(job_params["locked_batch_id"]).strip()
+    if isinstance(job_params.get("selected_qids_lock"), dict):
+        record["selected_qids_lock"] = job_params["selected_qids_lock"]
+        dig = compute_selected_qids_lock_digest(job_params["selected_qids_lock"])
+        if dig:
+            record["selected_qids_lock_digest"] = dig
+
+    record["signature_alg"] = "Ed25519"
     record["signature"] = compute_job_hmac(record, signing_key)
     return record

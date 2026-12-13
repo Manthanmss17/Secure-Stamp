@@ -78,22 +78,37 @@ CREATE TABLE IF NOT EXISTS public.print_jobs (
     total_questions INTEGER NOT NULL,
     difficulty_quota JSONB NOT NULL,
     copies INTEGER NOT NULL DEFAULT 1,
+    paper_size TEXT DEFAULT 'A4',
     operator_note TEXT DEFAULT '',
     assigned_operator TEXT,
     status TEXT NOT NULL DEFAULT 'pending',
     signature TEXT NOT NULL,
+    signature_alg TEXT DEFAULT 'Ed25519',
+    provisioned_by TEXT,
+    not_before TIMESTAMPTZ,
+    exp TIMESTAMPTZ,
+    blueprint_json JSONB,
+    pattern_id TEXT,
+    pattern_hash TEXT,
+    selected_qids_lock JSONB,
+    selected_qids_lock_digest TEXT,
+    locked_batch_id TEXT,
+    copies_confirmed INTEGER NOT NULL DEFAULT 0,
+    idempotency_key TEXT UNIQUE,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     completed_at TIMESTAMPTZ
 );
 
 CREATE TABLE IF NOT EXISTS public.audit_logs (
     id BIGSERIAL PRIMARY KEY,
+    seq BIGINT,
     event_type TEXT NOT NULL,
     job_id TEXT,
     actor TEXT,
     details JSONB NOT NULL,
     entry_hash TEXT NOT NULL,
     prev_hash TEXT NOT NULL,
+    entry_hmac TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 

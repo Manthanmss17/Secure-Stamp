@@ -1,97 +1,141 @@
 """
 edge_node/audit_emitter.py
-Cryptographic audit event emitter and cloud mirror for edge node:
-- Uses audit_log.py to write tamper-evident local hash-chained records
-- Mirrors events asynchronously to Supabase 'events' table using anon key
-- Fault-tolerant: if cloud is unreachable, queues locally to JSONL, never blocking printing
+Station audit event emitter standardized on ``public.audit_logs`` (U10).
+Queues failed cloud writes to an explicit offline queue file, logs warnings on failure,
+and automatically flushes pending queue records when connectivity resumes.
 """
 
-import os
-import sys
+import datetime
 import json
 import logging
+import os
+import sys
 from typing import Any, Dict, List, Optional
-from dotenv import load_dotenv
 
-# Permitted import: audit_log from root
-_root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if _root_dir not in sys.path:
-    sys.path.insert(0, _root_dir)
+_ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT_DIR not in sys.path:
+    sys.path.insert(0, _ROOT_DIR)
 
-import audit_log
+import audit_log  # noqa: E402
 
 logger = logging.getLogger("edge_node.audit_emitter")
 
-OFFLINE_EVENT_QUEUE = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)),
-    "edge_state",
-    "cloud_events_offline.jsonl"
-)
+
+def _default_queue_file() -> str:
+    env_p = os.environ.get("EDGE_AUDIT_QUEUE_FILE", "").strip()
+    if env_p:
+        return env_p
+    local_app = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".securestamp")
+    return os.path.join(local_app, "edge_audit_queue.jsonl")
+
+
+def _queue_record(payload: Dict[str, Any], queue_file: Optional[str] = None) -> None:
+    target = queue_file or _default_queue_file()
+    parent = os.path.dirname(os.path.abspath(target))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(target, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(payload, sort_keys=True, ensure_ascii=False) + "\n")
+        fh.flush()
+
+
+def flush_offline_queue(queue_file: Optional[str] = None) -> int:
+    """Retry sending any queued offline events to Supabase ``public.audit_logs``."""
+    target = queue_file or _default_queue_file()
+    if not os.path.exists(target):
+        return 0
+    sb = audit_log._get_supabase_client()
+    if sb is None:
+        return 0
+
+    with open(target, "r", encoding="utf-8") as fh:
+        lines = [ln.strip() for ln in fh if ln.strip()]
+    if not lines:
+        return 0
+
+    sent = 0
+    remaining: List[str] = []
+    for idx, ln in enumerate(lines):
+        try:
+            payload = json.loads(ln)
+            sb.table("audit_logs").insert(payload).execute()
+            sent += 1
+        except Exception as exc:
+            logger.warning("Failed flushing queued audit event %d/%d: %s", idx + 1, len(lines), exc)
+            remaining.extend(lines[idx:])
+            break
+
+    if not remaining:
+        try:
+            os.remove(target)
+        except OSError:
+            pass
+    else:
+        tmp = f"{target}.tmp"
+        with open(tmp, "w", encoding="utf-8") as wfh:
+            for ln in remaining:
+                wfh.write(ln + "\n")
+        os.replace(tmp, target)
+    return sent
 
 
 def emit_event(
     event_type: str,
-    key_serial: str,
-    job_id: str = "",
-    qids: Optional[List[str]] = None,
-    paper_sha256: str = "",
-    details: Optional[Dict[str, Any]] = None
-) -> Dict[str, Any]:
+    job_id: Optional[str],
+    station_id: str,
+    details: Optional[Dict[str, Any]] = None,
+    *,
+    queue_file: Optional[str] = None,
+    local_audit_path: Optional[str] = None,
+) -> bool:
     """
-    Appends a hash-chained audit event locally and attempts insertion to Supabase.
+    Emit a signed station audit event into local hash-chained JSONL and Supabase ``public.audit_logs``.
+    On cloud write failure, queues payload cleanly for retry and logs warning (never drops silently).
+    """
+    flush_offline_queue(queue_file=queue_file)
 
-    Security Rule:
-    - Never include secret key material or plaintext question statements in events.
-    """
-    payload = details.copy() if details else {}
-    payload["key_serial"] = key_serial
+    det = dict(details or {})
+    det.setdefault("station_id", str(station_id or ""))
     if job_id:
-        payload["job_id"] = job_id
-    if qids is not None:
-        payload["qids"] = qids
-    if paper_sha256:
-        payload["paper_sha256"] = paper_sha256
+        det.setdefault("job_id", str(job_id))
 
-    # 1. Local tamper-evident hash-chained audit log
-    local_record = audit_log.append_audit_event(event_type, payload)
-
-    # 2. Supabase Cloud Mirror (insert-only, anon key)
-    supabase_url = os.environ.get("SUPABASE_URL", "")
-    supabase_anon_key = os.environ.get("SUPABASE_ANON_KEY", "")
-
-    cloud_logged = False
-    cloud_row = {
-        "event": event_type,
-        "key_serial": key_serial,
-        "qids": json.dumps(qids or []),
-        "location": "EDGE-NODE (PC)",
-        "paper_hash": paper_sha256 or job_id or "N/A"
-    }
-
-    if supabase_url and supabase_anon_key:
-        try:
-            from supabase import create_client
-            sb = create_client(supabase_url, supabase_anon_key)
-            sb.table("events").insert(cloud_row).execute()
-            cloud_logged = True
-            logger.info("Mirrored %s event to Supabase cloud vault.", event_type)
-        except Exception as e:
-            logger.warning("Cloud event mirroring skipped (%s). Queuing locally.", e)
-            _queue_offline_event(cloud_row)
-    else:
-        _queue_offline_event(cloud_row)
-
-    return {
-        "local_entry_hash": local_record.get("entry_hash"),
-        "cloud_logged": cloud_logged
-    }
-
-
-def _queue_offline_event(event_row: Dict[str, Any]):
-    """Saves un-synced events locally so printing never fails when offline."""
+    target_log = local_audit_path or audit_log.DEFAULT_AUDIT_LOG_PATH
     try:
-        os.makedirs(os.path.dirname(OFFLINE_EVENT_QUEUE), exist_ok=True)
-        with open(OFFLINE_EVENT_QUEUE, "a", encoding="utf-8") as f:
-            f.write(json.dumps(event_row) + "\n")
-    except Exception as e:
-        logger.debug("Failed to queue offline event: %s", e)
+        entry = audit_log.append_audit_event(event_type, det, log_path=target_log)
+    except Exception as exc:
+        logger.warning("Failed appending local station audit event '%s': %s", event_type, exc)
+        entry = {
+            "seq": 0,
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "event": event_type,
+            "details": det,
+            "prev_hash": audit_log.GENESIS_HASH,
+            "entry_hash": "",
+            "entry_hmac": "",
+        }
+
+    sb = audit_log._get_supabase_client()
+    if sb is None:
+        return False
+
+    cloud_payload = {
+        "event_type": event_type,
+        "job_id": str(job_id) if job_id else None,
+        "actor": str(det.get("operator") or station_id or "STATION"),
+        "details": {
+            **det,
+            "_seq": entry.get("seq", 0),
+            "_entry_hmac": entry.get("entry_hmac", ""),
+            "_audit_timestamp": entry.get("timestamp", ""),
+        },
+        "entry_hash": entry.get("entry_hash", ""),
+        "prev_hash": entry.get("prev_hash", audit_log.GENESIS_HASH),
+        "created_at": entry.get("timestamp"),
+    }
+    try:
+        sb.table("audit_logs").insert(cloud_payload).execute()
+        return True
+    except Exception as exc:
+        logger.warning("Cloud audit_logs emit failed (%s); queuing event '%s' for retry.", exc, event_type)
+        _queue_record(cloud_payload, queue_file=queue_file)
+        return False
