@@ -1,3 +1,5 @@
+> **[ARCHIVED DOCUMENT]** Historical Phase-0 planning artifact retained for reference only. See [docs/ARCHITECTURE.md](../ARCHITECTURE.md) and [README.md](../../README.md) for current behavior (USB pendrives, Raspberry Pi lsblk, and RSA-2048 have been retired).
+
 # JOB_PROVISION_PLAN.md
 ## Phase 0: Discovery & Implementation Plan for Print Job Provisioning
 

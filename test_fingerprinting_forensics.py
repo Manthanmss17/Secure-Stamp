@@ -1117,12 +1117,14 @@ def main() -> int:
         rep_blank_ctrl = run_forensic_trace("s9_blank_ctrl.png", _bgr_to_png_bytes(blank_ctrl), db_path=db_path, persist=True)
         assert rep_blank_ctrl["verification_status"] == "UNIDENTIFIED", rep_blank_ctrl
 
-        # Case 9.8: Supplied real forensic images regression log (if present on disk)
-        for sup_label, sup_path in (
-            ("img1_Q2_top_cut", r"d:\secure-stamp2\forensic_storage\INV-130DBA32E3ED\img1_Q2_top_cut.png"),
-            ("img2_Q1_under_section", r"d:\secure-stamp2\forensic_storage\INV-3C4CBDD3CA93\img2_Q1_under_section.png"),
-            ("WhatsApp_Image", r"d:\secure-stamp2\forensic_storage\INV-87E9E73832F7\WhatsApp_Image.jpeg"),
+        # Case 9.8: Supplied real forensic images regression log (if present in local storage; explicit SKIP if absent)
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        for sup_label, sup_rel in (
+            ("img1_Q2_top_cut", os.path.join("forensic_storage", "INV-130DBA32E3ED", "img1_Q2_top_cut.png")),
+            ("img2_Q1_under_section", os.path.join("forensic_storage", "INV-3C4CBDD3CA93", "img2_Q1_under_section.png")),
+            ("WhatsApp_Image", os.path.join("forensic_storage", "INV-87E9E73832F7", "WhatsApp_Image.jpeg")),
         ):
+            sup_path = os.path.join(base_dir, sup_rel)
             if os.path.isfile(sup_path):
                 with open(sup_path, "rb") as sf:
                     sup_rep = run_forensic_trace(os.path.basename(sup_path), sf.read(), enable_experimental_text=True, db_path=db_path, persist=False)
@@ -1131,6 +1133,8 @@ def main() -> int:
                 if sup_label == "WhatsApp_Image":
                     assert se["page_geometric_state"] != "VERIFIED" and se["question_image_state"] != "VERIFIED"
                 print(f"    [SUPPLIED {sup_label}] status={sup_rep['verification_status']} pgeo={se['page_geometric_state']} ({se.get('page_border_diagnosis')}) qgeo={se['question_geometric_state']} qimg={se.get('question_image_state')}")
+            else:
+                print(f"    [SKIP] Supplied fixture missing: {sup_rel}")
 
         print("  [PASS] Step [9] Layer 2B QIMG, PGEO Diagnosis, Dim Mobile Photo, NO_BORDER, & Supplied Regression passed!")
         return 0

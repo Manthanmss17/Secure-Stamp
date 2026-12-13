@@ -1,3 +1,5 @@
+> **[ARCHIVED DOCUMENT]** Historical Phase-0 planning artifact retained for reference only. See [docs/ARCHITECTURE.md](../ARCHITECTURE.md) and [README.md](../../README.md) for current behavior (USB pendrives, Raspberry Pi lsblk, and RSA-2048 have been retired).
+
 # DATA CONTRACT & DISCOVERY REPORT: PROJECT SECURESTAMP
 
 **Author:** Senior Applied Cryptographer & Python Engineer  
@@ -49,27 +51,27 @@ securestamp/
 ### 1.2 Module Identification & Entry Points
 1. **OCR Module (REAL & DONE — Do Not Touch):**
    - **File:** `ingestion.py`
-   - **Core Text Extraction Entry Point:** [`extract_text_from_file(file_path: str) -> str`](file:///c:/Users/Sakshi/Downloads/securestamp/securestamp/ingestion.py#L473-L589)
+   - **Core Text Extraction Entry Point:** [`extract_text_from_file(file_path: str) -> str`](../../ingestion.py#L473-L589)
      - PDF: Direct text via PyMuPDF (`fitz`), automatic fallback to neural `EasyOCR` (`easyocr.Reader(['en'], gpu=False)`) for scanned/corrupted pages (lines 495–524).
      - Images (`.png`, `.jpg`, `.jpeg`): Automatic downscaling + `EasyOCR` with 2D bounding-box line clustering (`cluster_easyocr_boxes_to_lines`, lines 279–312, 526–545).
      - DOCX: Native paragraph & table parser (`extract_docx_lines`, lines 342–362).
    - **High-Level Pipelines:**
-     - [`process_document_ocr(file_path: str, clear_vault: bool = True) -> Dict[str, Any]`](file:///c:/Users/Sakshi/Downloads/securestamp/securestamp/ingestion.py#L1241-L1279)
-     - [`preview_questions_pipeline(file_path=None, raw_text=None, ...) -> Dict[str, Any]`](file:///c:/Users/Sakshi/Downloads/securestamp/securestamp/ingestion.py#L1318-L1370)
+     - [`process_document_ocr(file_path: str, clear_vault: bool = True) -> Dict[str, Any]`](../../ingestion.py#L1241-L1279)
+     - [`preview_questions_pipeline(file_path=None, raw_text=None, ...) -> Dict[str, Any]`](../../ingestion.py#L1318-L1370)
    - **CLI Entry Point:** `python ingestion.py` (lines 1475–1478).
 
 2. **Classifier Module (REAL & DONE — Do Not Touch):**
    - **File:** `ingestion.py` (co-working with `spell_corrector.py`)
    - **Classification Functions:**
-     - [`analyze_nlp_difficulty(text: str) -> Tuple[str, str, int, str]`](file:///c:/Users/Sakshi/Downloads/securestamp/securestamp/ingestion.py#L620-L659): Evaluates Bloom's Taxonomy keyword intersection against `BLOOM_LEVELS` (L1-Remember through L6-Create). Infers difficulty (`"Easy"`, `"Medium"`, `"Hard"`), marks (2, 5, 10), and topic (`"Cryptography"`, `"Operating Systems"`, `"Data Mining & Analytics"`, `"Network Security"`, `"Algorithms"`, `"Database Systems"`, `"General"`).
-     - [`extract_co_and_bloom(...)`](file:///c:/Users/Sakshi/Downloads/securestamp/securestamp/ingestion.py#L661-L734): Extracts Course Outcome (`CO1`–`CO6`), Bloom Level, applies [`autocorrect_text`](file:///c:/Users/Sakshi/Downloads/securestamp/securestamp/spell_corrector.py).
+     - [`analyze_nlp_difficulty(text: str) -> Tuple[str, str, int, str]`](../../ingestion.py#L620-L659): Evaluates Bloom's Taxonomy keyword intersection against `BLOOM_LEVELS` (L1-Remember through L6-Create). Infers difficulty (`"Easy"`, `"Medium"`, `"Hard"`), marks (2, 5, 10), and topic (`"Cryptography"`, `"Operating Systems"`, `"Data Mining & Analytics"`, `"Network Security"`, `"Algorithms"`, `"Database Systems"`, `"General"`).
+     - [`extract_co_and_bloom(...)`](../../ingestion.py#L661-L734): Extracts Course Outcome (`CO1`–`CO6`), Bloom Level, applies [`autocorrect_text`](../../spell_corrector.py).
    - **Main Classification Entry Point:**
-     - [`parse_and_classify_questions(raw_text: str, custom_cos=None, subject_override=None) -> Tuple[str, List[Dict[str, Any]]]`](file:///c:/Users/Sakshi/Downloads/securestamp/securestamp/ingestion.py#L791-L1160): Handles 3 document layouts (Question Bank syntax, Autonomous Table columns, and unstructured university examination papers with question segmentation).
+     - [`parse_and_classify_questions(raw_text: str, custom_cos=None, subject_override=None) -> Tuple[str, List[Dict[str, Any]]]`](../../ingestion.py#L791-L1160): Handles 3 document layouts (Question Bank syntax, Autonomous Table columns, and unstructured university examination papers with question segmentation).
 
 3. **Current SIMULATED Encryption Engine (Being Replaced):**
    - **Files:** `ingestion.py` (encryption) & `edge_node.py` (decryption)
-   - **Key Generation:** [`generate_keypair(pin="1234")`](file:///c:/Users/Sakshi/Downloads/securestamp/securestamp/ingestion.py#L83-L118): Generates standard RSA-2048 keypair, saving encrypted private key to `./simulated_usb/usb_hardware.key` and public key to `./station_public.key`.
-   - **Question Encryption:** [`encrypt_and_vault_question(public_key, q_data, ...)`](file:///c:/Users/Sakshi/Downloads/securestamp/securestamp/ingestion.py#L1163-L1239):
+   - **Key Generation:** [`generate_keypair(pin="1234")`](../../ingestion.py#L83-L118): Generates standard RSA-2048 keypair, saving encrypted private key to `./simulated_usb/usb_hardware.key` and public key to `./station_public.key`.
+   - **Question Encryption:** [`encrypt_and_vault_question(public_key, q_data, ...)`](../../ingestion.py#L1163-L1239):
      - Encrypts payload dictionary JSON with AES-256-GCM using `iv = os.urandom(12)`.
      - Wraps 256-bit AES key with RSA Station Public Key via `RSA-OAEP(SHA-256)`.
      - Writes into local SQLite table `encrypted_questions` in `vault.db`.
@@ -79,7 +81,7 @@ securestamp/
      - Does not bind question metadata to ciphertext via Authenticated Associated Data (AAD).
 
 4. **Orchestrator / Main Execution Script:**
-   - **File:** [`run_securestamp.py`](file:///c:/Users/Sakshi/Downloads/securestamp/securestamp/run_securestamp.py)
+   - **File:** [`run_securestamp.py`](../../run_securestamp.py)
    - Coordinates end-to-end pipeline: OCR document generation -> key provisioning -> ingestion -> FastAPI vault server -> Edge print node.
 
 ---

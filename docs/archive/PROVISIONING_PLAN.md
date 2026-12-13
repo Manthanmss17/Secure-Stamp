@@ -1,3 +1,5 @@
+> **[ARCHIVED DOCUMENT]** Historical Phase-0 planning artifact retained for reference only. See [docs/ARCHITECTURE.md](../ARCHITECTURE.md) and [README.md](../../README.md) for current behavior (USB pendrives, Raspberry Pi lsblk, and RSA-2048 have been retired).
+
 # PHASE 0 DISCOVERY REPORT: PHYSICAL KEY PROVISIONING PLAN
 
 **Project:** SecureStamp — Zero-Trust Post-Quantum Ephemeral Exam Printing Ecosystem  
@@ -56,13 +58,13 @@ The keys in `keys/` are the canonical root of trust for the entire system:
 ## 2. Admin UI & Paper Creation Flow Analysis
 
 ### 2.1 The Admin-Side Paper Creation Page
-* **Frontend Component:** `EdgeNodeTab` in [`frontend/src/App.jsx`](file:///c:/Users/Sakshi/Downloads/securestamp/securestamp/frontend/src/App.jsx#L5925-L6800), accessible via the **Controller of Examinations (COE) Master Station** (`role === 'admin'`).
+* **Frontend Component:** `EdgeNodeTab` in [`frontend/src/App.jsx`](../../frontend/src/App.jsx#L5925-L6800), accessible via the **Controller of Examinations (COE) Master Station** (`role === 'admin'`).
 * **Role & Navigation:**
-  - Login page [`frontend/src/App.jsx:69-122`](file:///c:/Users/Sakshi/Downloads/securestamp/securestamp/frontend/src/App.jsx#L69-L122) provides a role toggle (`teacher` vs `admin`).
+  - Login page [`frontend/src/App.jsx:69-122`](../../frontend/src/App.jsx#L69-L122) provides a role toggle (`teacher` vs `admin`).
   - Entering Key `1234` logs in the user as `COE-CHIEF` (Dr. Exam Controller, Controller of Examinations).
   - Admin dashboard tabs:
-    - `vault`: [`VaultTab`](file:///c:/Users/Sakshi/Downloads/securestamp/securestamp/frontend/src/App.jsx#L5380): Academic Hierarchy Navigator (Dept $\rightarrow$ Year $\rightarrow$ Semester $\rightarrow$ Subject) with a `⚡ Prepare Exam for <Subject>` action button.
-    - `edge`: [`EdgeNodeTab`](file:///c:/Users/Sakshi/Downloads/securestamp/securestamp/frontend/src/App.jsx#L5925): **The Admin Exam Paper Configuration and Edge Print Node**. Here the admin:
+    - `vault`: [`VaultTab`](../../frontend/src/App.jsx#L5380): Academic Hierarchy Navigator (Dept $\rightarrow$ Year $\rightarrow$ Semester $\rightarrow$ Subject) with a `⚡ Prepare Exam for <Subject>` action button.
+    - `edge`: [`EdgeNodeTab`](../../frontend/src/App.jsx#L5925): **The Admin Exam Paper Configuration and Edge Print Node**. Here the admin:
       1. Selects Exam Paper Layout & Marks (20M IA format, 40M Mid-Sem, 80M University format).
       2. Configures College Header & Instructions (`instituteName`, `examTitle`, `durationStr`, `customInstructions`, `semesterName`, `branchName`).
       3. Simulates hardware readiness (GPIO 17 Key Switch and Physical USB Token with PIN).
@@ -71,8 +73,8 @@ The keys in `keys/` are the canonical root of trust for the entire system:
 
 ### 2.2 Serving & Port Architecture
 * **Frontend:** React 18 SPA served via Vite on `http://localhost:5173`.
-* **Backend:** FastAPI application in [`server.py`](file:///c:/Users/Sakshi/Downloads/securestamp/securestamp/server.py), bound by default to `127.0.0.1:8000` (or `0.0.0.0:8000` via Uvicorn).
-* **API Client:** [`frontend/src/lib/api.js`](file:///c:/Users/Sakshi/Downloads/securestamp/securestamp/frontend/src/lib/api.js), pointing to `BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000'`.
+* **Backend:** FastAPI application in [`server.py`](../../server.py), bound by default to `127.0.0.1:8000` (or `0.0.0.0:8000` via Uvicorn).
+* **API Client:** [`frontend/src/lib/api.js`](../../frontend/src/lib/api.js), pointing to `BASE = import.meta.env.VITE_API_URL || 'http://localhost:8000'`.
 
 ### 2.3 Current Admin Authentication Status
 * **Frontend:** Key check (`adminKey === '1234' || adminKey.toLowerCase() === 'admin'`) in `LoginPage` (`frontend/src/App.jsx:109`).
@@ -161,8 +163,8 @@ The keys in `keys/` are the canonical root of trust for the entire system:
   - Returns: `{"status": "SUCCESS", "message": "Key provisioned and verified", "event": {...}}`
 
 ### 4.2 Frontend Integration
-* **File to modify:** [`frontend/src/lib/api.js`](file:///c:/Users/Sakshi/Downloads/securestamp/securestamp/frontend/src/lib/api.js) — Add `listProvisionDrives` and `provisionPhysicalKey`.
-* **File to modify:** [`frontend/src/App.jsx`](file:///c:/Users/Sakshi/Downloads/securestamp/securestamp/frontend/src/App.jsx) — In `EdgeNodeTab`:
+* **File to modify:** [`frontend/src/lib/api.js`](../../frontend/src/lib/api.js) — Add `listProvisionDrives` and `provisionPhysicalKey`.
+* **File to modify:** [`frontend/src/App.jsx`](../../frontend/src/App.jsx) — In `EdgeNodeTab`:
   - Add "Physical Key Provisioning" card matching existing glassmorphic styling (`glass-card`, `stat-badge`, `btn-gradient`).
   - Scan Drives button $\rightarrow$ Dropdown selector with drive size/label/serial.
   - Pre-provision modal / confirmation dialog ("This writes the secret key to `<drive>`. Continue?").

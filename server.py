@@ -34,7 +34,6 @@ load_dotenv()
 from typing import List, Optional, Dict, Any, Tuple
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Request, Header, Body
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, Response, HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 import logging
@@ -5551,7 +5550,7 @@ class OperatorPrintConfirmRequest(BaseModel):
     printer_name: Optional[str] = None
     retry_batch_id: Optional[str] = None
     force_new_batch: bool = False
-    enable_text_watermark: bool = True
+    enable_text_watermark: bool = False
     preview_only: bool = False
     readiness_attestation: Optional[Dict[str, Any]] = None
     print_settings: Optional[Dict[str, Any]] = None
@@ -5579,7 +5578,7 @@ class OperatorResumeRequest(BaseModel):
     duplex_mode: str = "simplex"
     send_flush_page_after: bool = True
     async_stream: bool = False
-    enable_text_watermark: bool = True
+    enable_text_watermark: bool = False
     station_id: Optional[str] = None
 
 

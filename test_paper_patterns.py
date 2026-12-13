@@ -843,6 +843,117 @@ class TestPaperPatternsVPPCOE(unittest.TestCase):
                 server.validate_vault_stock_for_quota = orig_stock
                 server._create_supabase_client = orig_sb
 
+    def test_13_ram_pdf_watermark_safe_zones_and_custom_preset_crud(self):
+        import base64
+        import io
+        from PIL import Image
+        from fastapi.testclient import TestClient
+        import server
+
+        im = Image.new("RGB", (240, 44), color=(25, 55, 109))
+        bio = io.BytesIO()
+        im.save(bio, format="PNG")
+        photo_uri = "data:image/png;base64," + base64.b64encode(bio.getvalue()).decode("ascii")
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            db_path = os.path.join(tmpdir, "test_fp_merged.db")
+            qs = _make_questions(8)
+            for border_style, show_co, show_blooms in [
+                ("TABLE_GRID", True, True),
+                ("TABLE_GRID", False, True),
+                ("NO_BORDER", False, False),
+            ]:
+                bp = copy.deepcopy(pattern_schema.get_system_presets()[0])
+                bp["header_photo_base64"] = photo_uri
+                bp["layout_options"] = {
+                    "border_style": border_style,
+                    "show_co_column": show_co,
+                    "show_blooms_column": show_blooms,
+                }
+                job_id = f"JOB-FP-{border_style}-{int(show_co)}{int(show_blooms)}"
+                bundle = fingerprint_registry.get_or_create_batch_for_print(
+                    job_id=job_id,
+                    copies_requested=1,
+                    printer_id="TEST-PRN",
+                    operator_id="op_test",
+                    db_path=db_path,
+                )
+                pdf_buf, pdf_sha, report = pdf_embedder.build_and_embed_exam_pdf_in_memory(
+                    {
+                        "job_id": job_id,
+                        "copies": 1,
+                        "blueprint": bp,
+                        "layout_options": bp["layout_options"],
+                        "header_photo_base64": photo_uri,
+                        "sections": bp["sections"],
+                    },
+                    qs,
+                    canonical_payload=bundle["fingerprint"]["canonical_payload"],
+                    hmac_hex=bundle["hmac"],
+                    enable_text_watermark=False,
+                    validate_extraction=True,
+                )
+                self.assertTrue(report.get("valid"), f"Fingerprint validation failed for {border_style}: {report}")
+                self.assertEqual(len(pdf_sha), 64)
+                doc = fitz.open(stream=bytes(pdf_buf), filetype="pdf")
+                try:
+                    page0 = doc[0]
+                    mm_per_pt = 25.4 / 72.0
+                    imgs = page0.get_images(full=True)
+                    self.assertGreaterEqual(len(imgs), 2)
+                    rects_mm = [
+                        (r.x0 * mm_per_pt, r.y0 * mm_per_pt, r.x1 * mm_per_pt, r.y1 * mm_per_pt)
+                        for info in imgs
+                        for r in page0.get_image_rects(info[0])
+                    ]
+                    header_rects = [
+                        rc for rc in rects_mm
+                        if rc[0] >= 14.5 and rc[2] <= 168.5 and rc[1] >= 2.8 and rc[3] <= 24.5
+                    ]
+                    self.assertTrue(header_rects, f"Header photo must sit left of QR zone, got {rects_mm}")
+                finally:
+                    doc.close()
+                pdf_buf[:] = b"\x00" * len(pdf_buf)
+
+            orig_db = server.VAULT_DB_PATH
+            orig_missing = dict(server._RBAC_SUPABASE_TABLES_MISSING)
+            orig_stock = server.validate_vault_stock_for_quota
+            orig_sb = server._create_supabase_client
+            orig_preview = os.environ.get("ALLOW_TEST_PAPER_PREVIEW")
+            server.VAULT_DB_PATH = os.path.join(tmpdir, "vault_presets.db")
+            server._RBAC_SUPABASE_TABLES_MISSING["print_operators"] = True
+            server._RBAC_SUPABASE_TABLES_MISSING["print_jobs"] = True
+            server._RBAC_SUPABASE_TABLES_MISSING["paper_patterns"] = True
+            server.validate_vault_stock_for_quota = lambda quota, topics=None: None
+            server._create_supabase_client = lambda: None
+            os.environ["ALLOW_TEST_PAPER_PREVIEW"] = "0"
+            try:
+                client = TestClient(server.app)
+                from tests.offline_guard import make_coe_headers
+                coe_hdr = make_coe_headers(server)
+                custom_bp = copy.deepcopy(pattern_schema.get_system_presets()[0])
+                custom_bp["pattern_id"] = "pat_custom_unit_test"
+                custom_bp["name"] = "Unit Test Preset"
+                custom_bp["is_system_preset"] = False
+                custom_bp["header_photo_base64"] = photo_uri
+                self.assertEqual(
+                    client.post("/api/v1/blueprints/presets", headers=coe_hdr, json={"subject": "PatternTest", "blueprint": custom_bp}).status_code,
+                    200,
+                )
+                self.assertEqual(client.delete("/api/v1/blueprints/presets/pat_ia_20m", headers=coe_hdr).status_code, 400)
+                self.assertEqual(client.delete("/api/v1/blueprints/presets/pat_custom_unit_test", headers=coe_hdr).status_code, 200)
+                self.assertFalse(client.get("/api/v1/papers/preview-status", headers=coe_hdr).json()["enabled"])
+            finally:
+                server.VAULT_DB_PATH = orig_db
+                server._RBAC_SUPABASE_TABLES_MISSING.clear()
+                server._RBAC_SUPABASE_TABLES_MISSING.update(orig_missing)
+                server.validate_vault_stock_for_quota = orig_stock
+                server._create_supabase_client = orig_sb
+                if orig_preview is None:
+                    os.environ.pop("ALLOW_TEST_PAPER_PREVIEW", None)
+                else:
+                    os.environ["ALLOW_TEST_PAPER_PREVIEW"] = orig_preview
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
