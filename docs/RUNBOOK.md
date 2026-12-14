@@ -76,3 +76,32 @@
 
 - On restart, `station_agent/wal_journal.py` scans `station_wal.jsonl` for `BEGIN` records lacking `COMMIT` or `ABORT`.
 - Any subsequent print attempt raises `CrashRecoveryReverificationRequired` and refuses execution until the Print Operator physically verifies the printed paper stack count, records the reconciliation via `mark_operator_reverified(op_id, operator_username)`, and resumes safely from `copies_confirmed + 1` via server job state.
+
+---
+
+## 7. Production Audited ML-KEM-768 Installation (`liboqs` + `liboqs-python`)
+
+Production mode (`SECURESTAMP_ENV=production` or **unset**) fails closed at startup unless `liboqs` and `liboqs-python` are installed (`encryption_engine/crypto_core.py:mlkem_boot_self_test`).
+
+1. **Debian / Cloud Docker Image (`deploy/Dockerfile`):**
+   - Pin Open Quantum Safe `liboqs` release tag **`0.12.0`** and Python wrapper **`liboqs-python==0.12.0`**.
+   - Before deploying, download the `0.12.0.tar.gz` release archive online, compute and record its SHA-256 (`sha256sum liboqs-0.12.0.tar.gz`), and verify that digest in your Dockerfile / CI build:
+     ```dockerfile
+     RUN curl -fsSL -o /tmp/liboqs.tar.gz \
+           https://github.com/open-quantum-safe/liboqs/archive/refs/tags/0.12.0.tar.gz \
+      && echo "<RECORDED_LIBOQS_0_12_0_SHA256>  /tmp/liboqs.tar.gz" | sha256sum -c - \
+      && cmake -S /tmp/liboqs -B /tmp/liboqs-build -DBUILD_SHARED_LIBS=ON -DOQS_DIST_BUILD=ON \
+      && cmake --build /tmp/liboqs-build --parallel \
+      && cmake --install /tmp/liboqs-build \
+      && ldconfig \
+      && pip install --no-cache-dir liboqs-python==0.12.0
+     ```
+2. **Windows Print Station PC (`x64`):**
+   - Build `liboqs` tag **`0.12.0`** with MSVC + CMake (`-DBUILD_SHARED_LIBS=ON -DOQS_DIST_BUILD=ON`) after verifying `(Get-FileHash liboqs-0.12.0.tar.gz -Algorithm SHA256).Hash` against your release-pinned digest, install `oqs.dll` into the station `.venv\Scripts` (or add its `bin` folder to `OQS_INSTALL_PATH`), and install `liboqs-python==0.12.0`.
+   - Confirm active backend on boot: look for `[BOOT] ML-KEM-768 self-test PASS backend=liboqs constant_time=True kat=PASS` in startup logs.
+3. **Full Multi-Platform Hash Lockfile Generation (Online CI / Release Machine):**
+   ```bash
+   pip install pip-tools
+   pip-compile --generate-hashes --output-file=requirements.lock.txt requirements.txt
+   pip install --require-hashes -r requirements.lock.txt
+   ```

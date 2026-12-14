@@ -154,6 +154,7 @@ from backend.app.services.vault_selection import (
 )
 
 import audit_log as _al
+from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from backend.app.core.middleware import configure_app_middleware
 from station_agent.print_worker import (
@@ -218,8 +219,8 @@ def get_operator_readiness(
                     "available_mb_after": report.get("ram", {}).get("available_mb"),
                 },
             )
-        except Exception:
-            pass
+        except Exception as audit_exc:
+            logger.warning("Audit append failed for BACKGROUND_APPS_AUTO_STOPPED (%s): %s", operator["username"], audit_exc)
     return report
 
 
@@ -243,8 +244,8 @@ def operator_free_ram(operator: Dict[str, Any] = Depends(require_operator)):
                 "available_mb_after": (stop_res.get("ram_after") or {}).get("available_mb"),
             },
         )
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Audit append failed for manual free-ram (%s): %s", operator["username"], audit_exc)
     return {
         "status": "SUCCESS",
         **stop_res,
@@ -629,8 +630,8 @@ def abort_operator_print_job(
                 "cancelled_os_jobs": purge_res.get("cancelled_jobs", 0),
             },
         )
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Audit append failed for PRINT_JOB_ABORTED (%s): %s", job_id, audit_exc)
 
     return {
         "status": "ABORTED",
@@ -785,8 +786,8 @@ def resume_operator_print_job(
                 "paper_size": coe_paper_size,
             },
         )
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Audit append failed for PRINT_JOB_RESUMED (%s): %s", job_id, audit_exc)
 
     worker_kwargs = dict(
         job_id=job_id,
@@ -1090,8 +1091,8 @@ def flush_printer_dram(
                 "pages": res.get("pages", 1),
             },
         )
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Audit append failed for PRINTER_DRAM_FLUSHED: %s", audit_exc)
     return {"status": "FLUSHED", **res}
 
 
@@ -1101,10 +1102,21 @@ def operator_stop_apps(operator: Dict[str, Any] = Depends(require_operator)):
     return operator_free_ram(operator=operator)
 
 
+@asynccontextmanager
+async def _station_lifespan(_app: FastAPI):
+    _sec_cfg.validate_boot_secrets()
+    from encryption_engine import crypto_core as _cc
+
+    boot_res = _cc.mlkem_boot_self_test()
+    logger.info("Station ML-KEM-768 backend verified: %s (constant_time=%s)", boot_res["backend"], boot_res["constant_time"])
+    yield
+
+
 station_app = FastAPI(
     title="SecureStamp Windows Print Station Agent",
     description="Local workstation GDI printing, hardware/process checks, and in-RAM decryption sidecar API.",
     version="1.0.0",
+    lifespan=_station_lifespan,
 )
 configure_app_middleware(station_app)
 station_app.include_router(router)

@@ -83,8 +83,10 @@ def require_audited_mlkem_backend() -> str:
         return "liboqs"
     if _sec_cfg.is_production_mode():
         raise RuntimeError(
-            "FATAL (B1.1): Audited constant-time ML-KEM backend (liboqs / python-oqs) is required "
-            "unless SECURESTAMP_ENV is explicitly 'development' or 'test'. Pure-Python kyber_py fallback is forbidden in production."
+            "FATAL (B1.1): Audited constant-time ML-KEM backend (liboqs / liboqs-python==0.12.0) is required "
+            "unless SECURESTAMP_ENV is explicitly 'development' or 'test'. "
+            "Install liboqs 0.12.0 + liboqs-python==0.12.0 and verify SHA-256 checksums per docs/RUNBOOK.md Section 7. "
+            "Pure-Python kyber_py fallback is forbidden in production."
         )
     allow_fallback = os.environ.get("ALLOW_UNAUDITED_KYBER_PY", "").strip() == "1" or env_mode in ("test", "development", "dev")
     if not allow_fallback:
@@ -813,3 +815,33 @@ def run_mlkem_kat_selfcheck() -> Dict[str, Any]:
         scrub_bytearray(ss_dec)
         scrub_bytearray(ss_wrong_sk)
         scrub_bytearray(ss_tampered)
+
+
+def mlkem_boot_self_test() -> Dict[str, Any]:
+    """
+    Boot self-test verifying the active ML-KEM-768 backend and pinned NIST FIPS-203 KAT vectors.
+    Fails closed in production mode when liboqs / liboqs-python is missing. Emits no secrets.
+    """
+    import security_config as _sec_cfg
+
+    env_mode = _sec_cfg.get_env_mode() or "unset"
+    backend_name = require_audited_mlkem_backend()
+    kat_res = run_mlkem_kat_selfcheck()
+    is_const = backend_name == "liboqs"
+    logger.info(
+        "[BOOT] ML-KEM-768 self-test PASS backend=%s constant_time=%s kat=PASS env=%s pk_len=%s ct_len=%s",
+        backend_name,
+        is_const,
+        env_mode,
+        kat_res.get("pk_len"),
+        kat_res.get("ct_len"),
+    )
+    return {
+        "status": "PASS",
+        "backend": backend_name,
+        "constant_time": is_const,
+        "kat_passed": kat_res.get("status") == "PASS",
+        "env": env_mode,
+        "pk_len": kat_res.get("pk_len"),
+        "ct_len": kat_res.get("ct_len"),
+    }

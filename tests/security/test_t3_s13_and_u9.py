@@ -23,6 +23,7 @@ CRITICAL_SECURITY_FILES = [
     "job_spec.py",
     "audit_log.py",
     "security_config.py",
+    "station_agent/api.py",
     "station_agent/job_verify.py",
     "station_agent/station_keystore.py",
     "station_agent/wal_journal.py",

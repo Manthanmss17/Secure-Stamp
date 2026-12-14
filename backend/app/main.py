@@ -34,8 +34,8 @@ async def _app_lifespan(_app: FastAPI):
     try:
         from encryption_engine import crypto_core as _cc
 
-        backend_name = _cc.require_audited_mlkem_backend()
-        logger.info("Boot ML-KEM-768 backend verified: %s", backend_name)
+        boot_res = _cc.mlkem_boot_self_test()
+        logger.info("Boot ML-KEM-768 backend verified: %s (constant_time=%s)", boot_res["backend"], boot_res["constant_time"])
     except Exception as exc:
         logger.error("Boot ML-KEM-768 check failed: %s", exc)
         raise
