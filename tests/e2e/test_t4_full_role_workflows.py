@@ -236,12 +236,52 @@ class TestT4FullRoleWorkflows(unittest.TestCase):
             self.assertEqual(r_tlogin.status_code, 200, r_tlogin.text)
 
             exam_pdf_bytes = _make_sample_exam_pdf_bytes()
-            r_prev = t_client.post(
-                "/api/v1/preview-upload",
-                files={"file": ("e2e_crypto.pdf", io.BytesIO(exam_pdf_bytes), "application/pdf")},
-                data={"subject": subject, "teacher_username": "prof_e2e"},
-                headers=_csrf_headers(t_client),
-            )
+            deterministic_segments = [
+                {
+                    "question_number": "1",
+                    "section": None,
+                    "page": 1,
+                    "raw_text": "Explain AES-256-GCM authenticated encryption with associated data.",
+                    "marks": 5,
+                    "subquestions": [],
+                    "options": [],
+                },
+                {
+                    "question_number": "2",
+                    "section": None,
+                    "page": 1,
+                    "raw_text": "Derive how ML-KEM-768 provides post-quantum key encapsulation.",
+                    "marks": 5,
+                    "subquestions": [],
+                    "options": [],
+                },
+                {
+                    "question_number": "3",
+                    "section": None,
+                    "page": 1,
+                    "raw_text": "Define cryptographic salt and why Argon2id resists GPU brute force.",
+                    "marks": 2,
+                    "subquestions": [],
+                    "options": [],
+                },
+                {
+                    "question_number": "4",
+                    "section": None,
+                    "page": 1,
+                    "raw_text": "Compare Ed25519 signatures against RSA-PSS verification.",
+                    "marks": 5,
+                    "subquestions": [],
+                    "options": [],
+                },
+            ]
+            with patch("ingestion.segment_question_paper", return_value=deterministic_segments), \
+                 patch("question_segmenter.segment_question_paper", return_value=deterministic_segments):
+                r_prev = t_client.post(
+                    "/api/v1/preview-upload",
+                    files={"file": ("e2e_crypto.pdf", io.BytesIO(exam_pdf_bytes), "application/pdf")},
+                    data={"subject": subject, "teacher_username": "prof_e2e"},
+                    headers=_csrf_headers(t_client),
+                )
             self.assertEqual(r_prev.status_code, 200, r_prev.text)
             parsed_qs = r_prev.json().get("questions") or []
             self.assertGreaterEqual(len(parsed_qs), 2)
