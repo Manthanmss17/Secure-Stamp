@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
-import { api, setTeacherToken, setOperatorToken, setInstituteAdminToken, setCoeToken } from '../../shared/api';
+import { api, setTeacherToken, setOperatorToken, setCoeToken } from '../../shared/api';
 import { IS_DESKTOP } from '../../shared/platform';
 import { PRESET_FACULTY } from '../../shared/ui/CommonUi';
 
-export default function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
+export default function LoginPage({ onLogin, serverOnline }) {
   const [role, setRole] = useState('teacher'); // 'teacher' | 'admin' | 'operator'
   const [selectedFacultyIdx, setSelectedFacultyIdx] = useState(0);
   const [customFaculty, setCustomFaculty] = useState({

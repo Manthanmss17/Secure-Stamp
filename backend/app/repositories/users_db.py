@@ -105,7 +105,7 @@ def _record_supabase_ok() -> None:
 
 def _record_supabase_err(table_name: str, exc: Exception) -> None:
     err_str = str(exc)
-    print(f"[SUPABASE SYNC ERROR] {table_name}: {err_str}")
+    logger.error("Supabase sync error (%s): %s", table_name, err_str)
     rt._CLOUD_SYNC_STATE["storage_backend"] = "local_sqlite"
     rt._CLOUD_SYNC_STATE["sync_error"] = f"{table_name}: {err_str}"
 
@@ -581,7 +581,7 @@ def _db_get_institute_user(username: str) -> Optional[Dict[str, Any]]:
             if _is_missing_table_error(e):
                 rt._RBAC_SUPABASE_TABLES_MISSING["institute_users"] = True
             else:
-                print(f"[SUPABASE SYNC WARN] institute_users: {e}")
+                logger.warning("Supabase sync institute_users warning: %s", e)
 
     _ensure_rbac_sqlite_tables()
     conn = sqlite3.connect(rt.VAULT_DB_PATH)
@@ -732,7 +732,7 @@ def _db_upsert_institute_user(record: Dict[str, Any]) -> Dict[str, Any]:
             if _is_missing_table_error(e):
                 rt._RBAC_SUPABASE_TABLES_MISSING["institute_users"] = True
             else:
-                print(f"[SUPABASE SYNC WARN] institute_users upsert: {e}")
+                logger.warning("Supabase sync institute_users upsert warning: %s", e)
 
     out = dict(row)
     out.pop("password_hash", None)

@@ -203,8 +203,8 @@ def log_operator_security_violation(
                     "reason": f"Exceeded {MAX_OPERATOR_VIOLATIONS_ALLOWED} workspace security violations.",
                 },
             )
-        except Exception:
-            pass
+        except Exception as audit_exc:
+            logger.warning("Audit append failed for OPERATOR_AUTO_DISABLED_VIOLATION_LIMIT (%s): %s", uname, audit_exc)
 
     return {
         "status": "ACCOUNT_DISABLED" if account_disabled else "LOGGED",

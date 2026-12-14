@@ -318,8 +318,8 @@ def fetch_paper(request: PaperFetchRequest, _rbac: Any = Depends(require_coe_or_
         except _sel.NoiseHealthError as nhe:
             try:
                 _al.append_audit_event("NOISE_HEALTH_FAILED", {"route": "/api/v1/fetch-paper", "error": str(nhe)})
-            except Exception:
-                pass
+            except Exception as audit_exc:
+                logger.warning("Audit append failed for NOISE_HEALTH_FAILED: %s", audit_exc)
             raise HTTPException(status_code=500, detail=f"[check Noise] failure: {nhe}")
 
         if bucket_commits:
@@ -433,8 +433,8 @@ def fetch_paper(request: PaperFetchRequest, _rbac: Any = Depends(require_coe_or_
         except _sel.NoiseHealthError as nhe:
             try:
                 _al.append_audit_event("NOISE_HEALTH_FAILED", {"route": "/api/v1/fetch-paper", "error": str(nhe)})
-            except Exception:
-                pass
+            except Exception as audit_exc:
+                logger.warning("Audit append failed for NOISE_HEALTH_FAILED: %s", audit_exc)
             raise HTTPException(status_code=500, detail=f"[check Noise] failure: {nhe}")
 
         # Fast non-deterministic subset selection matching requested marks (<1ms)
@@ -549,10 +549,10 @@ def fetch_paper(request: PaperFetchRequest, _rbac: Any = Depends(require_coe_or_
     try:
         import audit_log as _al
         _al.append_audit_event("FETCH_PAPER_SELECTED", fetch_audit_meta)
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Audit append failed for FETCH_PAPER_SELECTED: %s", audit_exc)
 
-    print(f"  [ðŸŒ SERVER] Serving blind encrypted payload for paper_id={paper_id} ({accumulated_marks} marks, {len(selected_blocks)} blocks, Subject: '{active_subject}') over API.")
+    logger.info("Serving blind encrypted payload paper_id=%s marks=%s blocks=%s subject=%s", paper_id, accumulated_marks, len(selected_blocks), active_subject)
 
     return PaperPayloadResponse(
         paper_id=paper_id,
@@ -812,8 +812,8 @@ def save_blueprint_endpoint(
         raise HTTPException(status_code=400, detail=f"Invalid blueprint payload: {ve}")
     try:
         ing.save_paper_blueprint(req.subject, saved_rec["blueprint"])
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Legacy blueprint mirror save note (%s): %s", req.subject, exc)
     return {
         "status": "SUCCESS",
         "subject": req.subject,

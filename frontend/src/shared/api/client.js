@@ -169,7 +169,7 @@ export const api = {
   getCloudHealth: ()     => req('GET',  '/api/v1/health'),
   getEntropy:    ()      => req('GET',  '/api/v1/entropy'),
   getVaultStats: ()      => req('GET',  '/api/v1/vault-stats'),
-  getSupabaseQuestions: (topic = null, diff = null) =>
+  getSupabaseQuestions: (topic = null) =>
     req('GET', `/api/v1/supabase-vault/questions${topic ? `?topic=${encodeURIComponent(topic)}` : ''}`),
   getSecurityLogs: (limit = 50) => req('GET', `/api/v1/security-logs?limit=${limit}`),
   ingest:        ()      => Promise.reject(new Error('Legacy RSA /api/v1/ingest has been retired.')),

@@ -68,8 +68,8 @@ def flush_offline_queue(queue_file: Optional[str] = None) -> int:
     if not remaining:
         try:
             os.remove(target)
-        except OSError:
-            pass
+        except OSError as exc:
+            logger.debug("Could not remove empty audit offline queue file: %s", exc)
     else:
         tmp = f"{target}.tmp"
         with open(tmp, "w", encoding="utf-8") as wfh:

@@ -345,7 +345,7 @@ def _fetch_vault_ciphertext_rows_in_ram() -> List[Dict[str, Any]]:
             if rows:
                 return rows
         except Exception as e:
-            print(f"[PRINT_EXEC WARN] Supabase vault fetch error: {e}")
+            logger.warning("Supabase vault fetch error: %s", e)
 
     if os.path.exists(rt.VAULT_DB_PATH):
         conn = sqlite3.connect(rt.VAULT_DB_PATH)

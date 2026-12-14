@@ -282,7 +282,6 @@ def _select_and_prepare_questions_in_ram(
             "[BLUEPRINT WARN] Print job %s has pattern_id='%s' that failed to resolve; check blueprint sync.",
             job_id, job.get("pattern_id"),
         )
-        print(f"[BLUEPRINT WARN] Print job {job_id} pattern_id '{job.get('pattern_id')}' failed to resolve!")
 
     if isinstance(active_bp, dict) and active_bp.get("sections"):
         sel_sections = _pattern_schema.pattern_to_job_sections(
@@ -317,8 +316,8 @@ def _select_and_prepare_questions_in_ram(
                 "NOISE_HEALTH_FAILED",
                 {"route": f"/api/v1/operator/jobs/{job_id}", "job_id": job_id, "error": str(nhe)},
             )
-        except Exception:
-            pass
+        except Exception as audit_exc:
+            logger.warning("Audit append failed for NOISE_HEALTH_FAILED (%s): %s", job_id, audit_exc)
         raise HTTPException(status_code=500, detail=f"[check Noise] failure: {nhe}")
     except InvalidTag:
         raise HTTPException(
@@ -430,8 +429,8 @@ def _load_persisted_live_progress(job_id: str) -> Dict[str, Any]:
                     return loaded
         finally:
             conn.close()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Could not load cached pattern for job %s from local SQLite: %s", job_id, exc)
     return {}
 
 
@@ -576,8 +575,8 @@ def _run_gdi_stream_worker(
         d_probe = fitz.open(stream=bytes(pdf_buffer), filetype="pdf")
         pages_per_copy = max(1, len(d_probe))
         d_probe.close()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Failed probing PDF page count for job %s: %s", job_id, exc)
 
     ram_now = _ph.check_ram_availability()
     _update_live_progress(
@@ -703,8 +702,8 @@ def _run_gdi_stream_worker(
         if not use_preview_only:
             try:
                 _ph.purge_printer_spooler(chosen_printer or None)
-            except Exception:
-                pass
+            except Exception as purge_exc:
+                logger.warning("Spooler purge note (%s): %s", chosen_printer or "default", purge_exc)
             print_res = _invoke_silent_print_compat(
                 _pb,
                 pdf_buffer,
@@ -769,14 +768,14 @@ def _run_gdi_stream_worker(
                     },
                 )
             except Exception as audit_err:
-                print(f"[AUDIT WARN] Failed logging TEST_PAPER_PREVIEW_GENERATED: {audit_err}")
+                logger.warning("Failed logging TEST_PAPER_PREVIEW_GENERATED: %s", audit_err)
             return {"aborted": False, "copies_completed": 0, "preview_only": True}
 
         if aborted:
             try:
                 _ph.purge_printer_spooler(chosen_printer or None)
-            except Exception:
-                pass
+            except Exception as purge_exc:
+                logger.warning("Spooler purge note (%s): %s", chosen_printer or "default", purge_exc)
             with rt._LIVE_PRINT_LOCK:
                 snap = dict(rt._LIVE_PRINT_PROGRESS.get(job_id) or {})
             done_so_far = int(snap.get("copies_completed") or max(0, start_copy_num - 1))
@@ -801,16 +800,16 @@ def _run_gdi_stream_worker(
                             "spooler_purged": True,
                         },
                     )
-                except Exception:
-                    pass
+                except Exception as audit_exc:
+                    logger.warning("Audit append failed for PRINT_JOB_ABORTED (%s): %s", job_id, audit_exc)
             _update_live_progress(job_id, status="ABORTED", error_detail="Print aborted cleanly after current page")
             return {"aborted": True, "copies_completed": done_so_far}
 
         if ram_timed_out:
             try:
                 _ph.purge_printer_spooler(chosen_printer or None)
-            except Exception:
-                pass
+            except Exception as purge_exc:
+                logger.warning("Spooler purge note (%s): %s", chosen_printer or "default", purge_exc)
             with rt._LIVE_PRINT_LOCK:
                 snap = dict(rt._LIVE_PRINT_PROGRESS.get(job_id) or {})
             done_so_far = int(snap.get("copies_completed") or max(0, start_copy_num - 1 + int(print_res.get("copies") or 0)))
@@ -888,13 +887,13 @@ def _run_gdi_stream_worker(
                 },
             )
         except Exception as audit_err:
-            print(f"[AUDIT WARN] Failed logging PRINT_JOB_COMPLETED: {audit_err}")
+            logger.warning("Failed logging PRINT_JOB_COMPLETED: %s", audit_err)
         return {"aborted": False, "copies_completed": total_copies}
     except Exception as print_err:
         try:
             _ph.purge_printer_spooler(chosen_printer or None)
-        except Exception:
-            pass
+        except Exception as purge_exc:
+            logger.warning("Error-path spooler purge note (%s): %s", chosen_printer or "default", purge_exc)
         _fp_reg.mark_batch_attempt_result(
             batch_rec["batch_id"],
             attempt_rec["attempt_id"],

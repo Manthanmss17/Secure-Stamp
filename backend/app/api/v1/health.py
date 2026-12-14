@@ -219,16 +219,18 @@ def get_entropy(_actor: Dict[str, Any] = Depends(require_authenticated_actor)):
     except _sel.NoiseHealthError as nhe:
         try:
             _al.append_audit_event("NOISE_HEALTH_FAILED", {"route": "/api/v1/entropy", "error": str(nhe)})
-        except Exception:
-            pass
+        except Exception as audit_exc:
+            logger.warning("Audit append failed for NOISE_HEALTH_FAILED: %s", audit_exc)
         raise HTTPException(status_code=500, detail=f"[check Noise] failure: {nhe}")
     finally:
         _sel._scrub_bytearray(seed_buf)
         del seed_buf
 
-    print(
-        f"  [ðŸŒ SERVER] Entropy [check Noise] PASS: commit={telemetry['seed_commitment'][:16]}... "
-        f"H={telemetry['shannon_entropy']:.4f} mono={telemetry['monobit_ratio']:.4f}"
+    logger.info(
+        "Entropy Noise Health Check PASS commit=%s H=%.4f mono=%.4f",
+        telemetry["seed_commitment"][:16],
+        telemetry["shannon_entropy"],
+        telemetry["monobit_ratio"],
     )
     return {
         "entropy_seed": telemetry["seed_commitment"],

@@ -609,7 +609,6 @@ def resolve_job_blueprint(
             "[BLUEPRINT WARN] Requested pattern_id '%s' could not be resolved from paper_blueprints or built-in presets.",
             req_pid,
         )
-        print(f"[BLUEPRINT WARN] pattern_id '{req_pid}' failed to resolve; check Supabase paper_blueprints / vault.db")
 
     if allow_subject_fallback and subj:
         subj_bp = _db_get_subject_blueprint(str(subj))
@@ -1078,7 +1077,7 @@ def sync_local_state_to_supabase(force_probe: bool = False) -> Dict[str, Any]:
                 }, on_conflict="pattern_id").execute()
                 synced_blueprints += 1
         except Exception as bp_sync_err:
-            print(f"[SUPABASE SYNC WARN] paper_blueprints: {bp_sync_err}")
+            logger.warning("Supabase sync paper_blueprints warning: %s", bp_sync_err)
 
         # Sync governance tables (institute_users, departments, teacher_subject_assignments, system_controls)
         try:
@@ -1104,7 +1103,7 @@ def sync_local_state_to_supabase(force_probe: bool = False) -> Dict[str, Any]:
                     }, on_conflict="username").execute()
                     synced_governance += 1
         except Exception as iu_err:
-            print(f"[SUPABASE SYNC WARN] institute_users: {iu_err}")
+            logger.warning("Supabase sync institute_users warning: %s", iu_err)
 
         try:
             if not rt._RBAC_SUPABASE_TABLES_MISSING.get("departments", False):
@@ -1121,7 +1120,7 @@ def sync_local_state_to_supabase(force_probe: bool = False) -> Dict[str, Any]:
                     }, on_conflict="dept_code").execute()
                     synced_governance += 1
         except Exception as dp_err:
-            print(f"[SUPABASE SYNC WARN] departments: {dp_err}")
+            logger.warning("Supabase sync departments warning: %s", dp_err)
 
         try:
             if not rt._RBAC_SUPABASE_TABLES_MISSING.get("teacher_subject_assignments", False):
@@ -1142,7 +1141,7 @@ def sync_local_state_to_supabase(force_probe: bool = False) -> Dict[str, Any]:
                     }, on_conflict="id").execute()
                     synced_governance += 1
         except Exception as ta_err:
-            print(f"[SUPABASE SYNC WARN] teacher_subject_assignments: {ta_err}")
+            logger.warning("Supabase sync teacher_subject_assignments warning: %s", ta_err)
 
         try:
             if not rt._RBAC_SUPABASE_TABLES_MISSING.get("system_controls", False):
@@ -1159,7 +1158,7 @@ def sync_local_state_to_supabase(force_probe: bool = False) -> Dict[str, Any]:
                     }, on_conflict="control_key").execute()
                     synced_governance += 1
         except Exception as sc_err:
-            print(f"[SUPABASE SYNC WARN] system_controls: {sc_err}")
+            logger.warning("Supabase sync system_controls warning: %s", sc_err)
 
         try:
             if not rt._RBAC_SUPABASE_TABLES_MISSING.get("department_subjects", False):
@@ -1192,7 +1191,7 @@ def sync_local_state_to_supabase(force_probe: bool = False) -> Dict[str, Any]:
                     }, on_conflict="id").execute()
                     synced_catalog_subjects += 1
         except Exception as ds_err:
-            print(f"[SUPABASE SYNC WARN] department_subjects: {ds_err}")
+            logger.warning("Supabase sync department_subjects warning: %s", ds_err)
 
         _record_supabase_ok()
     except Exception as e:

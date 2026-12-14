@@ -9,9 +9,40 @@ Fsync'd Write-Ahead Journal (WAL) for Print Station Crash Recovery (Section 6):
 
 import datetime
 import json
+import logging
 import os
 import threading
 from typing import Any, Dict, List, Optional
+
+
+logger = logging.getLogger("station_agent.wal_journal")
+
+
+logger = logging.getLogger("station_agent.wal_journal")
+
+
+logger = logging.getLogger("station_agent.wal_journal")
+
+
+logger = logging.getLogger("station_agent.wal_journal")
+
+
+logger = logging.getLogger("station_agent.wal_journal")
+
+
+logger = logging.getLogger("station_agent.wal_journal")
+
+
+logger = logging.getLogger("station_agent.wal_journal")
+
+
+logger = logging.getLogger("station_agent.wal_journal")
+
+
+logger = logging.getLogger("station_agent.wal_journal")
+
+
+logger = logging.getLogger("station_agent.wal_journal")
 
 
 class CrashRecoveryReverificationRequired(RuntimeError):
@@ -45,8 +76,8 @@ class WALJournal:
                 fh.flush()
                 try:
                     os.fsync(fh.fileno())
-                except OSError:
-                    pass
+                except OSError as exc:
+                    logger.debug("WAL fsync fallback note: %s", exc)
         return payload
 
     def begin_operation(

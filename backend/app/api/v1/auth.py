@@ -249,8 +249,8 @@ def governance_portal_login(req: InstituteAuthLoginRequest, request: Request, re
             "INSTITUTE_PORTAL_LOGIN" if canon_role == "INSTITUTE_ADMIN" else "USER_LOGIN_SUCCESS",
             {"actor": uname, "role": canon_role},
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Audit append failed on login (%s): %s", uname, exc)
 
     return {
         "status": "SUCCESS",
@@ -323,8 +323,8 @@ def logout_authenticated_session(
                 if existing is not None:
                     existing["token_version"] = int(existing.get("token_version") or 1) + 1
                     _db_upsert_institute_user(existing)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Logout token revocation note: %s", exc)
     _clear_auth_cookies(response)
     return {"status": "SUCCESS", "logged_out": True}
 

@@ -107,8 +107,8 @@ def _audit_file_lock(log_path: str):
                     try:
                         lf.seek(0)
                         _msvcrt.locking(lf.fileno(), _msvcrt.LK_UNLCK, 1)
-                    except OSError:
-                        pass
+                    except OSError as unlock_exc:
+                        logger.debug("Windows audit lock release note: %s", unlock_exc)
             finally:
                 lf.close()
 
@@ -239,8 +239,8 @@ def append_audit_event(
             fh.flush()
             try:
                 os.fsync(fh.fileno())
-            except OSError:
-                pass
+            except OSError as fsync_exc:
+                logger.debug("Audit log fsync note: %s", fsync_exc)
 
         anchor = {
             "last_seq": next_seq,
@@ -255,8 +255,8 @@ def append_audit_event(
             afh.flush()
             try:
                 os.fsync(afh.fileno())
-            except OSError:
-                pass
+            except OSError as fsync_exc:
+                logger.debug("Audit head anchor fsync note: %s", fsync_exc)
         os.replace(tmp_anchor, anchor_path)
 
     _sync_audit_entry_to_supabase(entry)
@@ -530,8 +530,8 @@ def fetch_cloud_audit_logs(limit: int = 100) -> Tuple[List[Dict[str, Any]], str,
             for ln in reversed(lines[-limit:]):
                 try:
                     local_entries.append(json.loads(ln))
-                except json.JSONDecodeError:
-                    pass
-        except Exception:
-            pass
+                except json.JSONDecodeError as dec_exc:
+                    logger.warning("Malformed audit log line skipped while reading logs: %s", dec_exc)
+        except Exception as exc:
+            logger.warning("Failed reading local audit log %s: %s", DEFAULT_AUDIT_LOG_PATH, exc)
     return local_entries, "local_sqlite", sync_err

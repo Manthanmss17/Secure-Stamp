@@ -268,8 +268,8 @@ def toggle_emergency_print_freeze(
                 "reason": clean_reason,
             },
         )
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Audit append failed in institute_admin governance action: %s", audit_exc)
 
     return {
         "status": "SUCCESS",
@@ -338,8 +338,8 @@ def provision_governance_user(
                 "access_valid_until": req.access_valid_until,
             },
         )
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Audit append failed in institute_admin governance action: %s", audit_exc)
     return {"status": "SUCCESS", "user": created}
 
 
@@ -415,8 +415,8 @@ def update_governance_user(
                 "access_valid_until": saved.get("access_valid_until"),
             },
         )
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Audit append failed in institute_admin governance action: %s", audit_exc)
     return {"status": "SUCCESS", "user": saved}
 
 
@@ -453,8 +453,8 @@ def force_logout_governance_user(
             "USER_FORCE_LOGGED_OUT",
             {"actor": admin_actor["username"], "target_user": uname, "new_token_version": new_ver},
         )
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Audit append failed in institute_admin governance action: %s", audit_exc)
     return {"status": "SUCCESS", "username": uname, "token_version": new_ver, "user": saved}
 
 
@@ -479,8 +479,8 @@ def upsert_governance_department(
             "DEPARTMENT_UPDATED",
             {"actor": admin_actor["username"], "dept_code": dept["dept_code"], "dept_name": dept["dept_name"]},
         )
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Audit append failed in institute_admin governance action: %s", audit_exc)
     return {"status": "SUCCESS", "department": dept}
 
 
@@ -497,8 +497,8 @@ def delete_governance_department(
         raise HTTPException(status_code=404, detail=f"Department '{code}' not found.")
     try:
         _al.append_audit_event("DEPARTMENT_DELETED", {"actor": admin_actor["username"], "dept_code": code})
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Audit append failed in institute_admin governance action: %s", audit_exc)
     return {"status": "SUCCESS", "dept_code": code, "deleted": True}
 
 
@@ -538,8 +538,8 @@ def create_teacher_subject_assignment(
                 "semester": row["semester"],
             },
         )
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Audit append failed in institute_admin governance action: %s", audit_exc)
     return {"status": "SUCCESS", "assignment": row}
 
 
@@ -555,8 +555,8 @@ def delete_teacher_subject_assignment(
         raise HTTPException(status_code=404, detail=f"Assignment '{assignment_id}' not found.")
     try:
         _al.append_audit_event("TEACHER_SUBJECT_UNASSIGNED", {"actor": admin_actor["username"], "assignment_id": assignment_id})
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Audit append failed in institute_admin governance action: %s", audit_exc)
     return {"status": "SUCCESS", "assignment_id": assignment_id, "deleted": True}
 
 
@@ -597,8 +597,8 @@ def create_catalog_subject(
                 "subject_name": created["subject_name"],
             },
         )
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Audit append failed in institute_admin governance action: %s", audit_exc)
     return {"status": "SUCCESS", "subject": created}
 
 
@@ -617,8 +617,8 @@ def delete_catalog_subject(
             "CATALOG_SUBJECT_DELETED",
             {"actor": admin_actor["username"], "subject_id": subject_id},
         )
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Audit append failed in institute_admin governance action: %s", audit_exc)
     return {"status": "SUCCESS", "id": subject_id, "deleted": True}
 
 
@@ -648,8 +648,8 @@ def bulk_save_teacher_subject_assignments(
                 "selected_scopes": [f"{s.dept_code}:{_normalize_semester_label(s.semester)}" for s in req.selected_scopes],
             },
         )
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Audit append failed in institute_admin governance action: %s", audit_exc)
     return {"status": "SUCCESS", **res}
 
 

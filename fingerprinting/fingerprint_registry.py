@@ -353,7 +353,7 @@ def register_new_batch_fingerprint(
             sb.table("print_batches").insert(batch_row).execute()
             sb.table("print_batch_attempts").insert(attempt_row).execute()
         except Exception as e:
-            print(f"[FINGERPRINT SUPABASE WARN] register_new_batch_fingerprint: {e}")
+            _logger.warning("Supabase register_new_batch_fingerprint warning: %s", e)
 
     return {
         "fingerprint": fp_row,
@@ -942,7 +942,7 @@ def save_forensic_investigation(
             if evidence_records:
                 sb.table("forensic_evidence").insert(evidence_records).execute()
         except Exception as e:
-            print(f"[FORENSIC SUPABASE WARN] save_forensic_investigation: {e}")
+            _logger.warning("Supabase save_forensic_investigation warning: %s", e)
 
 
 def get_forensic_investigation(

@@ -117,7 +117,7 @@ export default function App() {
           return combined.slice(-150);
         });
       }
-    } catch (err) {
+    } catch {
       // ignore transient poll error
     }
   }, []);
@@ -147,10 +147,14 @@ export default function App() {
 
   const handleLogout = useCallback(() => {
     setCurrentUser(null);
+    setVaultStats({ total: 0, subjects: [], records: [] });
+    setLogs([]);
+    setCoeAdminPassword('');
+    setCoeActivePattern(null);
+    setEntropy('');
     api.logout().catch(() => {});
     toast('Logged out of session', { icon: '👋' });
-    addLog('SYSTEM', 'User session terminated. Logged out.');
-  }, [addLog]);
+  }, []);
 
   // Verify or hydrate session strictly from backend /api/v1/auth/me (HttpOnly cookie + CSRF) (R-01 / R-02)
   useEffect(() => {

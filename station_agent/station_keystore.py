@@ -7,18 +7,39 @@ public key for cloud enrollment. Private key material never leaves the station.
 """
 
 import json
+import logging
 import os
 import stat
 from typing import Any, Dict, Optional, Tuple
 
 from encryption_engine import crypto_core
 
+logger = logging.getLogger("station_agent.keystore")
+
+logger = logging.getLogger("station_agent.keystore")
+
+logger = logging.getLogger("station_agent.keystore")
+
+logger = logging.getLogger("station_agent.keystore")
+
+logger = logging.getLogger("station_agent.keystore")
+
+logger = logging.getLogger("station_agent.keystore")
+
+logger = logging.getLogger("station_agent.keystore")
+
+logger = logging.getLogger("station_agent.keystore")
+
+logger = logging.getLogger("station_agent.keystore")
+
+logger = logging.getLogger("station_agent.keystore")
+
 
 def _restrict_keystore_acl(path: str) -> None:
     try:
         os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Could not apply POSIX keystore ACL on %s: %s", path, exc)
 
 
 def enroll_local_station_keypair(

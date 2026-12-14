@@ -308,6 +308,54 @@ def evaluate_mid_print_ram() -> Dict[str, Any]:
 _AUTHENTICODE_CACHE: Dict[str, Optional[bool]] = {}
 
 
+_WINDOWS_OS_SYSTEM_BINARIES: FrozenSet[str] = frozenset({
+    "smss.exe",
+    "csrss.exe",
+    "wininit.exe",
+    "services.exe",
+    "lsass.exe",
+    "svchost.exe",
+    "dwm.exe",
+    "explorer.exe",
+    "winlogon.exe",
+    "spoolsv.exe",
+    "conhost.exe",
+    "audiodg.exe",
+    "fontdrvhost.exe",
+    "sihost.exe",
+    "ctfmon.exe",
+    "runtimebroker.exe",
+    "searchindexer.exe",
+    "taskmgr.exe",
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+})
+
+_SUSPICIOUS_WRITABLE_DIR_MARKERS: Tuple[str, ...] = (
+    "\\temp\\",
+    "\\tmp\\",
+    "\\downloads\\",
+    "\\appdata\\local\\temp\\",
+    "/tmp/",
+    "/var/tmp/",
+)
+
+
+def _is_trusted_windows_system_path(exe_path: str) -> bool:
+    norm = os.path.normpath((exe_path or "").strip()).lower()
+    if not norm:
+        return False
+    sys_root = os.path.normpath(os.environ.get("SystemRoot") or r"C:\Windows").lower()
+    allowed_roots = (
+        sys_root + os.sep,
+        r"c:\windows" + os.sep,
+        r"c:\program files" + os.sep,
+        r"c:\program files (x86)" + os.sep,
+    )
+    return any(norm.startswith(root) for root in allowed_roots)
+
+
 def probe_authenticode_signed(exe_path: str) -> Optional[bool]:
     """
     Checks whether a Windows executable carries a valid Authenticode signature (U9).
@@ -423,6 +471,8 @@ def scan_background_apps() -> Dict[str, Any]:
     manual_required: List[Dict[str, Any]] = []
     remote_tools: List[Dict[str, Any]] = []
     capture_overlays: List[Dict[str, Any]] = []
+    untrusted_processes: List[Dict[str, Any]] = []
+    unsigned_risk_processes: List[Dict[str, Any]] = []
 
     for proc in _enumerate_processes():
         pid = int(proc.get("pid") or 0)
@@ -432,8 +482,51 @@ def scan_background_apps() -> Dict[str, Any]:
         lower = name.lower()
         mem_mb = round(float(proc.get("memory_mb") or 0.0), 1)
 
-        if not name or pid in protected_pids or lower in PROTECTED_OS_AND_RUNTIME:
+        if not name or pid in protected_pids:
             continue
+
+        if lower in PROTECTED_OS_AND_RUNTIME:
+            if exe_path and lower in _WINDOWS_OS_SYSTEM_BINARIES:
+                path_ok = _is_trusted_windows_system_path(exe_path)
+                sig_ok = probe_authenticode_signed(exe_path)
+                if (not path_ok) or (sig_ok is False):
+                    entry = {
+                        "pid": pid,
+                        "ppid": ppid,
+                        "name": name,
+                        "exe_path": exe_path,
+                        "memory_mb": mem_mb,
+                        "category": "MASQUERADING_SYSTEM_BINARY",
+                        "auto_stoppable": False,
+                        "trusted_path": path_ok,
+                        "authenticode_verified": sig_ok,
+                        "reason": "Executable masquerading under protected OS name failed path or Authenticode check",
+                    }
+                    flagged.append(entry)
+                    manual_required.append(entry)
+                    untrusted_processes.append(entry)
+            continue
+
+        norm_exe = exe_path.replace("/", "\\").lower() if exe_path else ""
+        in_writable_drop = bool(norm_exe and any(m in norm_exe for m in _SUSPICIOUS_WRITABLE_DIR_MARKERS))
+        if exe_path and (in_writable_drop or lower in CAPTURE_OVERLAY_APPS or lower in REMOTE_SESSION_TOOLS):
+            sig_ok = probe_authenticode_signed(exe_path)
+            if in_writable_drop and sig_ok is False:
+                entry = {
+                    "pid": pid,
+                    "ppid": ppid,
+                    "name": name,
+                    "exe_path": exe_path,
+                    "memory_mb": mem_mb,
+                    "category": "UNSIGNED_WRITABLE_BINARY",
+                    "auto_stoppable": False,
+                    "authenticode_verified": False,
+                    "reason": "Unsigned executable running from writable Temp/Downloads directory",
+                }
+                flagged.append(entry)
+                manual_required.append(entry)
+                unsigned_risk_processes.append(entry)
+                continue
 
         entry: Optional[Dict[str, Any]] = None
         if lower in REMOTE_SESSION_TOOLS:
@@ -502,7 +595,7 @@ def scan_background_apps() -> Dict[str, Any]:
             else:
                 manual_required.append(entry)
 
-    if remote_session or remote_tools:
+    if remote_session or remote_tools or untrusted_processes or unsigned_risk_processes:
         status = "BLOCK"
     elif capture_overlays or auto_stoppable or manual_required:
         status = "WARN"
@@ -516,6 +609,8 @@ def scan_background_apps() -> Dict[str, Any]:
         "capture_overlays_detected": bool(capture_overlays),
         "remote_session_detected": bool(remote_session),
         "remote_tools_detected": remote_tools,
+        "untrusted_processes": untrusted_processes,
+        "unsigned_risk_processes": unsigned_risk_processes,
         "status": status,
     }
 
@@ -1333,6 +1428,8 @@ def evaluate_station_readiness(
         bg_notes.append(f"{len(bg_scan['manual_required'])} process(es) require manual check")
     if bg_scan["remote_session_detected"] or bg_scan["remote_tools_detected"]:
         bg_notes.append("Remote session tool active (BLOCKED)")
+    if bg_scan.get("untrusted_processes") or bg_scan.get("unsigned_risk_processes"):
+        bg_notes.append("Unsigned or untrusted-path executable detected (BLOCKED)")
     bg_summary = " • ".join(bg_notes) if bg_notes else "Clean — No capture overlays or heavy background apps"
 
     checks = [
@@ -1355,6 +1452,8 @@ def evaluate_station_readiness(
                 "manual_required_count": len(bg_scan["manual_required"]),
                 "capture_overlays_detected": bg_scan["capture_overlays_detected"],
                 "remote_tools_detected": bg_scan["remote_tools_detected"],
+                "untrusted_processes": bg_scan.get("untrusted_processes", []),
+                "unsigned_risk_processes": bg_scan.get("unsigned_risk_processes", []),
             },
         },
         {
@@ -1397,7 +1496,11 @@ def evaluate_station_readiness(
     return {
         "overall_ready": not has_block,
         "requires_operator_confirm": requires_confirm,
-        "enforcement_disclaimer": "Workstation process/overlay checks are telemetry only; operator controls host OS.",
+        "enforcement_disclaimer": (
+            "Enforced by station readiness gate: remote sessions, masquerading OS binaries, "
+            "and unsigned Temp/Downloads binaries block overall_ready; advisory-only against "
+            "a local OS administrator who controls the endpoint."
+        ),
         "checks": checks,
         "background_apps": {
             "stopped": stopped_apps,

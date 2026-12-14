@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import toast from 'react-hot-toast';
 import { api, getTeacherToken } from '../../shared/api';
 import { sanitizeDataImageUrl } from '../../shared/security/sanitize';
-import { PRESET_FACULTY, ExtractionProgressBar, Terminal, sleep } from '../../shared/ui/CommonUi';
+import { PRESET_FACULTY, ExtractionProgressBar, sleep } from '../../shared/ui/CommonUi';
 
 export default function IngestionTab({
   addLog,
@@ -352,10 +352,13 @@ export default function IngestionTab({
     { id: 'purge', label: 'Volatile RAM Buffers Wiped', status: 'idle', icon: '🧹' }
   ]);
   const [running, setRunning] = useState(false);
-  const [cipherPreview, setCipherPreview] = useState('');
   const fileInputRef = useRef(null);
-  const fullPaperPdfRef = useRef(null);
-  const [uploadLoading, setUploadLoading] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      reviewedQuestionsRef.current = [];
+    };
+  }, []);
 
   const getFileIcon = (file) => {
     if (!file) return '📄';
@@ -996,6 +999,7 @@ export default function IngestionTab({
       setReviewedQuestions([]);
       reviewedQuestionsRef.current = [];
       setPreviewData(null);
+      setDedupSummary(null);
       setSpellingCorrections([]);
       setTypedContent('');
       setTypedContent2M('');
@@ -1100,9 +1104,6 @@ export default function IngestionTab({
       totalCalculatedMarks
     };
   }, [currentSchemeConfig, reviewedQuestions, typedContent2M, typedContent5M]);
-
-  const pool2MCount = poolMetrics.sec1Count;
-  const pool5MCount = poolMetrics.sec2Count;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>

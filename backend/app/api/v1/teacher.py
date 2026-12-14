@@ -319,9 +319,9 @@ def _process_single_upload_file_sync(temp_path, filename, cos_list, subj_overrid
             page_diags = diag_ext.extract_all_diagrams_from_pdf(temp_path)
             if page_diags:
                 doc_qs = diag_ext.attach_diagrams_to_questions(doc_qs, page_diags)
-                print(f"  [ðŸ“ DIAGRAM] Attached diagrams to questions for {filename}.")
+                logger.info("Attached diagrams to extracted questions for %s", filename)
         except Exception as d_err:
-            print(f"  [ðŸ“ DIAGRAM] Diagram attachment note: {d_err}")
+            logger.warning("Diagram attachment note for %s: %s", filename, d_err)
 
     for q in doc_qs:
         if not q.get("section"):
@@ -409,7 +409,7 @@ async def preview_upload_endpoint(
                 elif file_meta and file_meta.get("error"):
                     file_errors.append(f"{filename}: {file_meta['error']}")
             except Exception as err:
-                print(f"Extraction error on {filename}: {err}")
+                logger.warning("Upload extraction error on %s: %s", filename, err)
                 file_errors.append(f"{filename}: {err}")
     finally:
         shutil.rmtree(req_tmp_dir, ignore_errors=True)

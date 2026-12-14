@@ -190,8 +190,8 @@ def api_generate_fingerprint(
                 "attempt_number": bundle["attempt"]["attempt_number"],
             },
         )
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Audit append failed for FINGERPRINT_BATCH_EMBEDDED: %s", audit_exc)
 
     return {
         "status": "SUCCESS",
@@ -327,8 +327,8 @@ async def api_forensics_trace(
         try:
             from fingerprinting import fingerprint_registry as _fp_reg
             _fp_reg._cleanup_investigation_storage(report["investigation_id"])
-        except Exception:
-            pass
+        except Exception as cleanup_exc:
+            logger.warning("Ephemeral forensic investigation cleanup failed: %s", cleanup_exc)
 
     try:
         _al.append_audit_event(
@@ -345,8 +345,8 @@ async def api_forensics_trace(
                 "layers_succeeded": (report.get("evidence_summary") or {}).get("layers_succeeded") or [],
             },
         )
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Audit append failed for FORENSIC_TRACE_EXECUTED: %s", audit_exc)
 
     return {"status": "SUCCESS", "report": report}
 
@@ -555,8 +555,8 @@ def api_delete_forensic_investigation(
                 "deleted": bool(deleted),
             },
         )
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Audit append failed for FORENSIC_INVESTIGATION_DELETED (%s): %s", clean_id, audit_exc)
     return {"status": "SUCCESS", "investigation_id": clean_id, "deleted": deleted}
 
 

@@ -193,8 +193,8 @@ def create_print_operator(
             "is_active": True,
             "created_by": coe_actor["username"],
         })
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Best-effort audit/mirror write warning in coe_admin: %s", audit_exc)
     out = {"status": "SUCCESS", "operator": created, **_get_cloud_sync_status()}
     if enrolled_station is not None:
         out["station"] = enrolled_station
@@ -257,8 +257,8 @@ def reactivate_print_operator(
                 "security_violations_reset": 0,
             },
         )
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Best-effort audit/mirror write warning in coe_admin: %s", audit_exc)
     return {
         "status": "SUCCESS",
         "username": uname,
@@ -329,8 +329,8 @@ def unassign_print_job(
             "PRINT_JOB_UNASSIGNED",
             {"job_id": job_id, "previous_operator": prev_op},
         )
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Best-effort audit/mirror write warning in coe_admin: %s", audit_exc)
     return {"status": "SUCCESS", "job": updated_job}
 
 
@@ -373,8 +373,8 @@ def assign_print_job(
             "PRINT_JOB_ASSIGNED",
             {"job_id": job_id, "assigned_operator": target_op},
         )
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Best-effort audit/mirror write warning in coe_admin: %s", audit_exc)
     return {"status": "SUCCESS", "job": updated_job}
 
 
