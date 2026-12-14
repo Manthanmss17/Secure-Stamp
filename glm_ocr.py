@@ -90,12 +90,11 @@ def is_glm_endpoint_reachable(timeout: float = 1.5) -> bool:
     if not GLM_ENDPOINT:
         return False
     try:
-        import urllib.request
+        import httpx
         safe_base = validate_glm_endpoint_url(GLM_ENDPOINT)
         check_url = f"{safe_base}/api/version" if ":11434" in safe_base else f"{safe_base}/v1/models"
-        req = urllib.request.Request(check_url, headers={"User-Agent": "SecureStamp-GLM-Health"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.status in (200, 204)
+        resp = httpx.get(check_url, headers={"User-Agent": "SecureStamp-GLM-Health"}, timeout=timeout)
+        return resp.status_code in (200, 204)
     except Exception:
         return False
 
@@ -161,7 +160,7 @@ def query_glm_ocr_endpoint(image: Image.Image, prompt: str) -> Optional[str]:
     if not GLM_ENDPOINT:
         return None
     try:
-        import urllib.request
+        import httpx
         safe_base = validate_glm_endpoint_url(GLM_ENDPOINT)
         buffered = io.BytesIO()
         image.save(buffered, format="PNG")
@@ -176,14 +175,9 @@ def query_glm_ocr_endpoint(image: Image.Image, prompt: str) -> Optional[str]:
                 "images": [img_b64],
                 "stream": False
             }
-            req = urllib.request.Request(
-                url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"}
-            )
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                return data.get("response", "").strip()
+            resp = httpx.post(url, json=payload, timeout=30.0)
+            resp.raise_for_status()
+            return resp.json().get("response", "").strip()
 
         # 2. OpenAI / vLLM compatibility: /v1/chat/completions
         url = f"{safe_base}/v1/chat/completions"
@@ -200,14 +194,9 @@ def query_glm_ocr_endpoint(image: Image.Image, prompt: str) -> Optional[str]:
             ],
             "max_tokens": 2048
         }
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"}
-        )
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            return data["choices"][0]["message"]["content"].strip()
+        resp = httpx.post(url, json=payload, timeout=30.0)
+        resp.raise_for_status()
+        return resp.json()["choices"][0]["message"]["content"].strip()
     except Exception as e:
         print(f"  [🧠 GLM-OCR] Endpoint query error on {GLM_ENDPOINT}: {e}")
         return None

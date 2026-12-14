@@ -540,7 +540,7 @@ def fetch_paper(request: PaperFetchRequest, _rbac: Any = Depends(require_coe_or_
     session_valid_from = (now_utc - datetime.timedelta(hours=1)).isoformat()
     session_valid_until = (now_utc + datetime.timedelta(hours=24)).isoformat()
 
-    paper_id = f"SEC-EXAM-{hashlib.md5(entropy_seed.encode('utf-8')).hexdigest()[:8].upper()}"
+    paper_id = f"SEC-EXAM-{hashlib.sha256(entropy_seed.encode('utf-8')).hexdigest()[:8].upper()}"
     
     # Generate server verification signature over paper metadata & ciphertext hashes
     sig_content = f"{paper_id}:{active_subject}:{accumulated_marks}:{session_valid_from}:{session_valid_until}:{entropy_seed}"

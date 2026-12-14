@@ -2301,6 +2301,55 @@ def _secure_wipe_and_delete(file_path: str) -> None:
             logger.warning("Failed deleting temp spool file '%s': %s", file_path, rm_err)
 
 
+def _validate_sumatra_printer_name(printer_name: Optional[str]) -> str:
+    """Reject leading CLI flags or control characters in SumatraPDF printer targets."""
+    target = (printer_name or "").strip()
+    if len(target) > 256:
+        raise ValueError("Printer name exceeds 256 characters.")
+    if target.startswith("-"):
+        raise ValueError(f"Invalid printer name (cannot start with '-'): {target!r}")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in target):
+        raise ValueError("Invalid printer name (control characters forbidden).")
+    return target
+
+
+def _print_via_sumatra_fallback(
+    pdf_buffer: bytearray,
+    copies_int: int,
+    printer_name: Optional[str],
+    sumatra_path: str,
+) -> Dict[str, Any]:
+    target_printer = _validate_sumatra_printer_name(printer_name)
+    cmd_args = (
+        [sumatra_path, "-print-to", target_printer, "-silent"]
+        if target_printer
+        else [sumatra_path, "-print-to-default", "-silent"]
+    )
+
+    fd, tmp_pdf_path = tempfile.mkstemp(prefix="securestamp_spool_", suffix=".pdf")
+    try:
+        with os.fdopen(fd, "wb") as tmp_f:
+            tmp_f.write(pdf_buffer)
+            tmp_f.flush()
+            os.fsync(tmp_f.fileno())
+
+        for _ in range(copies_int):
+            subprocess.run(
+                cmd_args + [tmp_pdf_path],
+                check=True,
+                timeout=90,
+                capture_output=True,
+            )
+        return {
+            "method": "sumatra_pdf",
+            "sumatra_path": sumatra_path,
+            "printer": target_printer or "default",
+            "copies": copies_int,
+        }
+    finally:
+        _secure_wipe_and_delete(tmp_pdf_path)
+
+
 def print_pdf_ram_silently(
     pdf_buffer: bytearray,
     copies: int = 1,
@@ -2362,35 +2411,7 @@ def print_pdf_ram_silently(
             "pywin32 (win32print/win32ui) is not installed and SUMATRA_PATH is not configured."
         )
 
-    target_printer = (printer_name or "").strip()
-    cmd_args = (
-        [sumatra_path, "-print-to", target_printer, "-silent"]
-        if target_printer
-        else [sumatra_path, "-print-to-default", "-silent"]
-    )
-
-    fd, tmp_pdf_path = tempfile.mkstemp(prefix="securestamp_spool_", suffix=".pdf")
-    try:
-        with os.fdopen(fd, "wb") as tmp_f:
-            tmp_f.write(pdf_buffer)
-            tmp_f.flush()
-            os.fsync(tmp_f.fileno())
-
-        for _ in range(copies_int):
-            subprocess.run(
-                cmd_args + [tmp_pdf_path],
-                check=True,
-                timeout=90,
-                capture_output=True,
-            )
-        return {
-            "method": "sumatra_pdf",
-            "sumatra_path": sumatra_path,
-            "printer": target_printer or "default",
-            "copies": copies_int,
-        }
-    finally:
-        _secure_wipe_and_delete(tmp_pdf_path)
+    return _print_via_sumatra_fallback(pdf_buffer, copies_int, printer_name, sumatra_path)
 
 
 # ── MANDATORY PROGRAMMATIC VERIFICATION TEST SUITE ──
