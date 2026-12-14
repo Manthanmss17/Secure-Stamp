@@ -24,32 +24,24 @@ Strict dependency-ordered checklist. Do **not** skip steps out of order. Items m
   5. **Production Secret Placement:** Store cloud secrets in your host secret manager / container runtime environment; store station secrets in **Windows Credential Manager / DPAPI** (via `station_agent.secret_loader`) — **never deploy plaintext `.env` files onto Windows print stations**.
 - **Done when:** Zero historical/default secrets exist in any active secret store or station configuration, and `.env` is absent from all print stations.
 
-### Step 3 — Clean-Room Fresh-Install Test
+### Step 3 — Clean-Room Fresh-Install Test (**DONE FOR `pre-pilot` DEPENDENCY BASELINE — RE-RUN AFTER FINAL ROTATION/LIBOQS**)
 - **Prerequisite:** Step 2 complete (or offline throwaway test env variables only).
+- **Evidence recorded on `pre-pilot`:** Clean `git clone --branch pre-pilot` installed cleanly with `pip install --require-hashes -r requirements.lock.txt` and `frontend` `npm ci`; `verify_route_auth.py`, `verify_rls_schema.py`, Vite `web`/`desktop` builds, and the full test suite (`tests/e2e/test_t4_full_role_workflows.py` fixed in `3579f7e`) passed with exit code `0`. Re-run after applying Steps 1–2 and Step 5 on the target host.
 - **Actions:**
-  1. Clone the repository into a brand-new folder outside the dev workspace (`git clone <repo> clean_check`).
-  2. Create a clean Python 3.12 virtualenv, run `pip install -r requirements.txt` (or hashed lockfile once generated), and run `cd frontend && npm ci`.
+  1. Clone the release commit into a brand-new folder outside the dev workspace (`git clone <repo> clean_check`).
+  2. Create a clean Python 3.12 virtualenv, run `pip install --require-hashes -r requirements.lock.txt`, and run `cd frontend && npm ci`.
   3. Run `python -m unittest discover -s tests`, `scripts/verify_route_auth.py`, `scripts/verify_rls_schema.py`, and both `VITE_TARGET=web` and `VITE_TARGET=desktop` builds.
-- **Done when:** Clean clone installs from scratch and passes every suite with exit code `0`.
+- **Done when:** Clean clone on the final release tag installs from hashed lockfiles and passes every suite with exit code `0`.
 
-### Step 4 — Online Security Scanners, Digest Pinning & Hashed Lockfiles
-- **Prerequisite:** Step 3 passes; online CI runner or clean workstation with scanner tools available.
-- **Actions:**
-  1. Run all static, secret, and dependency scanners and fix every High/Critical finding:
-     ```powershell
-     .\.venv\Scripts\pip install pip-audit bandit semgrep ruff pip-tools
-     .\.venv\Scripts\ruff check .
-     .\.venv\Scripts\bandit -r server.py audit_log.py job_spec.py pattern_schema.py encryption_engine fingerprinting forensics station_agent backend -ll
-     .\.venv\Scripts\semgrep --config p/python --config p/javascript --error .
-     .\.venv\Scripts\pip-audit -r requirements.txt
-     gitleaks detect --source . --verbose
-     trufflehog git file://. --only-verified
-     cd frontend; npm audit --audit-level=high
-     ```
-  2. Pin every third-party action in `.github/workflows/ci.yml` by full 40-char commit SHA.
-  3. Resolve and pin `PYTHON_BASE_IMAGE` in `deploy/Dockerfile` by exact `@sha256:<DIGEST>`, build the container image, and enforce zero High/Critical CVEs with `trivy` + CycloneDX SBOM export.
-  4. Generate full multi-platform hashed lockfiles (`pip-compile --generate-hashes --output-file=requirements.lock.txt requirements.txt`) and test `pip install --require-hashes -r requirements.lock.txt`.
-- **Done when:** All scanners pass at zero High/Critical findings, CI Actions + Docker base image are SHA-pinned, and `requirements.lock.txt` installs cleanly with `--require-hashes`.
+### Step 4 — Online Security Scanners, Digest Pinning & Hashed Lockfiles (**SCANNERS, PINS & LOCKFILES DONE IN `3393c40`/`b173ea6`/`11cb280`; DOCKER BUILD + TRIVY STILL NEEDED**)
+- **Prerequisite:** Step 3 passes; online CI runner or clean workstation with Docker/Trivy available.
+- **Evidence recorded on `pre-pilot`:**
+  - `pip-audit 2.10.1` (`0` vulns), `npm audit` (`0` vulns after `vite@8.4.0` + `source-map-js@1.3.0`), `bandit 1.9.4` (`0` High after MD5->SHA256 fix), `semgrep 1.189.0` (`0` Error after Sumatra printer validation), `ruff 0.17.7` (real `datetime` `F821` fixed), `gitleaks v8.30.1` (`6` retired test literals in history, `0` in `HEAD`), `trufflehog 3.100.1` (`0` verified secrets). Full report: [`docs/ONLINE_SCAN_REPORT.md`](ONLINE_SCAN_REPORT.md).
+  - `.github/workflows/ci.yml` Actions pinned by verified 40-char commit SHAs (`b173ea6`); `deploy/Dockerfile` & `deploy/docker-compose.yml` base images pinned by Registry v2 `@sha256:` digests; `requirements.lock.txt` (`68` packages) verified with `--require-hashes` on Windows and `67/67` non-Windows `manylinux_2_28_x86_64` wheels on Linux.
+- **Remaining Actions (Owner / CI Runner with Docker):**
+  1. Trigger `.github/workflows/ci.yml` on GitHub Actions (or run locally on Linux with Docker + Trivy installed) to execute `docker build -f deploy/Dockerfile -t securestamp-api:ci .`, verify non-root/read-only/healthcheck runtime behavior, and confirm `trivy image --severity HIGH,CRITICAL --exit-code 1` + CycloneDX SBOM generation pass with `0` High/Critical OS or package CVEs.
+  2. Re-run `gitleaks` / `trufflehog` after any Step 2 secret rotation or optional history rewrite.
+- **Done when:** CI pipeline (including `container-supply-chain` Docker build + `trivy` HIGH/CRITICAL gate + SBOM) completes green with exit code `0`.
 
 ### Step 5 — Audited `liboqs` Native C Library + `liboqs-python` Wrapper Build
 - **Prerequisite:** Step 4 complete; MSVC + CMake (Windows) or GCC + CMake (Debian container).
