@@ -83,13 +83,36 @@ def _parse_pinned_reqs(req_path: Path) -> dict[str, str]:
         line = raw.split("#", 1)[0].strip()
         if not line or line.startswith("-"):
             continue
-        spec = line.split(";", 1)[0].strip()
+        spec = line.split(";", 1)[0].split("--hash=", 1)[0].rstrip(" \\").strip()
         if "==" not in spec:
             raise AssertionError(f"Unpinned requirement in {req_path.name}: {raw!r}")
         name_part, ver_part = spec.split("==", 1)
         base_name = name_part.split("[", 1)[0].strip().lower().replace("_", "-")
         pkgs[base_name] = ver_part.strip()
     return pkgs
+
+
+def _parse_lock_hashes(lock_path: Path) -> dict[str, list[str]]:
+    """Parse package -> sha256 hashes from a pip hashed requirements file."""
+    entries: dict[str, list[str]] = {}
+    current_pkg: str | None = None
+    for raw in lock_path.read_text(encoding="utf-8").splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        hashes = re.findall(r"--hash=sha256:([0-9a-f]{64})", line)
+        if not line.startswith("--hash="):
+            spec = line.split(";", 1)[0].split("--hash=", 1)[0].rstrip(" \\").strip()
+            if "==" not in spec:
+                raise AssertionError(f"Unpinned lock entry: {raw!r}")
+            name_part, _ = spec.split("==", 1)
+            current_pkg = name_part.split("[", 1)[0].strip().lower().replace("_", "-")
+            entries.setdefault(current_pkg, [])
+        if hashes:
+            if current_pkg is None:
+                raise AssertionError(f"Orphan --hash line in {lock_path.name}: {raw!r}")
+            entries[current_pkg].extend(hashes)
+    return entries
 
 
 class TestT5DependenciesAndMlkemBoot(unittest.TestCase):
@@ -127,6 +150,10 @@ class TestT5DependenciesAndMlkemBoot(unittest.TestCase):
         for pkg, ver in core.items():
             self.assertIn(pkg, locked, f"{pkg} missing from requirements.lock.txt")
             self.assertEqual(locked[pkg], ver)
+        lock_hashes = _parse_lock_hashes(lock_path)
+        self.assertEqual(set(locked.keys()), set(lock_hashes.keys()))
+        unhashed = [pkg for pkg, hashes in lock_hashes.items() if not hashes]
+        self.assertEqual(unhashed, [], f"Unhashed packages in requirements.lock.txt: {unhashed}")
 
     def test_frontend_package_lock_has_integrity_hashes_and_no_unused_deps(self):
         lock_file = ROOT / "frontend" / "package-lock.json"
