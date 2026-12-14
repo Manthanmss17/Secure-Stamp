@@ -235,10 +235,11 @@ def detect_station_dotenv_secrets(search_dirs: Optional[Sequence[str]] = None) -
 def check_station_secret_hygiene(search_dirs: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     """
     Validate station secret custody hygiene.
-    In production mode, plaintext secrets present inside `.env` on disk BLOCK printing readiness.
+    In production mode (or production deployment mode), plaintext secrets inside `.env`
+    on disk BLOCK printing readiness and cannot be bypassed via SECURESTAMP_ENV=development.
     """
     scan = detect_station_dotenv_secrets(search_dirs=search_dirs)
-    is_prod = _sec_cfg.is_production_mode()
+    is_prod = _sec_cfg.is_station_production_hygiene_enforced()
     if scan["dotenv_secret_keys"]:
         status = "BLOCK" if is_prod else "WARN"
         summary = (

@@ -733,6 +733,7 @@ def export_institute_audit_logs_csv(
     _admin: Dict[str, Any] = Depends(require_institute_admin),
 ):
     import csv as _csv
+    import audit_log as _al
 
     entries = _read_all_audit_entries_for_admin(limit=500)
     filtered = _filter_audit_entries(entries, role=role, actor=actor, event_type=event_type, job_id=job_id, date_from=date_from, date_to=date_to, q=q)
@@ -740,6 +741,7 @@ def export_institute_audit_logs_csv(
     writer = _csv.writer(buf)
     writer.writerow(["timestamp", "event_type", "role", "actor", "job_id", "entry_hash", "prev_hash", "details"])
     for item in filtered:
+        safe_details = _al.sanitize_audit_export_value(item.get("details") or {})
         writer.writerow([
             item.get("timestamp", ""),
             item.get("event_type", ""),
@@ -748,7 +750,7 @@ def export_institute_audit_logs_csv(
             item.get("job_id", ""),
             item.get("entry_hash", ""),
             item.get("prev_hash", ""),
-            json.dumps(item.get("details") or {}, sort_keys=True),
+            json.dumps(safe_details, sort_keys=True),
         ])
     return Response(
         content=buf.getvalue().encode("utf-8"),

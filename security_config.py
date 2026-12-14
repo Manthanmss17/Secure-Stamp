@@ -76,6 +76,19 @@ def is_cloud_deployment_mode() -> bool:
     return is_production_mode()
 
 
+def is_station_production_hygiene_enforced() -> bool:
+    """
+    Station `.env` secret hygiene must block in production even if SECURESTAMP_ENV is downgraded.
+    """
+    return is_production_mode() or get_deployment_mode() in (
+        "production",
+        "prod",
+        "station_production",
+        "local_station_production",
+        "cloud",
+    )
+
+
 def is_weak_or_placeholder(value: str) -> bool:
     val = (value or "").strip()
     if not val:

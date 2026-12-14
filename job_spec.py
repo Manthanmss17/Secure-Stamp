@@ -592,6 +592,99 @@ def sign_server_timestamp(
     }
 
 
+def _resolve_nonce_db_path(replay_db_path: Optional[str]) -> str:
+    if replay_db_path and str(replay_db_path).strip():
+        return str(replay_db_path).strip()
+    env_p = (os.environ.get("SECURESTAMP_NONCE_DB_PATH") or "").strip()
+    if env_p:
+        return env_p
+    try:
+        from backend.app.core import runtime as _rt
+        return _rt.VAULT_DB_PATH
+    except Exception:
+        return "./vault.db"
+
+
+def _consume_server_time_nonce_persistent(
+    nonce_val: str,
+    issued_unix: int,
+    now_unix: int,
+    ttl_seconds: int,
+    *,
+    replay_db_path: Optional[str] = None,
+) -> None:
+    """Atomically record consumed server timestamp nonce in SQLite/PostgreSQL across restarts/workers."""
+    expires_unix = issued_unix + ttl_seconds
+    cutoff = now_unix - ttl_seconds
+
+    try:
+        from backend.app.core.database import connect_sqlite, get_postgres_pool
+    except Exception:
+        connect_sqlite = None
+        get_postgres_pool = None
+
+    if replay_db_path is None and get_postgres_pool is not None:
+        pg_pool = get_postgres_pool()
+        if pg_pool is not None:
+            with pg_pool.connection() as conn:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS server_time_nonces (
+                        nonce TEXT PRIMARY KEY,
+                        issued_unix BIGINT NOT NULL,
+                        expires_unix BIGINT NOT NULL,
+                        consumed_at_unix BIGINT NOT NULL
+                    )
+                    """
+                )
+                conn.execute("DELETE FROM server_time_nonces WHERE expires_unix < %s", (cutoff,))
+                cur = conn.execute(
+                    """
+                    INSERT INTO server_time_nonces (nonce, issued_unix, expires_unix, consumed_at_unix)
+                    VALUES (%s, %s, %s, %s)
+                    ON CONFLICT (nonce) DO NOTHING
+                    """,
+                    (nonce_val, issued_unix, expires_unix, now_unix),
+                )
+                if cur.rowcount == 0:
+                    raise ValueError("Replayed server timestamp nonce detected.")
+            return
+
+    db_path = _resolve_nonce_db_path(replay_db_path)
+    parent = os.path.dirname(os.path.abspath(db_path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    if connect_sqlite is not None:
+        conn = connect_sqlite(db_path)
+    else:
+        import sqlite3
+        conn = sqlite3.connect(db_path, timeout=15.0)
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS server_time_nonces (
+                nonce TEXT PRIMARY KEY,
+                issued_unix INTEGER NOT NULL,
+                expires_unix INTEGER NOT NULL,
+                consumed_at_unix INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute("DELETE FROM server_time_nonces WHERE expires_unix < ?", (cutoff,))
+        cur = conn.execute(
+            """
+            INSERT OR IGNORE INTO server_time_nonces (nonce, issued_unix, expires_unix, consumed_at_unix)
+            VALUES (?, ?, ?, ?)
+            """,
+            (nonce_val, issued_unix, expires_unix, now_unix),
+        )
+        conn.commit()
+        if cur.rowcount == 0:
+            raise ValueError("Replayed server timestamp nonce detected.")
+    finally:
+        conn.close()
+
+
 def verify_server_timestamp(
     payload: Dict[str, Any],
     *,
@@ -601,8 +694,9 @@ def verify_server_timestamp(
     tolerance_seconds: Optional[int] = None,
     now_utc: Optional[datetime.datetime] = None,
     allow_nonce_reuse: bool = False,
+    replay_db_path: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Verify signed server timestamp authenticity, freshness, replay protection, and clock skew."""
+    """Verify signed server timestamp authenticity, freshness, persistent replay protection, and clock skew."""
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     import security_config as _sec_cfg
 
@@ -656,12 +750,12 @@ def verify_server_timestamp(
 
     if not allow_nonce_reuse:
         with _get_nonce_lock():
-            cutoff = now_unix - max(tol, 300)
-            expired_nonces = [k for k, ts in _SEEN_SERVER_TIME_NONCES.items() if ts < cutoff]
-            for k in expired_nonces:
-                _SEEN_SERVER_TIME_NONCES.pop(k, None)
-            if nonce_val in _SEEN_SERVER_TIME_NONCES:
-                raise ValueError("Replayed server timestamp nonce detected.")
-            _SEEN_SERVER_TIME_NONCES[nonce_val] = unix_ts
+            _consume_server_time_nonce_persistent(
+                nonce_val,
+                unix_ts,
+                now_unix,
+                max(tol, 300),
+                replay_db_path=replay_db_path,
+            )
 
     return {"unix_ts": unix_ts, "server_time_utc": server_time_utc, "skew_seconds": skew_seconds, "tolerance_seconds": tol}

@@ -537,18 +537,67 @@ def fetch_cloud_audit_logs(limit: int = 100) -> Tuple[List[Dict[str, Any]], str,
     return local_entries, "local_sqlite", sync_err
 
 
-# Explicit PII inventory for operational audit retention/privacy governance (P3.g)
+# Explicit PII inventory for operational audit retention/privacy governance (P3.g / S5.2)
+# Matches all actor/operator/user/teacher identifier fields written across append_audit_event() callsites.
 AUDIT_PII_FIELD_INVENTORY = (
     "actor",
-    "username",
+    "approved_by",
+    "assigned_operator",
+    "client_ip",
+    "created_by",
+    "full_name",
     "operator",
     "operator_username",
-    "full_name",
-    "created_by",
-    "approved_by",
+    "previous_operator",
     "revoked_by",
-    "client_ip",
+    "target_operator",
+    "target_teacher",
+    "target_user",
+    "teacher",
+    "username",
 )
+
+_FORBIDDEN_AUDIT_EXPORT_KEYS = frozenset({
+    "question_text",
+    "question",
+    "content",
+    "plaintext",
+    "secret",
+    "password",
+    "password_hash",
+    "private_key",
+    "sk",
+    "sk_b64",
+    "aes_key",
+    "dek",
+    "wrapped_dek",
+    "token",
+    "access_token",
+    "refresh_token",
+    "signing_key",
+    "session_token_secret",
+    "job_signing_key",
+    "audit_signing_key",
+    "fingerprint_hmac_secret",
+    "supabase_service_key",
+})
+
+
+def sanitize_audit_export_value(value: Any) -> Any:
+    """Recursively strip/redact any question text or secret-like fields from exported audit payloads."""
+    if isinstance(value, dict):
+        cleaned: Dict[str, Any] = {}
+        for k, v in value.items():
+            key_norm = str(k).strip().lower()
+            if key_norm in _FORBIDDEN_AUDIT_EXPORT_KEYS:
+                cleaned[k] = "[REDACTED]"
+            else:
+                cleaned[k] = sanitize_audit_export_value(v)
+        return cleaned
+    if isinstance(value, list):
+        return [sanitize_audit_export_value(item) for item in value]
+    return value
+
 
 _AUDIT_EXPORT_ALLOWED_ROLES = frozenset({"COE", "INSTITUTE_ADMIN"})
 
@@ -556,7 +605,7 @@ _AUDIT_EXPORT_ALLOWED_ROLES = frozenset({"COE", "INSTITUTE_ADMIN"})
 def export_audit_logs(
     actor_role: str,
     *,
-    log_path: str = DEFAULT_AUDIT_LOG_PATH,
+    log_path: Optional[str] = None,
     retention_days: Optional[int] = None,
     fmt: str = "jsonl",
     now_utc: Optional[datetime.datetime] = None,
@@ -565,6 +614,7 @@ def export_audit_logs(
     Role-gated, retention-filtered audit export limited strictly to COE or INSTITUTE_ADMIN (P3.g).
     Raises PermissionError for all other roles.
     """
+    eff_log_path = log_path or DEFAULT_AUDIT_LOG_PATH
     norm_role = str(actor_role or "").strip().upper()
     if norm_role not in _AUDIT_EXPORT_ALLOWED_ROLES:
         raise PermissionError(f"Audit log export denied for role '{actor_role}' (COE or INSTITUTE_ADMIN required).")
@@ -579,8 +629,8 @@ def export_audit_logs(
     cutoff_dt = now_dt - datetime.timedelta(days=eff_days)
 
     entries: List[Dict[str, Any]] = []
-    if os.path.exists(log_path):
-        with open(log_path, "r", encoding="utf-8") as fh:
+    if os.path.exists(eff_log_path):
+        with open(eff_log_path, "r", encoding="utf-8") as fh:
             for raw in fh:
                 ln = raw.strip()
                 if not ln:
@@ -599,7 +649,7 @@ def export_audit_logs(
                             continue
                     except ValueError as ts_exc:
                         logger.warning("Skipping timestamp cutoff check for malformed audit timestamp %r: %s", ts_str, ts_exc)
-                entries.append(rec)
+                entries.append(sanitize_audit_export_value(rec))
 
     fmt_clean = (fmt or "jsonl").strip().lower()
     if fmt_clean == "jsonl":
