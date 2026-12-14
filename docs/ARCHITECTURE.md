@@ -56,15 +56,21 @@ SecureStamp (`secure-stamp2`) separates cloud-deployable orchestration & forensi
 
 ## 3. Repository Layout (`Section 4`)
 
-- `backend/app/main.py` & `backend/app/api/v1/`: Canonical FastAPI application entry point, role-guarded routers, `/api/v1/health/{live,ready}`, `/api/v1/jobs/{task_id}`.
-- `backend/app/core/database.py`: SQLite WAL + `15000ms` busy timeout + foreign keys (for offline/station cache) and PostgreSQL connection pool readiness (`DATABASE_URL`).
-- `backend/app/workers/job_queue.py`: Bounded background worker pool keeping heavy OCR, PDF, and forensic work off the async loop.
-- `backend/crypto/` & `encryption_engine/`: ML-KEM-768 primitives, canonical AAD v2, Argon2id key wrapping, KAT verification, and paginated Supabase uploaders.
-- `station_agent/`: Standalone Windows print station package (`edge_main.py`, `paper_builder.py`, `printer_health.py`, `selection.py`, `job_verify.py`, `audit_emitter.py`, `wal_journal.py`, `service_runner.py`). `edge_node/*` provides backward-compatible proxy shims.
+- `backend/app/main.py` (`79` lines) & `backend/app/api/v1/`: Canonical Cloud FastAPI entry point (`121` cloud routes, non-importable from `station_agent`, verified by AST test); route handlers decomposed into `auth.py` (`370`), `coe.py` (`1,015`), `coe_admin.py` (`682`), `fingerprints_forensics.py` (`605`), `health.py` (`352`), `institute_admin.py` (`808`), `operator_cloud.py` (`283`), `stations.py` (`281`), `teacher.py` (`708`). Legacy root `server.py` (`199` lines) is a compatibility facade delegating runtime attributes via `backend/app/core/runtime.py` (`87` lines).
+- `backend/app/core/`, `repositories/`, `services/`, `schemas/`: `auth.py` (`902`), `schema.py` (`529`), `database.py` (`81`, SQLite WAL + `15000ms` busy timeout + PostgreSQL pool readiness), `curriculum_db.py` (`576`), `jobs_blueprints_db.py` (`1,232`), `users_db.py` (`1,047`), `vault_selection.py` (`776`), `entropy_selection.py` (`245`), `requests.py` (`312`), `job_queue.py` (`152`). **Every file in `backend/` is `<= 1,232` lines.**
+- `encryption_engine/`: ML-KEM-768 primitives, canonical AAD v2, Argon2id key wrapping, FIPS-203 KAT & boot self-test (`mlkem_boot_self_test()`, fail-closed when `liboqs` is absent in production-safe mode).
+- `station_agent/`: Standalone Windows print station sidecar (`api.py` `1,122` lines hosting `10` hardware/GDI routes, `print_worker.py` `944`, `paper_builder.py` `2,487`, `printer_health.py` `1,514`, `selection.py` `923`, `job_verify.py` `186`, `wal_journal.py` `175`, `service_runner.py` `169`, `audit_emitter.py` `141`, `state.py` `125`, `station_keystore.py` `113`, `edge_selftest.py` `109`). Legacy `edge_node/` folder and `sys.path.insert` hacks removed.
+- `frontend/src/`: Thin shell `App.jsx` (`318` lines) + shared API client (`shared/api/client.js` `909`, `shared/patternUtils.js` `658`, `shared/ui/*`) + `React.lazy` per-role portals (`features/auth/LoginPage.jsx`, `features/operator/PrintOperatorPortal.jsx`, `features/teacher/{TeacherPortal,IngestionTab,TeacherSubmissionsTab}.jsx`, `features/coe/*`, `features/instituteAdmin/InstituteAdminPortal.jsx`). Web (`VITE_TARGET=web`) and Desktop (`VITE_TARGET=desktop`) share one codebase via `shared/platform/index.js`.
 - `fingerprinting/` & `forensics/`: Batch QR (Layer 1), Page/Question Geometric (Layer 2A), QIMG (Layer 2B), default-disabled Layer 3 text modulation (`ENABLE_EXPERIMENTAL_TEXT_WATERMARK=0`), and bounded upload/attribution trace pipelines.
 - `desktop/`: Tauri v2 Windows container bundling frontend + spawning `station_agent/service_runner.py`.
-- `deploy/`: Non-root, read-only, capability-dropped Docker stack (`Dockerfile`, `docker-compose.yml`, `nginx.conf`).
-- `tests/{unit,integration,security,e2e}/`: Offline-enforced automated tests (`tests/offline_guard.py` blocks outbound non-loopback sockets and Supabase credentials).
+- `deploy/`: Non-root, read-only, capability-dropped Docker stack (`Dockerfile`, `docker-compose.yml`, `nginx.conf`) + locked dependencies (`requirements.txt`, `requirements.lock.txt`, `frontend/package-lock.json`).
+- `tests/{unit,integration,security,e2e}/`: Offline-enforced automated tests including 4-role E2E suite (`tests/e2e/test_t4_full_role_workflows.py`).
+
+### Performance & Latency SLA Budgets
+- **Interactive Cloud Reads** (`/auth/me` `10.7 ms`, `/health/live` `24.7 ms`, `/vault-stats` `32.1 ms`): target single-call `<= 50 ms`, multi-worker production ASGI `p95 <= 300 ms`.
+- **Argon2id Logins** (`/auth/login`, `/operator/login`): intentional `150–300 ms` KDF floor (`211.8 ms` measured), `16`-worker burst `p95 <= 800 ms`.
+- **SQLite WAL 20-Writer Lock Burst**: `p95 <= 1500 ms`, `0` lock/5xx errors (`775–1103 ms` measured).
+- **CPU Offloaded Work** (OCR preview, `/trace`, `/embed`): `< 15 s` typical, `90 s` hard timeout.
 
 ---
 

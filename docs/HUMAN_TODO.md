@@ -27,7 +27,7 @@ Tasks below require live internet access, production secrets, external infrastru
    trivy image --severity HIGH,CRITICAL --exit-code 1 securestamp-api:release
    trivy image --format cyclonedx --output securestamp-api-sbom.cdx.json securestamp-api:release
    ```
-4. **Pin External CI Dependencies by SHA:** Replace tag references in `.github/workflows/ci.yml` (`actions/checkout`, `actions/setup-python`, `actions/setup-node`, `aquasecurity/trivy-action`, `gitleaks/gitleaks-action`) with verified commit SHAs, pin `deploy/Dockerfile` `PYTHON_BASE_IMAGE` by `@sha256:...` digest, and install **`python-oqs` (`liboqs`)** inside the production image/host (`SECURESTAMP_ENV=production` now refuses to start without an audited ML-KEM backend per `B1.1`).
+4. **Pin External CI & Supply-Chain Hashes:** Replace tag references in `.github/workflows/ci.yml` (`actions/checkout`, `actions/setup-python`, `actions/setup-node`, `aquasecurity/trivy-action`, `gitleaks/gitleaks-action`) with verified commit SHAs, pin `deploy/Dockerfile` `PYTHON_BASE_IMAGE` by `@sha256:...` digest, generate full multi-platform PyPI SHA-256 hashes (`pip-compile --generate-hashes --output-file=requirements.lock.txt requirements.txt` — also capturing `python-docx==1.1.2` and `psycopg[binary,pool]` for Postgres), and install **`liboqs==0.12.0` + `liboqs-python==0.12.0`** per [`docs/RUNBOOK.md`](RUNBOOK.md) Section 7 after recording & verifying the `0.12.0.tar.gz` SHA-256 checksum (`SECURESTAMP_ENV` unset or `production` fails closed without `liboqs`).
 
 ---
 

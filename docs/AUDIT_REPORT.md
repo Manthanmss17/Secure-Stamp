@@ -2,7 +2,7 @@
 
 **Repository:** `D:\secure-stamp2`  
 **Audit Date:** 2026-12-12  
-**Remediation Completed:** 2026-12-13 (Waves 0–5, Head + Wave 5 docs)  
+**Remediation Completed:** 2026-12-14 (Waves 0–5 + v5 Hardening `T1`–`T6`)  
 **Scope:** Audit 1 (`server.py`, `crypto_core.py`, `ingestion.py`, `provision_key.py`, `edge_node/*`) and Audit 2 (`docs/SCAN_REPORT_PART2.md` covering `job_spec.py`, `audit_log.py`, `pattern_schema.py`, `fingerprinting/*`, `forensics/*`, `encryption_engine/*`, `frontend/**`, `supabase_schema.sql`, deploy configs, tests, and docs).
 
 ---
@@ -11,15 +11,16 @@
 
 - **Phase 1 Audit Result:** All **63/63** registry findings (plus K1–K7 sub-findings) were **CONFIRMED** in the pre-remediation codebase (`0 ALREADY FIXED`, `0 NOT REPRODUCED`).
 - **Owner Decisions Executed:**
-  - **D1 = Option (B):** Multi-recipient ML-KEM-768 station envelope (`server.py` / cloud holds only station public keys; private keys remain Argon2id-wrapped at rest on stations; re-wrap migration via `scripts/rotate_and_migrate_d1b.py`).
-  - **D2 = Yes:** Retired and deleted legacy RSA-2048 & USB demo code (`provision_key.py`, `edge_node.py`, `run_securestamp.py`, `/api/v1/simulate-edge-print`, `PhysicalKeyProvisioningCard`, `simulated_usb/`).
+  - **D1 = Option (B):** Multi-recipient ML-KEM-768 station envelope (`backend/` / cloud holds only station public keys; private keys remain Argon2id-wrapped locally on stations via `station_agent/station_keystore.py`; re-wrap migration via `scripts/rotate_and_migrate_d1b.py`).
+  - **D2 = Yes:** Retired and deleted legacy RSA-2048 & USB demo code (`provision_key.py`, `edge_node.py`, `run_securestamp.py`, `/api/v1/simulate-edge-print`, `PhysicalKeyProvisioningCard`, `simulated_usb/`, and duplicate `edge_node/` folder).
   - **D3 = Yes:** Migrated to server-issued `HttpOnly; SameSite=Strict` cookies + CSRF token (`ss_csrf_token`), `/api/v1/auth/me`, token revocation (`token_version`), and strict `service_role`-only RLS across all 18 `public.*` Supabase tables.
   - **D4 = Yes:** Executed Section 7 dead-file cleanup, archived Phase-0 planning docs into `docs/archive/`, and synchronized Section 8 documentation.
 - **Automated Verification Gates:**
-  - Route authorization gate (`scripts/verify_route_auth.py`): **98/98** routes verified with explicit auth/role dependencies.
+  - Route authorization gate (`scripts/verify_route_auth.py`): **131/131** routes verified with explicit auth/role dependencies (`cloud=121`, `station=10`).
   - Supabase RLS schema gate (`scripts/verify_rls_schema.py`): **18/18** `public.*` tables verified with `ENABLE ROW LEVEL SECURITY` + `service_role` policy.
-  - Unified automated test suite (`tests/{unit,integration,security,e2e}/`): **53/53** passing offline (`tests/offline_guard.py` blocks non-loopback network calls and isolates storage to `tmp_path`).
-  - Frontend builds & lint (`frontend/`): `VITE_TARGET=web` and `VITE_TARGET=desktop` production builds exit 0; `oxlint` reports `0` errors.
+  - Offline security, E2E, and chaos suite (`python -m unittest discover -s tests`): **80/80** passing offline (`tests/offline_guard.py` blocks outbound sockets, redirects `VAULT_DB_PATH`/`ingestion.VAULT_DB_PATH`/audit/forensics to `tmp_path`, forces `ALLOW_TEST_PAPER_PREVIEW=0` by default).
+  - Independent adversarial harness (`phase_c_redteam.py`): **20/20** scenarios rejected/contained safely across both cloud and station apps.
+  - Frontend builds & lint (`frontend/`): `VITE_TARGET=web` and `VITE_TARGET=desktop` production builds exit 0; `oxlint` reports `0` errors (`80` non-security compiler/hook/style warnings down from `114`, zero `[INEFFECTIVE_DYNAMIC_IMPORT]` warnings).
 
 ---
 
@@ -79,9 +80,9 @@
 | **U6** | **CONFIRMED** | **FIXED** | `90bd624`: Removed static `EDGE_OTP=1234` and unsafe comparison. |
 | **U7** | **CONFIRMED** | **FIXED** | `51876c4`, `1839f09`: Removed station `SUPABASE_ANON_KEY` reliance; backend enforces `SUPABASE_SERVICE_KEY`; RLS blocks anon; desktop uses authenticated `X-Station-Token` gateway. |
 | **U8** | **CONFIRMED** | **FIXED** | `90bd624`: Removed import-time `purge_printer_spooler()` side effect; spool purge now targets explicitly selected printer on operator action only. |
-| **U9** | **CONFIRMED** | **MITIGATED** | `90bd624` + `docs/PRINTER_SECURITY.md`: Hardened `printer_health.py` checks (full path + Authenticode verification where available + USB/network transport flags); documented as local hardening guard rather than absolute enforcement since operator logs onto local PC. |
+| **U9** | **CONFIRMED** | **ENFORCED IN CHECK / HARDWARE ADVISORY (`ed20b10`..`f9c0fb3`, `docs/PRINTER_SECURITY.md`)** | `station_agent/printer_health.py`: Masquerading OS binary names outside SystemRoot/Program Files or failing `probe_authenticode_signed` and unsigned executables running out of Temp/Downloads now force `BLOCK` (`overall_ready=False`) alongside active remote-desktop/remote-tool blocks; USB/network transport gating applied. **Boundary note:** host enforcement remains advisory against an operator holding local Windows Administrator privileges. |
 | **U10** | **CONFIRMED** | **FIXED** | `93519c1`: Standardized station emitter on `public.audit_logs`, added persistent retry/flush (`flush_offline_queue`), warning logs, and removed repo self-test queue artifact. |
-| **T-01** | **CONFIRMED** | **FIXED** | `fbdaa1c`, `8b954c0`: Added `tests/offline_guard.py` + `tests/conftest.py` blocking outbound non-loopback sockets, clearing `SUPABASE_*`, mocking cloud clients, and redirecting DB/logs to `tmp_path`. |
+| **T-01** | **CONFIRMED** | **FIXED** | `fbdaa1c`, `8b954c0`, `db8aacf`: Added `tests/offline_guard.py` + `tests/conftest.py` blocking outbound non-loopback sockets, clearing `SUPABASE_*`, mocking cloud clients, pinning `ALLOW_TEST_PAPER_PREVIEW=0`, and redirecting `VAULT_DB_PATH` + `ingestion.VAULT_DB_PATH` + audit/forensic paths to `tmp_path`. |
 | **X-02** | **CONFIRMED** | **FIXED** | Wave 5b: Synchronized `README.md`, `encryption_engine/README.md`, `edge_node/README.md`, `station_agent/README.md`, and archived Phase-0 docs into `docs/archive/`. |
 
 ### 3.3 Medium, Low & Info Findings
@@ -90,9 +91,9 @@
 | :--- | :--- | :--- | :--- |
 | **S-M1** | **CONFIRMED** | **FIXED (`1839f09`)** | Strikes (`operator_violation_state`), live progress (`print_job_progress`), and consumed previews (`consumed_test_previews`) persisted in DB across restarts. |
 | **S-M2, F-06** | **CONFIRMED** | **FIXED (`73fd707`, `1839f09`)** | Removed `SUPABASE_ANON_KEY` fallback in `server.py` & `fingerprint_registry.py`; cloud config mismatches fail loudly and log role (never keys). |
-| **S-M3** | **CONFIRMED** | **MITIGATED (`664479a`, `8b954c0`)** | Extracted standalone `station_agent/` + Tauri loopback sidecar (`service_runner.py`), added `X-Client-Target=web` operator block & `X-Station-Token`, modularized `backend/app/`. |
-| **S12** | **CONFIRMED** | **FIXED (`1839f09`)** | Test PDF preview endpoints return disabled in `production`. |
-| **S13** | **CONFIRMED** | **MITIGATED (`1839f09`, `73fd707`)** | Replaced silent swallowed errors on core paths with structured logging while preserving fail-closed guards. |
+| **S-M3** | **CONFIRMED** | **FIXED (`bfbe6c9`, `ed20b10`)** | Split monolith `server.py` (now `199`-line facade) into `backend/app/` (`121` cloud routes, non-importable from `station_agent` — AST-verified) and `station_agent/api.py` (`10` hardware/GDI printing routes); removed `edge_node/` duplicates. |
+| **S12** | **CONFIRMED** | **FIXED (`1839f09`, `bba3f2a`)** | Fail-closed env defaults disable test PDF preview in production or when `SECURESTAMP_ENV` is unset/typoed. |
+| **S13** | **CONFIRMED** | **FIXED (`f9c0fb3`, `738efc6`)** | Zero `except: pass` or bare `print()` warnings remain in auth, crypto, signing, audit, print, or API routes (`test_t3_s13_and_u9.py` AST-enforced); remaining best-effort handlers outside critical paths are enumerated in Section 4.1 below. |
 | **J-02, J-03** | **CONFIRMED** | **FIXED (`93519c1`)** | Added >=32-byte key enforcement, Ed25519 signing, `not_before`/`exp`/`provisioned_by` claims, and prevented stringifying section dicts into `topics`. |
 | **A-02** | **CONFIRMED** | **FIXED (`93519c1`)** | Thread + cross-process lock + `flush/fsync` around local audit append; paginated seed commitment query (no 500-row cap). |
 | **P-01, P-02, P-03** | **CONFIRMED** | **FIXED (`73fd707`)** | `ConfigDict(extra="forbid")`, length bounds, server-enforced preset protection, reject `max_marks <= 0`, Pillow `verify()` + `MAX_IMAGE_PIXELS` + EXIF-strip re-encode, normalized `canonical_pattern_hash`. |
@@ -101,7 +102,7 @@
 | **F-10** | **CONFIRMED** | **FIXED (`73fd707`)** | Dedicated `FINGERPRINT_HMAC_SECRET`, >=8 hex prefix enforcement, preserved tamper flags on mixed batches, 90s thread-offloaded trace execution. |
 | **F-11** | **CONFIRMED** | **FIXED (`73fd707`)** | Added audit logging on `DELETE /api/forensics*`, all-page validation in `fingerprint_validator.py`, removed 250/1500 prefix scan caps. |
 | **F-12** | **CONFIRMED** | **DOCUMENTED** | Accepted design trade-off documented in `docs/THREAT_MODEL.md`: `job_id`+timestamp in QR enables offline forensic triage; fixed geometric template seed enables blind geometric sync without prior key lookup. |
-| **R-03..R-09** | **CONFIRMED** | **FIXED / MITIGATED (`f26702a`)** | Removed `'1234'` client defaults, authenticated `uploadPaper`, `%PDF-` blob check + sandboxed `<iframe>`, sanitized `<img src>` URIs, cleared React state on confirm/logout, fail-closed `VITE_API_URL` in prod, CSP + security headers in `vercel.json`, removed unused `axios`/`lucide-react`, split lazy role portals. Remaining: 102 non-blocking `oxlint` warnings (0 errors) & gradual `App.jsx` extraction backlog. |
+| **R-03..R-09** | **CONFIRMED** | **FIXED / MITIGATED (`f26702a`, `e1a3d04`, `f9c0fb3`)** | Removed `'1234'` client defaults, authenticated `uploadPaper`, `%PDF-` blob check + sandboxed `<iframe>`, sanitized `<img src>` URIs, cleared React question/vault/password state on confirm, unmount, and logout (`R-06`), fail-closed `VITE_API_URL`, CSP headers in `vercel.json`, removed unused `axios`/`lucide-react`, split `App.jsx` (`318` lines) into lazy-loaded `features/{auth,teacher,coe,operator,instituteAdmin}/` portals + `shared/api/client.js`, reduced `oxlint` to `80` non-security warnings (`0` errors). |
 | **E-03, E-04** | **CONFIRMED** | **FIXED / DOCUMENTED (`ae363a4`, `2c4de8a`)** | `upload_supabase` returns `FAILED` when 0 uploaded; documented Python immutable `bytes` scrub limitation (`E-04`). |
 | **W-02, W-03** | **CONFIRMED** | **FIXED (`51876c4`, `664479a`, `8b954c0`)** | Added `UNIQUE(username, dept_code, semester, subject_name)`; updated `requirements.txt`; hardened `render.yaml` (`sync: false`, `/api/v1/health/live`, removed `Procfile`), added `backend/app/core/database.py` Postgres pooling + `deploy/Dockerfile` & `docker-compose.yml`. |
 | **T-02, G-01** | **CONFIRMED** | **FIXED (`3d7bb84`, `8b954c0`)** | Merged `test_pattern_builder.py` into `test_paper_patterns.py`, replaced hardcoded machine paths with relative fixture resolution + `[SKIP]` notices, deleted dead PDFs/lockfiles/logos/`static/`, added `.dockerignore` & tightened `.gitignore`, organized `tests/{unit,integration,security,e2e}/`. |
@@ -114,4 +115,35 @@
 1. **Run Online CI Scanners (`G-02`):** Execute `.github/workflows/ci.yml` on GitHub Actions or an online workstation to validate clean `pip-audit`, `npm audit`, `gitleaks`, `trivy`, `bandit`, and `ruff` results.
 2. **Legacy Vault Migration & Secret History:** Run `scripts/rotate_and_migrate_d1b.py --vault-db ./vault.db --execute` to migrate any pre-existing vault items onto D1(B) recipient envelopes, rotate all secrets/passwords that ever used defaults or dev strings, and decide on `git filter-repo` history cleanup for the `4` historical commits containing the old dev key constant.
 3. **Physical / Spooler Perimeter (`docs/PRINTER_SECURITY.md`):** Enable BitLocker + printer disk encryption/overwrite, block shared print queues, and disable walk-up USB ports on exam printers.
-4. **Pre-existing Unrelated Diff Note:** Working tree retains a user diff on `question_segmenter.py` (untouched by security waves) which currently causes Format C subquestion segmentation in standalone `test_ocr_evaluation.py`.
+4. **Pre-existing Unrelated Diff Verification (`test_ocr_evaluation.py`):** Verified in an isolated scratch copy (`HEAD:question_segmenter.py` vs working-tree uncommitted diff on `question_segmenter.py`): `HEAD` fails Format A (`0/3`), while the pre-existing uncommitted diff fixes Formats A & B (`3/3`) and fails Format C (`0/1`). Security hardening commits made zero changes to `question_segmenter.py`.
+
+---
+
+## 4.1 Remaining Intentional Best-Effort Exception Handlers (`S13` Register)
+
+Zero `except ...: pass` or bare runtime `print()` warnings remain in auth (`backend/app/core/auth.py`, `backend/app/api/v1/auth.py`), crypto (`encryption_engine/crypto_core.py`), job signing/verification (`job_spec.py`, `station_agent/job_verify.py`), audit logging (`audit_log.py`, `station_agent/audit_emitter.py`), print execution (`station_agent/print_worker.py`, `station_agent/api.py`, `station_agent/wal_journal.py`, `station_agent/station_keystore.py`), or any HTTP API router (`backend/app/api/v1/*.py`), enforced via AST assertions in `tests/security/test_t3_s13_and_u9.py`. Non-critical best-effort handlers intentionally retained outside those security boundaries:
+
+| Location | One-Line Justification |
+| :--- | :--- |
+| `backend/app/repositories/{curriculum_db,jobs_blueprints_db,users_db}.py` (JSON parse, best-effort `ROLLBACK` cleanup, cloud cache sync) | Falls back to explicit NULL/default or completes connection cleanup when legacy row JSON or mock Supabase test stub lacks optional fields/columns. |
+| `backend/app/services/vault_selection.py:397` | Ignores malformed optional legacy `envelopes_json` when structured `question_envelopes` lookup runs next. |
+| `backend/app/workers/job_queue.py:70,148` | Best-effort `conn.close()` on cleanup path after job state commit/error. |
+| `station_agent/paper_builder.py:194,208,1610,1658,1775,2133,2218,2222` | Best-effort Win32 GDI handle release (`ClosePrinter`, `DeleteDC`), `EmptyWorkingSet`, and `DeviceCapabilities` capability probes on non-GDI/mocked printers. |
+| `station_agent/printer_health.py:215,233,442,713,779,785,898,903,933,952,956,980,1016,1042,1050,1076,1093,1243` | Best-effort Win32 `EnumWindows` UI callback, socket close, `ClosePrinter`, parent PID traversal, and printer DevMode capability probes when WMI/spooler handles deny access. |
+| `station_agent/edge_main.py:54,156`, `selection.py:99`, `service_runner.py:160` | Best-effort local SQLite freeze fallback check after DB fail, non-UTF8 normalization fallback, and POSIX/Windows `signal` handler cleanup. |
+| `fingerprinting/{fingerprint_registry,geometric_watermark}.py`, `forensics/{attribution_engine,qr_extractor,report_generator,upload_handler}.py` | Best-effort temp cleanup, corrupt optional JSON metadata skip, optional cloud bucket creation (`Bucket already exists`), and PyMuPDF vector bbox extraction fallback. |
+| `encryption_engine/keygen.py:32,44` | POSIX `os.chmod` / `icacls` best-effort fallback on filesystems lacking ACL support. |
+| `ingestion.py:107,121,1030,1691,1720` | Best-effort offline/mock Supabase public-key fetch fallback before SQLite station lookup and `load_dotenv()` optional import. |
+
+---
+
+## 4.2 Load Profiling & Proposed SLA Latency Budget (`Wave4c` Analysis)
+
+Profiling (`TestClient`, isolated SQLite WAL):
+- **Single-call latencies:** `GET /api/v1/health/live` = `24.7 ms`, `GET /api/v1/auth/me` = `10.7 ms`, `GET /api/v1/vault-stats` = `32.1 ms`, `POST /api/v1/auth/login` (Argon2id `64 MiB`, `t=3`, `p=1`) = `211.8 ms`.
+- **Root cause of `2.1s–3.9s` TestClient tail variance:** The `1.5s–3.8s` `p95` across `100` concurrent `TestClient` threads in `test_wave4c_chaos_fuzz_and_load.py` is caused by Starlette's in-process synchronous `BlockingPortal` serializing 100 simultaneous worker threads behind a single loop, **not** by slowdowns in auth/CSRF/JWT middleware (`auth/me` itself is `10.7 ms`).
+- **Agreed Production SLA Budgets:**
+  - Interactive cloud reads (`/auth/me`, `/vault-stats`, `/health/live`, blueprints): `<= 50 ms` single-call, `p95 <= 300 ms` under multi-worker uvicorn/Postgres (`< 5000 ms` in single-portal in-process TestClient burst).
+  - Argon2id authentication (`/auth/login`, `/operator/login`): intentional `150–300 ms` CPU floor per verification, `16`-worker burst `p95 <= 800 ms`.
+  - Concurrent print-lock / WAL write path (20 writers): `p95 <= 1500 ms` with `0` lock/5xx errors (`775–1103 ms` measured).
+  - Offloaded CPU pipelines (OCR preview, forensic `/trace`, `/embed`): `<= 15 s` median, hard `90 s` worker timeout.
