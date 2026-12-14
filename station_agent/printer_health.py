@@ -1376,12 +1376,62 @@ def check_printer_hardware(
     return {"spooler": spooler_res, "paper": paper_res, "toner": toner_res, "transport": transport_info, "raw": p_info}
 
 
+def check_station_clock_sync(
+    server_time_payload: Optional[Dict[str, Any]],
+    *,
+    signing_key: str = "",
+    public_key_b64: str = "",
+    expected_nonce: Optional[str] = None,
+    tolerance_seconds: Optional[int] = None,
+    now_utc: Optional[datetime.datetime] = None,
+) -> Dict[str, Any]:
+    """Verify station system clock against an Ed25519-signed server timestamp within tolerance."""
+    import job_spec as _job_spec_mod
+    import security_config as _sec_cfg
+
+    tol = _sec_cfg.get_clock_skew_tolerance_seconds() if tolerance_seconds is None else int(tolerance_seconds)
+    if not isinstance(server_time_payload, dict) or not server_time_payload:
+        return {
+            "status": "BLOCK",
+            "tolerance_seconds": tol,
+            "skew_seconds": None,
+            "summary": "Signed server timestamp missing; cannot verify station clock.",
+        }
+    try:
+        verified = _job_spec_mod.verify_server_timestamp(
+            server_time_payload,
+            signing_key=signing_key,
+            public_key_b64=public_key_b64,
+            expected_nonce=expected_nonce,
+            tolerance_seconds=tol,
+            now_utc=now_utc,
+        )
+        return {
+            "status": "PASS",
+            "tolerance_seconds": verified["tolerance_seconds"],
+            "skew_seconds": verified["skew_seconds"],
+            "server_time_utc": verified["server_time_utc"],
+            "summary": f"Clock synced within +/-{verified['tolerance_seconds']}s (skew={verified['skew_seconds']}s)",
+        }
+    except Exception as exc:
+        return {
+            "status": "BLOCK",
+            "tolerance_seconds": tol,
+            "skew_seconds": None,
+            "summary": f"Clock sync blocked: {exc}",
+        }
+
+
 def evaluate_station_readiness(
     printer_name: Optional[str] = None,
     required_sheets: int = 1,
     expected_paper_size: str = "A4",
     auto_clean_ram: bool = False,
     allow_shared_queue: bool = False,
+    server_time_payload: Optional[Dict[str, Any]] = None,
+    clock_signing_key: str = "",
+    clock_public_key_b64: str = "",
+    clock_expected_nonce: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Runs the complete 6-item Print Operator workstation readiness & security checklist.
@@ -1420,6 +1470,14 @@ def evaluate_station_readiness(
         expected_paper_size=exp_paper_label,
         allow_shared_queue=allow_shared_queue,
     )
+    clock_info = check_station_clock_sync(
+        server_time_payload,
+        signing_key=clock_signing_key,
+        public_key_b64=clock_public_key_b64,
+        expected_nonce=clock_expected_nonce,
+    )
+    from station_agent import secret_loader as _secret_loader
+    secrets_info = _secret_loader.check_station_secret_hygiene()
 
     bg_notes: List[str] = []
     if stopped_apps:
@@ -1487,6 +1545,22 @@ def evaluate_station_readiness(
             "mode": printer_hw["toner"].get("mode", "HYBRID_CONFIRM"),
             "summary": printer_hw["toner"]["summary"],
             "details": printer_hw["toner"],
+        },
+        {
+            "id": "clock_sync",
+            "label": "Signed Server Clock Synchronization",
+            "status": clock_info["status"],
+            "mode": "AUTO",
+            "summary": clock_info["summary"],
+            "details": clock_info,
+        },
+        {
+            "id": "station_secrets",
+            "label": "Station Secret Custody Hygiene",
+            "status": secrets_info["status"],
+            "mode": "AUTO",
+            "summary": secrets_info["summary"],
+            "details": secrets_info,
         },
     ]
 

@@ -535,3 +535,84 @@ def fetch_cloud_audit_logs(limit: int = 100) -> Tuple[List[Dict[str, Any]], str,
         except Exception as exc:
             logger.warning("Failed reading local audit log %s: %s", DEFAULT_AUDIT_LOG_PATH, exc)
     return local_entries, "local_sqlite", sync_err
+
+
+# Explicit PII inventory for operational audit retention/privacy governance (P3.g)
+AUDIT_PII_FIELD_INVENTORY = (
+    "actor",
+    "username",
+    "operator",
+    "operator_username",
+    "full_name",
+    "created_by",
+    "approved_by",
+    "revoked_by",
+    "client_ip",
+)
+
+_AUDIT_EXPORT_ALLOWED_ROLES = frozenset({"COE", "INSTITUTE_ADMIN"})
+
+
+def export_audit_logs(
+    actor_role: str,
+    *,
+    log_path: str = DEFAULT_AUDIT_LOG_PATH,
+    retention_days: Optional[int] = None,
+    fmt: str = "jsonl",
+    now_utc: Optional[datetime.datetime] = None,
+) -> Dict[str, Any]:
+    """
+    Role-gated, retention-filtered audit export limited strictly to COE or INSTITUTE_ADMIN (P3.g).
+    Raises PermissionError for all other roles.
+    """
+    norm_role = str(actor_role or "").strip().upper()
+    if norm_role not in _AUDIT_EXPORT_ALLOWED_ROLES:
+        raise PermissionError(f"Audit log export denied for role '{actor_role}' (COE or INSTITUTE_ADMIN required).")
+
+    eff_days = _sec_cfg.get_audit_retention_days() if retention_days is None else int(retention_days)
+    if eff_days < 1:
+        raise ValueError("retention_days must be >= 1.")
+
+    now_dt = now_utc or datetime.datetime.now(datetime.timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=datetime.timezone.utc)
+    cutoff_dt = now_dt - datetime.timedelta(days=eff_days)
+
+    entries: List[Dict[str, Any]] = []
+    if os.path.exists(log_path):
+        with open(log_path, "r", encoding="utf-8") as fh:
+            for raw in fh:
+                ln = raw.strip()
+                if not ln:
+                    continue
+                try:
+                    rec = json.loads(ln)
+                except json.JSONDecodeError:
+                    continue
+                ts_str = str(rec.get("timestamp") or "").strip()
+                if ts_str:
+                    try:
+                        ts_dt = datetime.datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                        if ts_dt.tzinfo is None:
+                            ts_dt = ts_dt.replace(tzinfo=datetime.timezone.utc)
+                        if ts_dt < cutoff_dt:
+                            continue
+                    except ValueError as ts_exc:
+                        logger.warning("Skipping timestamp cutoff check for malformed audit timestamp %r: %s", ts_str, ts_exc)
+                entries.append(rec)
+
+    fmt_clean = (fmt or "jsonl").strip().lower()
+    if fmt_clean == "jsonl":
+        content = "\n".join(json.dumps(e, ensure_ascii=False) for e in entries)
+    else:
+        content = json.dumps(entries, indent=2, ensure_ascii=False)
+
+    return {
+        "exported_count": len(entries),
+        "retention_days": eff_days,
+        "retained_from_utc": cutoff_dt.isoformat(),
+        "pii_fields": list(AUDIT_PII_FIELD_INVENTORY),
+        "format": fmt_clean,
+        "entries": entries,
+        "content": content,
+    }

@@ -55,6 +55,10 @@ def validate_difficulty_quota(job_dict: Dict[str, Any]) -> None:
 
 
 def validate_job_time_bounds(job_dict: Dict[str, Any]) -> None:
+    import security_config as _sec_cfg
+
+    tol_seconds = _sec_cfg.get_clock_skew_tolerance_seconds()
+    tol_delta = datetime.timedelta(seconds=tol_seconds)
     now = datetime.datetime.now(datetime.timezone.utc)
     nbf_raw = job_dict.get("not_before")
     if nbf_raw:
@@ -64,7 +68,7 @@ def validate_job_time_bounds(job_dict: Dict[str, Any]) -> None:
                 nbf = nbf.replace(tzinfo=datetime.timezone.utc)
         except Exception as exc:
             raise JobVerificationError(f"Invalid not_before timestamp: {exc}") from exc
-        if now < nbf - datetime.timedelta(seconds=30):
+        if now < nbf - tol_delta:
             raise JobVerificationError(f"Print job is not active yet (not_before={nbf_raw}).")
 
     exp_raw = job_dict.get("exp")
@@ -75,7 +79,7 @@ def validate_job_time_bounds(job_dict: Dict[str, Any]) -> None:
                 exp = exp.replace(tzinfo=datetime.timezone.utc)
         except Exception as exc:
             raise JobVerificationError(f"Invalid exp timestamp: {exc}") from exc
-        if now > exp:
+        if now > exp + tol_delta:
             raise JobVerificationError(f"Print job has expired (exp={exp_raw}).")
 
 

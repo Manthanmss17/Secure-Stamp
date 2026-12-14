@@ -537,3 +537,131 @@ def create_signed_queue_job(
     record["signature_alg"] = "Ed25519"
     record["signature"] = compute_job_hmac(record, signing_key)
     return record
+
+
+_SEEN_SERVER_TIME_NONCES: Dict[str, int] = {}
+_SERVER_TIME_NONCE_LOCK = None
+
+
+def _get_nonce_lock():
+    global _SERVER_TIME_NONCE_LOCK
+    if _SERVER_TIME_NONCE_LOCK is None:
+        import threading
+        _SERVER_TIME_NONCE_LOCK = threading.Lock()
+    return _SERVER_TIME_NONCE_LOCK
+
+
+def sign_server_timestamp(
+    nonce: Optional[str] = None,
+    *,
+    signing_key: str = "",
+    issued_at: Optional[datetime.datetime] = None,
+) -> Dict[str, Any]:
+    """Produce an Ed25519-signed UTC timestamp payload for station clock-skew verification."""
+    import secrets as _secrets
+    import security_config as _sec_cfg
+
+    eff_key = (signing_key or _sec_cfg.get_job_signing_key()).strip()
+    priv = _derive_ed25519_keypair(eff_key)
+    pub_raw = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    pub_b64 = base64.b64encode(pub_raw).decode("ascii")
+
+    ts = issued_at or datetime.datetime.now(datetime.timezone.utc)
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=datetime.timezone.utc)
+    clean_nonce = str(nonce or _secrets.token_urlsafe(16)).strip()
+    if not clean_nonce or len(clean_nonce) > 128:
+        raise ValueError("Server timestamp nonce must be 1..128 characters.")
+
+    unix_ts = int(ts.timestamp())
+    server_time_utc = ts.isoformat()
+    canon = json.dumps(
+        {"nonce": clean_nonce, "server_time_utc": server_time_utc, "unix_ts": unix_ts},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    sig_b64 = base64.b64encode(priv.sign(canon)).decode("ascii")
+    return {
+        "unix_ts": unix_ts,
+        "server_time_utc": server_time_utc,
+        "nonce": clean_nonce,
+        "signature_alg": "Ed25519",
+        "signer_pubkey_b64": pub_b64,
+        "signature": sig_b64,
+    }
+
+
+def verify_server_timestamp(
+    payload: Dict[str, Any],
+    *,
+    signing_key: str = "",
+    public_key_b64: str = "",
+    expected_nonce: Optional[str] = None,
+    tolerance_seconds: Optional[int] = None,
+    now_utc: Optional[datetime.datetime] = None,
+    allow_nonce_reuse: bool = False,
+) -> Dict[str, Any]:
+    """Verify signed server timestamp authenticity, freshness, replay protection, and clock skew."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    import security_config as _sec_cfg
+
+    if not isinstance(payload, dict):
+        raise ValueError("Server timestamp payload must be a dictionary.")
+    if str(payload.get("signature_alg") or "").strip() != "Ed25519":
+        raise ValueError("Unsupported server timestamp signature algorithm (Ed25519 required).")
+
+    eff_pub_b64 = (public_key_b64 or os.environ.get("JOB_SIGNING_PUBLIC_KEY", "")).strip()
+    eff_key = (signing_key or os.environ.get("JOB_SIGNING_KEY", "")).strip()
+    if eff_pub_b64:
+        pub_key = Ed25519PublicKey.from_public_bytes(base64.b64decode(eff_pub_b64, validate=True))
+    elif eff_key:
+        pub_key = _derive_ed25519_keypair(eff_key).public_key()
+    else:
+        raise ValueError("No server timestamp verification key configured.")
+
+    nonce_val = str(payload.get("nonce") or "").strip()
+    server_time_utc = str(payload.get("server_time_utc") or "").strip()
+    unix_ts_raw = payload.get("unix_ts")
+    sig_b64 = str(payload.get("signature") or "").strip()
+    if not nonce_val or not server_time_utc or unix_ts_raw is None or not sig_b64:
+        raise ValueError("Incomplete signed server timestamp payload.")
+
+    unix_ts = int(unix_ts_raw)
+    parsed_dt = datetime.datetime.fromisoformat(server_time_utc.replace("Z", "+00:00"))
+    if parsed_dt.tzinfo is None:
+        parsed_dt = parsed_dt.replace(tzinfo=datetime.timezone.utc)
+    if abs(int(parsed_dt.timestamp()) - unix_ts) > 2:
+        raise ValueError("Server timestamp string and unix_ts diverge.")
+
+    canon = json.dumps(
+        {"nonce": nonce_val, "server_time_utc": server_time_utc, "unix_ts": unix_ts},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    pub_key.verify(base64.b64decode(sig_b64, validate=True), canon)
+
+    if expected_nonce is not None and not hmac.compare_digest(nonce_val, str(expected_nonce).strip()):
+        raise ValueError("Server timestamp nonce mismatch.")
+
+    tol = _sec_cfg.get_clock_skew_tolerance_seconds() if tolerance_seconds is None else int(tolerance_seconds)
+    now_dt = now_utc or datetime.datetime.now(datetime.timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=datetime.timezone.utc)
+    now_unix = int(now_dt.timestamp())
+    skew_seconds = now_unix - unix_ts
+    if abs(skew_seconds) > tol:
+        raise ValueError(f"Station clock skew ({skew_seconds}s) exceeds tolerance (+/-{tol}s).")
+
+    if not allow_nonce_reuse:
+        with _get_nonce_lock():
+            cutoff = now_unix - max(tol, 300)
+            expired_nonces = [k for k, ts in _SEEN_SERVER_TIME_NONCES.items() if ts < cutoff]
+            for k in expired_nonces:
+                _SEEN_SERVER_TIME_NONCES.pop(k, None)
+            if nonce_val in _SEEN_SERVER_TIME_NONCES:
+                raise ValueError("Replayed server timestamp nonce detected.")
+            _SEEN_SERVER_TIME_NONCES[nonce_val] = unix_ts
+
+    return {"unix_ts": unix_ts, "server_time_utc": server_time_utc, "skew_seconds": skew_seconds, "tolerance_seconds": tol}

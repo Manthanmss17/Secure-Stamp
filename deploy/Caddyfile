@@ -1,0 +1,30 @@
+# Reference Caddy reverse proxy configuration for SecureStamp Cloud API.
+# Run uvicorn behind Caddy with:
+#   uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips="127.0.0.1"
+
+api.securestamp.example.org {
+    encode zstd gzip
+
+    request_body {
+        max_size 26MB
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "no-referrer"
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+        -Server
+    }
+
+    tls {
+        protocols tls1.2 tls1.3
+    }
+
+    reverse_proxy 127.0.0.1:8000 {
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Real-IP {remote_host}
+    }
+}

@@ -192,20 +192,31 @@ def get_operator_readiness(
     required_sheets: int = 1,
     expected_paper_size: str = "A4",
     auto_clean_ram: bool = False,
+    server_time_payload_json: Optional[str] = None,
+    clock_expected_nonce: Optional[str] = None,
     operator: Dict[str, Any] = Depends(require_operator),
 ):
     """
-    Print Operator route: Automated Hardware, RAM, Background Process, Overlay &
-    Windows Virtual Desktop readiness probe before printing.
+    Print Operator route: Automated Hardware, RAM, Background Process, Overlay,
+    Clock Sync, Secret Custody & Windows Virtual Desktop readiness probe before printing.
     """
     from station_agent import printer_health as _ph
     import audit_log as _al
+
+    parsed_server_time = None
+    if server_time_payload_json and server_time_payload_json.strip():
+        try:
+            parsed_server_time = json.loads(server_time_payload_json)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(status_code=400, detail="Invalid server_time_payload_json.") from exc
 
     report = _ph.evaluate_station_readiness(
         printer_name=printer_name,
         required_sheets=required_sheets,
         expected_paper_size=expected_paper_size,
         auto_clean_ram=auto_clean_ram,
+        server_time_payload=parsed_server_time,
+        clock_expected_nonce=clock_expected_nonce,
     )
     stopped = (report.get("background_apps") or {}).get("stopped") or []
     if stopped:

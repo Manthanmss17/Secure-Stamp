@@ -235,13 +235,34 @@ def decode_operator_token(token: str) -> Dict[str, Any]:
     return decode_role_token(token, expected_roles=("operator",))
 
 
+def _trusted_proxy_set() -> set[str]:
+    trusted_raw = os.environ.get("TRUSTED_PROXY_IPS", "")
+    return {ip.strip() for ip in trusted_raw.split(",") if ip.strip()}
+
+
+def _is_trusted_proxy_peer(request: Optional[Request]) -> bool:
+    if request is None or request.client is None:
+        return False
+    peer_ip = str(request.client.host or "").strip()
+    return bool(peer_ip and peer_ip in _trusted_proxy_set())
+
+
+def _is_https_request(request: Optional[Request]) -> bool:
+    """Only trust X-Forwarded-Proto when direct TCP peer is an explicit TRUSTED_PROXY_IPS member."""
+    if request is None:
+        return False
+    if str(getattr(request.url, "scheme", "") or "").strip().lower() == "https":
+        return True
+    if _is_trusted_proxy_peer(request):
+        fwd_proto = (request.headers.get("X-Forwarded-Proto") or "").strip().lower()
+        return fwd_proto == "https"
+    return False
+
+
 def _set_auth_cookies(response: Response, access_token: str, request: Optional[Request] = None) -> str:
     """Attach HttpOnly+SameSite=Strict session cookie and double-submit CSRF cookie (R-02)."""
     is_prod = _sec_cfg.is_production_mode()
-    fwd_proto = ""
-    if request is not None:
-        fwd_proto = (request.headers.get("X-Forwarded-Proto") or "").strip().lower()
-    use_secure = is_prod or (fwd_proto == "https")
+    use_secure = is_prod or _is_https_request(request)
     csrf_tok = secrets.token_hex(32)
     response.set_cookie(
         key=SESSION_COOKIE_NAME,

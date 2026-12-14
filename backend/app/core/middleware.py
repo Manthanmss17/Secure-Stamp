@@ -53,6 +53,10 @@ def configure_app_middleware(app: FastAPI) -> None:
             response.headers.setdefault("Cache-Control", "no-store, max-age=0")
         if _sec_cfg.is_production_mode():
             response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        else:
+            from backend.app.core.auth import _is_https_request
+            if _is_https_request(request):
+                response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         if request.url.path.startswith(("/admin/", "/api/fingerprints", "/api/forensics")):
             response.headers.setdefault("Deprecation", "true")
             response.headers.setdefault("X-Deprecated-Alias", "Prefer /api/v1/... canonical endpoints")

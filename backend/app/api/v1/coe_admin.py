@@ -291,6 +291,26 @@ def get_admin_audit_logs(limit: int = 50, _coe: Dict[str, Any] = Depends(require
     }
 
 
+@router.get("/api/v1/audit-logs/export")
+def export_audit_logs_endpoint(
+    retention_days: Optional[int] = None,
+    fmt: str = "jsonl",
+    actor: Dict[str, Any] = Depends(require_station_approver),
+):
+    """COE or Institute Admin retention-bounded audit ledger export (P3.g)."""
+    import audit_log
+
+    try:
+        res = audit_log.export_audit_logs(
+            actor_role=_canonical_role(actor.get("role")),
+            retention_days=retention_days,
+            fmt=fmt,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    return {"status": "SUCCESS", **res}
+
+
 @router.get("/admin/print-jobs")
 def list_all_print_jobs(_coe: Dict[str, Any] = Depends(require_coe)):
     """COE-only route: List all queued and completed print jobs across all operators."""

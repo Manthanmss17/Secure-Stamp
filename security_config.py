@@ -156,3 +156,35 @@ def validate_boot_secrets() -> None:
     get_cors_allowed_origins()
     from encryption_engine import crypto_core as _cc
     _cc.require_audited_mlkem_backend()
+
+
+DEFAULT_CLOCK_SKEW_TOLERANCE_SECONDS = 120
+DEFAULT_AUDIT_RETENTION_DAYS = 365
+
+
+def get_clock_skew_tolerance_seconds() -> int:
+    """Return max allowed station/job clock skew in seconds (default 120)."""
+    raw = (os.environ.get("CLOCK_SKEW_TOLERANCE_SECONDS") or "").strip()
+    if not raw:
+        return DEFAULT_CLOCK_SKEW_TOLERANCE_SECONDS
+    try:
+        val = int(raw)
+    except ValueError as exc:
+        raise RuntimeError(f"FATAL: CLOCK_SKEW_TOLERANCE_SECONDS must be an integer (got {raw!r}).") from exc
+    if val < 0:
+        raise RuntimeError(f"FATAL: CLOCK_SKEW_TOLERANCE_SECONDS must be non-negative (got {val}).")
+    return val
+
+
+def get_audit_retention_days() -> int:
+    """Return configured audit log retention window in days (default 365)."""
+    raw = (os.environ.get("AUDIT_RETENTION_DAYS") or "").strip()
+    if not raw:
+        return DEFAULT_AUDIT_RETENTION_DAYS
+    try:
+        val = int(raw)
+    except ValueError as exc:
+        raise RuntimeError(f"FATAL: AUDIT_RETENTION_DAYS must be an integer (got {raw!r}).") from exc
+    if val < 1:
+        raise RuntimeError(f"FATAL: AUDIT_RETENTION_DAYS must be >= 1 (got {val}).")
+    return val

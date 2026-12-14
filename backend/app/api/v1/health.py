@@ -192,6 +192,20 @@ def health_readiness():
     return {"status": "ready", "database": "ok"}
 
 
+@router.get("/api/v1/health/time")
+def get_signed_server_time(
+    nonce: Optional[str] = None,
+    _actor: Dict[str, Any] = Depends(require_authenticated_actor),
+):
+    """Return an Ed25519-signed UTC server timestamp for station clock-skew enforcement."""
+    import job_spec as _job_spec_mod
+
+    clean_nonce = (nonce or "").strip() or None
+    if clean_nonce is not None and not re.fullmatch(r"[A-Za-z0-9_.-]{4,128}", clean_nonce):
+        raise HTTPException(status_code=400, detail="Invalid timestamp nonce format.")
+    return _job_spec_mod.sign_server_timestamp(clean_nonce)
+
+
 @router.get("/api/v1/jobs/{task_id}")
 def get_background_job_status(
     task_id: str,

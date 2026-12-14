@@ -91,6 +91,24 @@ def probe_role(base_url: str, anon_key: str, bearer: str, role_label: str) -> in
     st_rpc, body_rpc = _http_call(f"{base_url}/rest/v1/", "GET", anon_key, bearer)
     if st_rpc == 200 and "/rpc/" in body_rpc:
         print(f"[WARN] {role_label} sees PostgREST /rpc/ definitions in schema — verify no SECURITY DEFINER leaks.")
+
+    # Public signup lockdown check with anon key
+    if role_label == "anon":
+        import uuid
+        probe_email = f"rls_probe_{uuid.uuid4().hex[:10]}@example.invalid"
+        st_su, body_su = _http_call(
+            f"{base_url}/auth/v1/signup",
+            "POST",
+            anon_key,
+            anon_key,
+            {"email": probe_email, "password": "ProbeStrongPassword!99"},
+        )
+        if st_su in (200, 201):
+            print(
+                f"[RLS FAIL] Public Supabase Auth signup succeeded ({st_su}): {body_su[:120]}. "
+                "Disable 'Enable Email Signup' in Supabase Dashboard -> Authentication -> Providers -> Email."
+            )
+            failures += 1
     return failures
 
 
