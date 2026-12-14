@@ -811,6 +811,7 @@ def save_blueprint_endpoint(
     except Exception as ve:
         raise HTTPException(status_code=400, detail=f"Invalid blueprint payload: {ve}")
     try:
+        ing.VAULT_DB_PATH = rt.VAULT_DB_PATH
         ing.save_paper_blueprint(req.subject, saved_rec["blueprint"])
     except Exception as exc:
         logger.warning("Legacy blueprint mirror save note (%s): %s", req.subject, exc)

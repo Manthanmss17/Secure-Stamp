@@ -269,7 +269,8 @@ def preflight_operator_print_job(
     from encryption_engine import crypto_core as _cc
     from station_agent import paper_builder as _pb
 
-    job, sk_buf = _validate_and_unwrap_operator_job(job_id, req.password, operator)
+    eff_station_id = (getattr(req, "station_id", None) or operator.get("station_id") or "").strip() or None
+    job, sk_buf = _validate_and_unwrap_operator_job(job_id, req.password, operator, station_id=eff_station_id)
     decrypted_text_buffers: List[bytearray] = []
     decrypted_questions: List[Dict[str, Any]] = []
     pdf_buffer: Optional[bytearray] = None
@@ -281,6 +282,7 @@ def preflight_operator_print_job(
             sk_buf=sk_buf,
             operator_username=operator["username"],
             decrypted_text_buffers=decrypted_text_buffers,
+            station_id=eff_station_id,
         )
         pdf_buffer = _pb.build_exam_pdf_in_memory(
             pdf_job_payload,
@@ -341,7 +343,14 @@ def execute_operator_print_job(
     from fingerprinting import pdf_embedder as _fp_emb
 
     _assert_no_emergency_print_freeze()
-    job, sk_buf = _validate_and_unwrap_operator_job(job_id, req.password, operator, allow_statuses=("pending",))
+    eff_station_id = (getattr(req, "station_id", None) or operator.get("station_id") or "").strip() or None
+    job, sk_buf = _validate_and_unwrap_operator_job(
+        job_id,
+        req.password,
+        operator,
+        allow_statuses=("pending",),
+        station_id=eff_station_id,
+    )
 
     decrypted_text_buffers: List[bytearray] = []
     decrypted_questions: List[Dict[str, Any]] = []
@@ -360,6 +369,7 @@ def execute_operator_print_job(
             sk_buf=sk_buf,
             operator_username=operator["username"],
             decrypted_text_buffers=decrypted_text_buffers,
+            station_id=eff_station_id,
         )
 
         coe_paper_size, chosen_printer, color_mode, duplex_mode, send_flush = _resolve_coe_paper_and_station_settings(
@@ -443,8 +453,8 @@ def execute_operator_print_job(
                         ],
                     },
                 )
-            except Exception:
-                pass
+            except Exception as audit_exc:
+                logger.warning("Audit append failed for FINGERPRINT_REGISTERED (%s): %s", job_id, audit_exc)
         except Exception as fp_err:
             _fp_reg.mark_batch_attempt_result(
                 batch_rec["batch_id"],
@@ -650,11 +660,13 @@ def resume_operator_print_job(
     import audit_log as _al
 
     _assert_no_emergency_print_freeze()
+    eff_station_id = (getattr(req, "station_id", None) or operator.get("station_id") or "").strip() or None
     job, sk_buf = _validate_and_unwrap_operator_job(
         job_id,
         req.password,
         operator,
         allow_statuses=("PRINTING_IN_PROGRESS", "pending"),
+        station_id=eff_station_id,
     )
 
     total_copies = max(1, int(job.get("copies") or 1))
@@ -693,7 +705,7 @@ def resume_operator_print_job(
             raw_locked = _sel.load_locked_questions_for_resume(
                 qids_lock,
                 all_rows,
-                decrypt_fn=lambda r: _decrypt_vault_row_for_operator(r, operator["username"], sk_buf, station_id=req.station_id),
+                decrypt_fn=lambda r: _decrypt_vault_row_for_operator(r, operator["username"], sk_buf, station_id=eff_station_id),
                 signing_key=signing_key,
                 pattern_blueprint=active_bp,
             )
@@ -860,11 +872,13 @@ def reprint_jammed_copy(
     if reprint_count < 1 or reprint_count > 3:
         raise HTTPException(status_code=400, detail="Jammed copy reprint count must be between 1 and 3.")
 
+    eff_station_id = (getattr(req, "station_id", None) or operator.get("station_id") or "").strip() or None
     job, sk_buf = _validate_and_unwrap_operator_job(
         job_id,
         req.password,
         operator,
         allow_statuses=("PRINTING_IN_PROGRESS", "completed", "PRINTED"),
+        station_id=eff_station_id,
     )
 
     total_copies = max(1, int(job.get("copies") or 1))
@@ -916,7 +930,7 @@ def reprint_jammed_copy(
             raw_locked = _sel.load_locked_questions_for_resume(
                 qids_lock,
                 all_rows,
-                decrypt_fn=lambda r: _decrypt_vault_row_for_operator(r, operator["username"], sk_buf, station_id=req.station_id),
+                decrypt_fn=lambda r: _decrypt_vault_row_for_operator(r, operator["username"], sk_buf, station_id=eff_station_id),
                 signing_key=signing_key,
                 pattern_blueprint=active_bp,
             )

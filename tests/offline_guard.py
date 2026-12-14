@@ -21,6 +21,7 @@ TEST_SECRETS: Dict[str, str] = {
     "ADMIN_PASSWORD": "TestCoeAdminPass!2026",
     "INSTITUTE_ADMIN_PASSWORD": "TestInstituteAdminPass!2026",
     "INSTITUTE_ADMIN_USER": "institute_admin",
+    "ALLOW_TEST_PAPER_PREVIEW": "0",
     "SECURESTAMP_ENV": "test",
 }
 
@@ -67,6 +68,7 @@ def enforce_offline_env() -> None:
 def isolated_storage_context():
     """Redirects all local SQLite/audit/forensic paths to a temporary directory."""
     import audit_log
+    import ingestion as ing
     import server
     from fingerprinting import fingerprint_registry
     from forensics import upload_handler
@@ -74,6 +76,7 @@ def isolated_storage_context():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
         orig = {
             "srv_db": server.VAULT_DB_PATH,
+            "ing_db": ing.VAULT_DB_PATH,
             "audit": audit_log.DEFAULT_AUDIT_LOG_PATH,
             "fp_db": fingerprint_registry.DEFAULT_DB_PATH,
             "fp_stor": fingerprint_registry.LOCAL_FORENSIC_STORAGE_DIR,
@@ -82,6 +85,7 @@ def isolated_storage_context():
             "missing": dict(server._RBAC_SUPABASE_TABLES_MISSING),
         }
         server.VAULT_DB_PATH = os.path.join(tmpdir, "vault.db")
+        ing.VAULT_DB_PATH = server.VAULT_DB_PATH
         audit_log.DEFAULT_AUDIT_LOG_PATH = os.path.join(tmpdir, "audit.jsonl")
         fingerprint_registry.DEFAULT_DB_PATH = server.VAULT_DB_PATH
         forensic_dir = os.path.join(tmpdir, "forensic_storage")
@@ -95,6 +99,7 @@ def isolated_storage_context():
             yield tmpdir
         finally:
             server.VAULT_DB_PATH = orig["srv_db"]
+            ing.VAULT_DB_PATH = orig["ing_db"]
             audit_log.DEFAULT_AUDIT_LOG_PATH = orig["audit"]
             fingerprint_registry.DEFAULT_DB_PATH = orig["fp_db"]
             fingerprint_registry.LOCAL_FORENSIC_STORAGE_DIR = orig["fp_stor"]

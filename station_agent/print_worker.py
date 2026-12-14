@@ -195,11 +195,28 @@ def _build_pdf_job_payload(job: Dict[str, Any], active_bp: Optional[Dict[str, An
     return pdf_job_payload
 
 
+def _resolve_station_keystore_path() -> Optional[str]:
+    env_p = (os.environ.get("SECURESTAMP_STATION_KEYSTORE") or "").strip()
+    if env_p and os.path.isfile(env_p):
+        return env_p
+    candidates = [
+        os.path.join(os.path.expanduser("~"), ".securestamp", "station_keystore.json"),
+    ]
+    local_app = (os.environ.get("LOCALAPPDATA") or "").strip()
+    if local_app:
+        candidates.insert(0, os.path.join(local_app, "SecureStamp", "station_keystore.json"))
+    for p in candidates:
+        if os.path.isfile(p):
+            return p
+    return None
+
+
 def _validate_and_unwrap_operator_job(
     job_id: str,
     password: str,
     operator: Dict[str, Any],
     allow_statuses: Tuple[str, ...] = ("pending",),
+    station_id: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], bytearray]:
     """Shared authorization, HMAC/quota verification, and ML-KEM SK unwrapping for operator routes."""
     from cryptography.exceptions import InvalidTag
@@ -238,17 +255,28 @@ def _validate_and_unwrap_operator_job(
     if not password or not verify_operator_password(password, op_row.get("password_hash", "")):
         raise HTTPException(status_code=401, detail="Invalid operator password confirmation.")
 
-    if not op_row.get("encrypted_sk"):
+    if op_row.get("encrypted_sk"):
+        try:
+            sk_buf = _cc.unwrap_private_key(op_row, password)
+        except (InvalidTag, ValueError):
+            raise HTTPException(status_code=401, detail="Invalid password: unable to unwrap ML-KEM-768 private key.")
+        return job, sk_buf
+
+    ks_path = _resolve_station_keystore_path()
+    if not ks_path:
         raise HTTPException(
             status_code=400,
             detail="Print station secret key is held locally on the station; enroll and unwrap station key before printing.",
         )
-
     try:
-        sk_buf = _cc.unwrap_private_key(op_row, password)
-    except (InvalidTag, ValueError):
-        raise HTTPException(status_code=401, detail="Invalid password: unable to unwrap ML-KEM-768 private key.")
-
+        from station_agent import station_keystore as _sk_store
+        ks_sid, sk_buf = _sk_store.unlock_station_secret_key(ks_path, operator["username"], password)
+    except (InvalidTag, ValueError, KeyError):
+        raise HTTPException(status_code=401, detail="Invalid password or operator mismatch: unable to unwrap station ML-KEM-768 private key.")
+    req_sid = (station_id or operator.get("station_id") or "").strip()
+    if req_sid and ks_sid.strip().lower() != req_sid.lower():
+        _cc.scrub_bytearray(sk_buf)
+        raise HTTPException(status_code=403, detail="Forbidden: local station keystore ID does not match active station.")
     return job, sk_buf
 
 

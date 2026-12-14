@@ -231,25 +231,62 @@ def init_vault_db(clear_existing: bool = False):
 
 def save_paper_blueprint(subject: str, blueprint: Dict[str, Any]):
     """Stores the examination blueprint/pattern (sections, difficulty distribution) for a subject."""
-    conn = sqlite3.connect(VAULT_DB_PATH)
-    cursor = conn.cursor()
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS paper_blueprints (
-            subject TEXT PRIMARY KEY,
-            blueprint_json TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        )
-    """)
-    cursor.execute("""
-        INSERT OR REPLACE INTO paper_blueprints (subject, blueprint_json, updated_at)
-        VALUES (?, ?, ?)
-    """, (
-        subject,
-        json.dumps(blueprint),
-        datetime.datetime.now(datetime.timezone.utc).isoformat()
-    ))
-    conn.commit()
-    conn.close()
+    conn = sqlite3.connect(VAULT_DB_PATH, timeout=15.0)
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS paper_blueprints (
+                subject TEXT PRIMARY KEY,
+                blueprint_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+        cols = {r[1] for r in cursor.execute("PRAGMA table_info(paper_blueprints)").fetchall()}
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        bp_json = json.dumps(blueprint)
+        if "pattern_id" in cols and "name" in cols:
+            import hashlib
+            pid = str((blueprint or {}).get("pattern_id") or f"subj_{subject.strip().lower().replace(' ', '_')}").strip()
+            pname = str((blueprint or {}).get("name") or f"{subject} Blueprint").strip()
+            ptype = str((blueprint or {}).get("exam_type") or "CUSTOM").strip()
+            phash = str((blueprint or {}).get("pattern_hash") or hashlib.sha256(bp_json.encode("utf-8")).hexdigest()).strip()
+            if "pattern_hash" in cols:
+                cursor.execute("""
+                    INSERT OR REPLACE INTO paper_blueprints (
+                        pattern_id, subject, name, exam_type, is_system_preset, blueprint_json, pattern_hash, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    pid,
+                    subject,
+                    pname,
+                    ptype,
+                    1 if (blueprint or {}).get("is_system_preset") else 0,
+                    bp_json,
+                    phash,
+                    now_iso,
+                ))
+            else:
+                cursor.execute("""
+                    INSERT OR REPLACE INTO paper_blueprints (
+                        pattern_id, subject, name, exam_type, is_system_preset, blueprint_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    pid,
+                    subject,
+                    pname,
+                    ptype,
+                    1 if (blueprint or {}).get("is_system_preset") else 0,
+                    bp_json,
+                    now_iso,
+                ))
+        else:
+            cursor.execute("""
+                INSERT OR REPLACE INTO paper_blueprints (subject, blueprint_json, updated_at)
+                VALUES (?, ?, ?)
+            """, (subject, bp_json, now_iso))
+        conn.commit()
+    finally:
+        conn.close()
     print(f"  [📋 BLUEPRINT] Saved examination blueprint for '{subject}'.")
 
 
@@ -257,18 +294,20 @@ def get_paper_blueprint(subject: str) -> Optional[Dict[str, Any]]:
     """Retrieves the active paper blueprint for a subject, or None if not set."""
     if not os.path.exists(VAULT_DB_PATH):
         return None
-    conn = sqlite3.connect(VAULT_DB_PATH)
-    cursor = conn.cursor()
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS paper_blueprints (
-            subject TEXT PRIMARY KEY,
-            blueprint_json TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        )
-    """)
-    cursor.execute("SELECT blueprint_json FROM paper_blueprints WHERE subject = ?", (subject,))
-    row = cursor.fetchone()
-    conn.close()
+    conn = sqlite3.connect(VAULT_DB_PATH, timeout=15.0)
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS paper_blueprints (
+                subject TEXT PRIMARY KEY,
+                blueprint_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        """)
+        cursor.execute("SELECT blueprint_json FROM paper_blueprints WHERE subject = ?", (subject,))
+        row = cursor.fetchone()
+    finally:
+        conn.close()
     if row and row[0]:
         try:
             return json.loads(row[0])

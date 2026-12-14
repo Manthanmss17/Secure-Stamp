@@ -315,14 +315,16 @@ def _decrypt_vault_row_for_operator(
 
     envelopes = row.get("envelopes")
     if isinstance(envelopes, dict) and envelopes:
+        env_by_lower = {str(k).strip().lower(): str(k) for k in envelopes.keys()}
         candidates = []
         if station_id:
             candidates.append(str(station_id).strip().lower())
         if operator_username:
             candidates.append(str(operator_username).strip().lower())
         for sid in candidates:
-            if sid in envelopes:
-                return _cc.decrypt_question_for_station(row, sid, sk_buf)
+            orig_key = env_by_lower.get(sid)
+            if orig_key is not None:
+                return _cc.decrypt_question_for_station(row, orig_key, sk_buf)
         raise HTTPException(
             status_code=403,
             detail=f"Station/operator is not authorized for QID {row.get('qid')} envelope.",
@@ -477,8 +479,8 @@ def _record_preview_staged(job_id: str) -> None:
             conn.commit()
         finally:
             conn.close()
-    except Exception:
-        pass
+    except Exception as db_exc:
+        logger.warning("Preview staging state write warning (%s): %s", job_id, db_exc)
 
 
 def _get_persisted_preview_state(job_id: str) -> Tuple[Optional[float], bool]:
@@ -495,8 +497,8 @@ def _get_persisted_preview_state(job_id: str) -> Tuple[Optional[float], bool]:
                 return c_mt, bool(row[1])
         finally:
             conn.close()
-    except Exception:
-        pass
+    except Exception as db_exc:
+        logger.warning("Preview staging state read warning (%s): %s", job_id, db_exc)
     return None, False
 
 
@@ -512,8 +514,8 @@ def _mark_preview_consumed(job_id: str, mtime: float) -> None:
             conn.commit()
         finally:
             conn.close()
-    except Exception:
-        pass
+    except Exception as db_exc:
+        logger.warning("Preview consumed state write warning (%s): %s", job_id, db_exc)
 
 
 def _get_out_dir() -> str:
@@ -578,8 +580,8 @@ def _serve_test_paper_pdf(
             "TEST_PAPER_PREVIEW_VIEWED",
             {"job_id": clean_id, "one_time": bool(one_time)},
         )
-    except Exception:
-        pass
+    except Exception as audit_exc:
+        logger.warning("Audit append failed for TEST_PAPER_PREVIEW_VIEWED (%s): %s", clean_id, audit_exc)
 
     if should_wipe_file:
         background_tasks.add_task(_wipe_fn, pdf_path)

@@ -552,6 +552,7 @@ def confirm_vault_endpoint(
 
     steps = []
     try:
+        ing.VAULT_DB_PATH = rt.VAULT_DB_PATH
         steps.append({"step": "KEY_ENVELOPE", "status": "ok", "msg": "Encrypting verified questions with D1(B) ML-KEM-768 station public keys."})
 
         res = ing.vault_confirmed_questions(
