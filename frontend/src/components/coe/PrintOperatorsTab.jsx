@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import toast from 'react-hot-toast';
-import { api } from '../../lib/api';
+import { api } from '../../shared/api';
 
 export default function PrintOperatorsTab({
   serverOnline,

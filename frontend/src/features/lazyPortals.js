@@ -15,3 +15,8 @@ export const InstituteAdminLayoutLazy = React.lazy(() =>
 export const CoePatternBuilderLazy = React.lazy(() =>
   import('../components/CoePatternBuilder')
 );
+export const LoginPageLazy = lazy(() => import('./auth/LoginPage'));
+export const PrintOperatorPortalLazy = lazy(() => import('./operator/PrintOperatorPortal'));
+export const InstituteAdminPortalLazy = lazy(() => import('./instituteAdmin/InstituteAdminPortal'));
+export const TeacherPortalLazy = lazy(() => import('./teacher/TeacherPortal'));
+export const CoePortalLazy = lazy(() => import('./coe/CoePortal'));

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import toast from 'react-hot-toast';
-import { api } from '../../lib/api';
+import { api } from '../../shared/api';
 
 const normalizePaperSize = (raw) => {
   const s = String(raw || 'A4').trim().toLowerCase();

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import toast from 'react-hot-toast';
-import { api } from '../../lib/api';
+import { api } from '../../shared/api';
 
 const YEAR_SEM_GROUPS = [
   { year: 'FE', label: 'FE', sems: ['Sem I', 'Sem II'] },

@@ -1,13 +1,13 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import toast from 'react-hot-toast';
-import { api } from '../../lib/api';
+import { api } from '../../shared/api';
 import {
   BUILTIN_PATTERN_PRESETS,
   formatPatternSummaryChip,
   getPatternMaxMarks,
   getPatternTotalSubquestions,
   normalizePatternShape,
-} from '../CoePatternBuilder';
+} from '../../shared/patternUtils';
 import LivePaperPreview from './LivePaperPreview';
 
 const DIFFICULTY_PRESETS = [
