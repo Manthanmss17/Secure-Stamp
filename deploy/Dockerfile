@@ -1,6 +1,5 @@
 # Multi-stage non-root cloud API container (Section 10)
-# Override PYTHON_BASE_IMAGE with exact @sha256 digest during online release builds.
-ARG PYTHON_BASE_IMAGE=python:3.12-slim
+ARG PYTHON_BASE_IMAGE=python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 FROM ${PYTHON_BASE_IMAGE} AS builder
 
 WORKDIR /build

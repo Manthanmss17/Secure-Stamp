@@ -2,9 +2,9 @@ name: SecureStamp Security & Build CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, pre-pilot]
   pull_request:
-    branches: [main]
+    branches: [main, pre-pilot]
 
 permissions:
   contents: read
@@ -13,14 +13,15 @@ jobs:
   backend-security:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt ruff bandit pip-audit semgrep
+          pip install --require-hashes -r requirements.lock.txt
+          pip install ruff bandit pip-audit semgrep
       - name: Route Authorization Gate & RLS Verification
         run: |
           python scripts/verify_route_auth.py
@@ -34,7 +35,7 @@ jobs:
           ruff check .
           bandit -r server.py audit_log.py job_spec.py pattern_schema.py encryption_engine fingerprinting forensics station_agent backend -ll
           semgrep --config p/python --config p/javascript --error .
-          pip-audit -r requirements.txt
+          pip-audit -r requirements.lock.txt
 
   frontend-build:
     runs-on: ubuntu-latest
@@ -42,13 +43,14 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
+      - run: npm audit --audit-level=high
       - run: npm run lint
       - name: Web Build (No Hardware Code)
         env:
@@ -65,22 +67,22 @@ jobs:
     runs-on: ubuntu-latest
     needs: [backend-security]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build Cloud API Container
         run: docker build -f deploy/Dockerfile -t securestamp-api:ci .
       - name: Trivy Vulnerability Scan (Fail on High/Critical)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@915b19bbe73b92a6cf82a1bc12b087c9a19a5fe2 # v0.28.0
         with:
           image-ref: securestamp-api:ci
           severity: HIGH,CRITICAL
           exit-code: "1"
       - name: Generate CycloneDX SBOM
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@915b19bbe73b92a6cf82a1bc12b087c9a19a5fe2 # v0.28.0
         with:
           image-ref: securestamp-api:ci
           format: cyclonedx
           output: securestamp-api-sbom.cdx.json
       - name: Secret Scan
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
