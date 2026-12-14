@@ -19,16 +19,8 @@ from typing import Any, Dict, List, Optional
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-# Ensure encryption_engine and root are importable
-current_dir = os.path.dirname(os.path.abspath(__file__))
-parent_dir = os.path.dirname(current_dir)
-if current_dir not in sys.path:
-    sys.path.insert(0, current_dir)
-if parent_dir not in sys.path:
-    sys.path.insert(0, parent_dir)
-
-from input_adapter import load_questions
-from crypto_core import encrypt_question_for_recipients, _b64decode_strict, MLKEM768_PK_LEN
+from encryption_engine.input_adapter import load_questions
+from encryption_engine.crypto_core import encrypt_question_for_recipients, _b64decode_strict, MLKEM768_PK_LEN
 
 logger = logging.getLogger("encryption_engine.ingest")
 if not logger.handlers:

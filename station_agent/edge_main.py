@@ -1,5 +1,5 @@
 """
-edge_node/edge_main.py
+station_agent/edge_main.py
 SecureStamp Print Station Runner (D1-B Zero-Disk-PDF / GDI-Only):
 - Unlocks ONLY this station's locally wrapped ML-KEM-768 secret key in RAM
 - Verifies signed print job specification via JOB_SIGNING_KEY
@@ -35,7 +35,7 @@ from . import selection
 from . import station_keystore
 from . import wal_journal
 
-logger = logging.getLogger("edge_node.edge_main")
+logger = logging.getLogger("station_agent.edge_main")
 
 
 def _assert_station_not_frozen(freeze_db_path: Optional[str] = None) -> None:

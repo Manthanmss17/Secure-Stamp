@@ -18,14 +18,7 @@ import datetime
 from typing import Optional
 from kyber_py.ml_kem import ML_KEM_768
 
-_curr_dir = os.path.dirname(os.path.abspath(__file__))
-_root_dir = os.path.dirname(_curr_dir)
-if _curr_dir not in sys.path:
-    sys.path.insert(0, _curr_dir)
-if _root_dir not in sys.path:
-    sys.path.insert(0, _root_dir)
-
-from crypto_core import wrap_private_key, scrub_bytearray
+from encryption_engine.crypto_core import wrap_private_key, scrub_bytearray
 
 # Enforce UTF-8 stdout encoding on Windows consoles
 if hasattr(sys.stdout, "reconfigure"):

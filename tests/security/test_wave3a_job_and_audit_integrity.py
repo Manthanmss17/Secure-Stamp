@@ -23,7 +23,7 @@ import job_spec  # noqa: E402
 import pattern_schema  # noqa: E402
 import server  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
-from edge_node import audit_emitter, job_verify  # noqa: E402
+from station_agent import audit_emitter, job_verify  # noqa: E402
 
 
 class TestWave3aJobAndAuditIntegrity(unittest.TestCase):
@@ -276,7 +276,7 @@ class TestWave3aJobAndAuditIntegrity(unittest.TestCase):
             self.assertTrue(loaded["signature_valid"])
             self.assertEqual(loaded["locked_batch_id"], "B-RACE-1")
 
-            # U10: edge_node.audit_emitter targets public.audit_logs and flushes offline queue
+            # U10: station_agent.audit_emitter targets public.audit_logs and flushes offline queue
             inserted_tables = []
 
             class _TableInsert:

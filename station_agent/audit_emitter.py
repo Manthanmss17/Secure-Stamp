@@ -1,5 +1,5 @@
 """
-edge_node/audit_emitter.py
+station_agent/audit_emitter.py
 Station audit event emitter standardized on ``public.audit_logs`` (U10).
 Queues failed cloud writes to an explicit offline queue file, logs warnings on failure,
 and automatically flushes pending queue records when connectivity resumes.
@@ -18,7 +18,7 @@ if _ROOT_DIR not in sys.path:
 
 import audit_log  # noqa: E402
 
-logger = logging.getLogger("edge_node.audit_emitter")
+logger = logging.getLogger("station_agent.audit_emitter")
 
 
 def _default_queue_file() -> str:

@@ -25,7 +25,7 @@ from kyber_py.ml_kem import ML_KEM_768
 import audit_log
 import pattern_schema
 import server
-from edge_node import paper_builder
+from station_agent import paper_builder
 from encryption_engine import crypto_core
 
 

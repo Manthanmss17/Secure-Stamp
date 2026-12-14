@@ -19,7 +19,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 import audit_log
-from edge_node import selection
+from station_agent import selection
 
 
 def test_live_harvest_and_health():
@@ -259,7 +259,7 @@ def test_print_endpoint_noise_audit_and_fail_closed():
     from fastapi.testclient import TestClient
     import server
     from encryption_engine import crypto_core
-    from edge_node import paper_builder
+    from station_agent import paper_builder
 
     signing_key = TEST_SECRETS["JOB_SIGNING_KEY"]
     os.environ["JOB_SIGNING_KEY"] = signing_key

@@ -1,12 +1,12 @@
 """
-edge_node/status.py
+station_agent/status.py
 Status indicator subsystem (Windows/PC):
 - Console ANSI colored banners ([GREEN], [RED], [YELLOW], [CYAN])
 """
 
 import logging
 
-logger = logging.getLogger("edge_node.status")
+logger = logging.getLogger("station_agent.status")
 
 # ANSI color codes
 RESET = "\033[0m"

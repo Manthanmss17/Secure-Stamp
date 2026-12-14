@@ -26,8 +26,6 @@ import numpy as np
 from tests.offline_guard import enforce_offline_env
 enforce_offline_env()
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-
 from fingerprinting import (
     compute_payload_hmac,
     create_canonical_payload,
@@ -56,7 +54,7 @@ from fingerprinting.pdf_embedder import build_and_embed_exam_pdf_in_memory, embe
 from forensics.attribution_engine import run_forensic_trace
 from forensics.geometric_extractor import extract_geometric_from_image
 from forensics.qr_extractor import extract_qr_from_image
-from edge_node import paper_builder
+from station_agent import paper_builder
 
 
 def _render_pdf_page_bgr(pdf_bytes: bytes, page_idx: int = 0, dpi: int = 200) -> np.ndarray:

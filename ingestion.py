@@ -1666,13 +1666,8 @@ def _sync_questions_to_supabase_detailed(questions_list: List[Dict[str, Any]], d
         from supabase import create_client
         sb = create_client(supabase_url, supabase_key)
 
-        # Ensure encryption_engine is on path
-        eng_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "encryption_engine")
-        if eng_dir not in sys.path:
-            sys.path.insert(0, eng_dir)
-
-        from crypto_core import encrypt_question_for_recipients, _b64decode_strict, MLKEM768_PK_LEN
-        from upload_supabase import upload_records
+        from encryption_engine.crypto_core import encrypt_question_for_recipients, _b64decode_strict, MLKEM768_PK_LEN
+        from encryption_engine.upload_supabase import upload_records
 
         # D1(B): Discover active enrolled station public keys first; fallback to public_key.json (public key only)
         recipient_pks: Dict[str, bytes] = {}

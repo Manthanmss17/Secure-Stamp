@@ -1,5 +1,5 @@
 """
-edge_node/selection.py
+station_agent/selection.py
 Live Supabase vault question selection engine:
 - Multi-round Windows OS CSPRNG + CPU jitter entropy harvester with [check Noise] health validator
 - Domain-separated HKDF-SHA256 seed derivation + audit_log seed replay guard
@@ -36,7 +36,7 @@ except ImportError:
         pass  # package root configured
     import audit_log as _root_audit_log
 
-logger = logging.getLogger("edge_node.selection")
+logger = logging.getLogger("station_agent.selection")
 DIFFICULTY_TIERS = ("easy", "medium", "hard")
 
 JITTER_ROUNDS = 64

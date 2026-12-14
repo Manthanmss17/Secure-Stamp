@@ -1,5 +1,5 @@
 """
-edge_node/station_keystore.py
+station_agent/station_keystore.py
 D1(B) local print-station ML-KEM-768 keystore.
 Generates station keypairs on the station PC, wraps the secret key under the
 operator's password bound to ``username`` and ``key_id``, and exports ONLY the

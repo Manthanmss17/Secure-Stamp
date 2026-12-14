@@ -1,7 +1,7 @@
 """
 Unit & Integration Verification Suite for:
 Automated Pre-Print Hardware, RAM, Background Process & Workspace Lockdown Checklist
-(edge_node/printer_health.py + server.py operator readiness/violation endpoints).
+(station_agent/printer_health.py + station_agent/api.py & backend operator readiness/violation endpoints).
 """
 
 import os
@@ -20,7 +20,7 @@ from kyber_py.ml_kem import ML_KEM_768
 import audit_log
 import pattern_schema
 import server
-from edge_node import paper_builder, printer_health
+from station_agent import paper_builder, printer_health
 from encryption_engine import crypto_core
 
 

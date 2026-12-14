@@ -26,7 +26,7 @@ enforce_offline_env()
 import pattern_schema
 import job_spec
 from fingerprinting import fingerprint_registry, pdf_embedder
-from edge_node import job_verify, paper_builder
+from station_agent import job_verify, paper_builder
 
 
 def _make_png_uri(width: int = 160, height: int = 160, rgba: bool = False) -> str:
@@ -285,7 +285,7 @@ class TestPaperPatternsVPPCOE(unittest.TestCase):
     def test_07_e2e_job_sign_selection_ram_pdf_no_legacy_fallback(self):
         from kyber_py.ml_kem import ML_KEM_768
         from encryption_engine import crypto_core
-        from edge_node import selection
+        from station_agent import selection
         import server
 
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
@@ -415,7 +415,7 @@ class TestPaperPatternsVPPCOE(unittest.TestCase):
         import question_classifier as qc
         from encryption_engine import crypto_core
         from kyber_py.ml_kem import ML_KEM_768
-        from edge_node import selection
+        from station_agent import selection
 
         # Auto-classification heuristics
         self.assertEqual(qc.classify_short_note_type("Write a short note on Deadlock prevention", marks=5), "short_note")
@@ -556,7 +556,7 @@ class TestPaperPatternsVPPCOE(unittest.TestCase):
         from fastapi.testclient import TestClient
         from kyber_py.ml_kem import ML_KEM_768
         from encryption_engine import crypto_core
-        from edge_node import paper_builder
+        from station_agent import paper_builder
         import pattern_schema
         import server
 

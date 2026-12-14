@@ -18,13 +18,8 @@ from typing import Dict, Any
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-# Ensure encryption_engine is in sys.path
-engine_dir = os.path.dirname(os.path.abspath(__file__))
-if engine_dir not in sys.path:
-    sys.path.insert(0, engine_dir)
-
 from kyber_py.ml_kem import ML_KEM_768
-from crypto_core import (
+from encryption_engine.crypto_core import (
     encrypt_question,
     decrypt_question,
     wrap_private_key,

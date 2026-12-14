@@ -1,5 +1,5 @@
 """
-edge_node/job_verify.py
+station_agent/job_verify.py
 Fail-closed verification of print job specifications:
 - Enforces JOB_SIGNING_KEY (>= 32 bytes)
 - Verifies Ed25519 signature via job_spec.verify_job_hmac
@@ -21,7 +21,7 @@ if _ROOT_DIR not in sys.path:
 
 import job_spec  # noqa: E402
 
-logger = logging.getLogger("edge_node.job_verify")
+logger = logging.getLogger("station_agent.job_verify")
 
 
 class JobVerificationError(Exception):

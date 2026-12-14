@@ -19,7 +19,7 @@ if str(ROOT) not in sys.path:
 
 from tests.offline_guard import TEST_SECRETS, isolated_storage_context, make_coe_headers  # noqa: E402
 from encryption_engine import crypto_core  # noqa: E402
-from edge_node import station_keystore  # noqa: E402
+from station_agent import station_keystore  # noqa: E402
 from scripts import rotate_and_migrate_d1b  # noqa: E402
 import server  # noqa: E402
 

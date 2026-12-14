@@ -1,5 +1,5 @@
 """
-edge_node/printer_health.py
+station_agent/printer_health.py
 Automated Pre-Print Hardware, RAM, Background Process & Workspace Lockdown Probes
 for the Print Operator workstation (Windows-first with cross-platform fallbacks for CI).
 

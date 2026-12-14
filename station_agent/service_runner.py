@@ -116,13 +116,13 @@ def create_sidecar_server(
             if self.path == "/printers":
                 if not self._authorize():
                     return
-                from edge_node import paper_builder as _pb
+                from . import paper_builder as _pb
                 self._send_json(200, _pb.list_available_printers())
                 return
             if self.path == "/readiness":
                 if not self._authorize():
                     return
-                from edge_node import printer_health as _ph
+                from . import printer_health as _ph
                 self._send_json(200, _ph.evaluate_station_readiness())
                 return
             self._send_json(404, {"detail": "Unknown sidecar command."})
@@ -137,7 +137,7 @@ def create_sidecar_server(
                     data = json.loads(raw.decode("utf-8")) if raw else {}
                 except Exception:
                     data = {}
-                from edge_node import paper_builder as _pb
+                from . import paper_builder as _pb
                 res = _pb.send_printer_dram_flush_page(printer_name=data.get("printer_name"))
                 self._send_json(200, {"status": "FLUSHED", **res})
                 return

@@ -1,5 +1,5 @@
 """
-edge_node/state.py
+station_agent/state.py
 Station execution audit state tracking (no USB drive serial coupling).
 Authoritative one-time print enforcement lives on the server database state machine.
 """

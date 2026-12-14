@@ -1,23 +1,12 @@
 """
-edge_node/edge_selftest.py
+station_agent/edge_selftest.py
 Offline self-test suite verifying D1(B) station keystore, ML-KEM-768 multi-recipient
 decryption, RAM-only PDF generation, buffer scrubbing, printer transport classification,
 and signed job HMAC checks (zero USB pendrive dependency, tmp_path isolated).
 """
 
 import os
-import sys
 import tempfile
-
-_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-_ROOT_DIR = os.path.dirname(_BASE_DIR)
-for _p in (_BASE_DIR, _ROOT_DIR):
-    if _p not in sys.path:
-        pass  # package root configured
-
-if __package__ is None or __package__ == "":
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    __package__ = "station_agent"
 
 from tests.offline_guard import enforce_offline_env  # noqa: E402
 
@@ -117,4 +106,4 @@ def run_selftest() -> bool:
 
 if __name__ == "__main__":
     ok = run_selftest()
-    sys.exit(0 if ok else 1)
+    raise SystemExit(0 if ok else 1)

@@ -15,7 +15,7 @@ from tests.offline_guard import TEST_SECRETS, enforce_offline_env
 enforce_offline_env()
 
 import job_spec
-from edge_node import job_verify
+from station_agent import job_verify
 
 SIGNING_KEY = TEST_SECRETS["JOB_SIGNING_KEY"]
 
@@ -166,7 +166,7 @@ def test_queue_job_tamper_and_rbac():
         assert job_spec.verify_job_hmac(tampered, signing_key) is False, f"Tampered {field} was NOT detected!"
         print(f"  [PASS] Tampered queue field '{field}' -> REJECTED (HMAC Mismatch)")
 
-    # Verify edge_node.job_verify.load_and_verify_job handles queue jobs & detects copies/note tampering
+    # Verify station_agent.job_verify.load_and_verify_job handles queue jobs & detects copies/note tampering
     with tempfile.TemporaryDirectory() as tmp_dir:
         jpath = os.path.join(tmp_dir, "print_job.json")
         with open(jpath, "w", encoding="utf-8") as fh:
@@ -315,7 +315,7 @@ def test_queue_job_tamper_and_rbac():
 
             # Seed ephemeral station ML-KEM-768 keypair & D1(B) multi-recipient questions (never touch ./keys/*)
             from encryption_engine import crypto_core
-            from edge_node import paper_builder
+            from station_agent import paper_builder
             import base64 as _b64
             pk_bytes, sk_buf_alpha = crypto_core.mlkem_keygen()
             client.post(

@@ -106,13 +106,13 @@ def build_and_embed_exam_pdf_in_memory(
     """
     End-to-end RAM PDF generation & multi-layer fingerprint embedding:
       1. Optionally computes Layer 3 spacing deltas (disabled by default).
-      2. Renders exam PDF in RAM via edge_node.paper_builder capturing question regions.
+      2. Renders exam PDF in RAM via station_agent.paper_builder capturing question regions.
       3. Generates/reuses unique Question-Level fingerprints mapped to batch + job + question + printer.
       4. Embeds Layer 1 (QR + page-level grid) and Layer 2 (per-question microdots) on every page.
       5. Optionally runs pre-release self-extraction validation.
       6. Computes SHA-256 of the finalized PDF bytes AFTER all modifications.
     """
-    from edge_node import paper_builder as _pb
+    from station_agent import paper_builder as _pb
     from .fingerprint_registry import get_or_create_question_fingerprints_for_batch
     from .fingerprint_validator import validate_embedded_pdf_bytes
 

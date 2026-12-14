@@ -1,5 +1,5 @@
 """
-edge_node/paper_builder.py
+station_agent/paper_builder.py
 High-fidelity Indian university examination paper generator (A4 format) using fpdf2:
 - Page geometry: A4, 15mm margins, auto-page-break with 18mm margin
 - Professional typography: DejaVu Serif / Times-Roman body, DejaVu Sans / Helvetica footer
@@ -35,9 +35,9 @@ if _ROOT_DIR not in sys.path:
     pass  # package root configured
 
 import pattern_schema as _pattern_schema
-from edge_node import printer_health as _printer_health
+from . import printer_health as _printer_health
 
-logger = logging.getLogger("edge_node.paper_builder")
+logger = logging.getLogger("station_agent.paper_builder")
 _GDI_PRINT_MUTEX = threading.Lock()
 
 DEFAULT_OUT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "out")
