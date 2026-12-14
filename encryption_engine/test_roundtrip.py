@@ -102,11 +102,9 @@ def test_kem_swap_detection(pk: bytes, sk: bytes):
     enc_a = encrypt_question(rec_a, pk)
     enc_b = encrypt_question(rec_b, pk)
 
-    # Swap kem_ct of record A into record B
-    swapped_record = dict(rec_b)
+    # Swap kem_ct of record A into encrypted record B (keeping aad_version=2)
+    swapped_record = dict(enc_b)
     swapped_record["kem_ct"] = enc_a["kem_ct"]
-    swapped_record["nonce"] = enc_b["nonce"]
-    swapped_record["aes_ct"] = enc_b["aes_ct"]
 
     try:
         decrypt_question(swapped_record, sk)

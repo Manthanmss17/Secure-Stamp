@@ -2045,15 +2045,9 @@ def _parse_iso_dt(raw: Any) -> Optional[datetime.datetime]:
 
 
 def _validate_user_access_window(user_row: Dict[str, Any], token_claims: Optional[Dict[str, Any]] = None) -> None:
-    """Enforces active status, token_version (Force Logout), and access_valid_from/access_valid_until window."""
+    """Enforces active status, access_valid_from/access_valid_until window, and token_version (Force Logout)."""
     if not bool(user_row.get("is_active", True)):
         raise HTTPException(status_code=403, detail="Account has been deactivated by Institute Admin.")
-    if token_claims is not None and "token_version" in token_claims:
-        expected_ver = int(user_row.get("token_version") or 1)
-        raw_claim_ver = token_claims.get("token_version")
-        claim_ver = int(raw_claim_ver) if raw_claim_ver is not None else -1
-        if claim_ver != expected_ver:
-            raise HTTPException(status_code=401, detail="Session invalidated by Force Logout. Please log in again.")
     now_dt = datetime.datetime.now(datetime.timezone.utc)
     v_from = _parse_iso_dt(user_row.get("access_valid_from"))
     v_until = _parse_iso_dt(user_row.get("access_valid_until"))
@@ -2061,6 +2055,12 @@ def _validate_user_access_window(user_row: Dict[str, Any], token_claims: Optiona
         raise HTTPException(status_code=403, detail=f"Account access window has not started yet (opens {v_from.isoformat()}).")
     if v_until is not None and now_dt > v_until:
         raise HTTPException(status_code=403, detail=f"Account access window has expired ({v_until.isoformat()}).")
+    if token_claims is not None and "token_version" in token_claims:
+        expected_ver = int(user_row.get("token_version") or 1)
+        raw_claim_ver = token_claims.get("token_version")
+        claim_ver = int(raw_claim_ver) if raw_claim_ver is not None else -1
+        if claim_ver != expected_ver:
+            raise HTTPException(status_code=401, detail="Session invalidated by Force Logout. Please log in again.")
 
 
 def _cache_institute_user_locally(row: Dict[str, Any]) -> None:
