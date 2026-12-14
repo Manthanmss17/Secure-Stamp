@@ -139,7 +139,7 @@ class TestCryptoK1K7AndD1B(unittest.TestCase):
             self.assertEqual(r_bad.status_code, 400)
 
             r_ok = client.post(
-                "/api/v1/stations/enroll",
+                "/api/v1/admin/stations/enroll",
                 headers=coe_hdr,
                 json={
                     "station_id": "sta_1",
@@ -148,7 +148,29 @@ class TestCryptoK1K7AndD1B(unittest.TestCase):
                 },
             )
             self.assertEqual(r_ok.status_code, 200, r_ok.text)
-            r_list = client.get("/api/v1/stations", headers=coe_hdr)
+            self.assertEqual(r_ok.json()["station"]["status"], "PENDING_APPROVAL")
+            fp_hex = r_ok.json()["station"]["fingerprint_sha256"]
+
+            # Second approver (Institute Admin) confirms out-of-band SHA-256 fingerprint to activate
+            server._db_upsert_institute_user({
+                "username": "inst_approver",
+                "full_name": "Inst Approver",
+                "role": "INSTITUTE_ADMIN",
+                "department_code": "ADMIN",
+                "password_hash": server.hash_operator_password("StrongInstPass!2026"),
+                "is_active": True,
+                "token_version": 1,
+            })
+            adm_tok = server.create_role_token("inst_approver", "INSTITUTE_ADMIN", token_version=1)
+            r_app = client.post(
+                "/api/v1/admin/stations/sta_1/approve",
+                headers={"Authorization": f"Bearer {adm_tok}"},
+                json={"fingerprint_sha256": fp_hex},
+            )
+            self.assertEqual(r_app.status_code, 200, r_app.text)
+            self.assertEqual(r_app.json()["station"]["status"], "ACTIVE")
+
+            r_list = client.get("/api/v1/admin/stations", headers=coe_hdr)
             self.assertEqual(r_list.status_code, 200)
             self.assertEqual(r_list.json()["count"], 1)
 

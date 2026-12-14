@@ -117,3 +117,5 @@ def validate_boot_secrets() -> None:
                 )
 
     get_cors_allowed_origins()
+    from encryption_engine import crypto_core as _cc
+    _cc.require_audited_mlkem_backend()

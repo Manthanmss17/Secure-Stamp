@@ -35,22 +35,34 @@ ALLOWED_AUTH_DEPENDENCY_NAMES = frozenset({
     "require_coe_or_teacher",
     "require_authenticated_actor",
     "require_operator",
+    "require_operator_auth_only",
+    "require_station_approver",
     "require_institute_admin",
     "_authorize_test_paper_preview",
 })
 
 
+def _iter_api_routes(routes_seq):
+    for route in routes_seq:
+        if isinstance(route, APIRoute):
+            yield route
+        elif hasattr(route, "routes") and getattr(route, "routes"):
+            yield from _iter_api_routes(route.routes)
+
+
 def check_all_routes() -> int:
     violations = []
     checked = 0
-    for route in server.app.routes:
-        if not isinstance(route, APIRoute):
-            continue
+    seen_route_keys = set()
+    for route in _iter_api_routes(server.app.routes):
         for method in sorted(route.methods or ()):
             if method in ("HEAD", "OPTIONS"):
                 continue
-            checked += 1
             key = (method, route.path)
+            if key in seen_route_keys:
+                continue
+            seen_route_keys.add(key)
+            checked += 1
             if key in PUBLIC_ROUTE_ALLOWLIST:
                 continue
             dep_names = {

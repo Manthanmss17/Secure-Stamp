@@ -710,7 +710,7 @@ export const api = {
     const qs = verificationStatus ? `?verification_status=${encodeURIComponent(verificationStatus)}` : '';
     const res = await fetch(`${BASE}/api/forensics${qs}`, {
       method: 'DELETE',
-      headers: coeAuthHeaders(adminPassword),
+      headers: coeAuthHeaders(adminPassword, { 'X-Confirm-Purge-All': 'CONFIRM_PURGE_ALL' }),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));

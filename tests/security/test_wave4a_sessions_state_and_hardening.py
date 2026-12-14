@@ -108,16 +108,61 @@ class TestWave4aSessionsStateAndHardening(unittest.TestCase):
 
             client = TestClient(server.app)
             op_tok = server.create_operator_token("op_st", "Station Op", token_version=1)
+            coe_tok = server.create_role_token("coe_st", "COE", token_version=1)
+            server._db_upsert_institute_user({
+                "username": "inst_st",
+                "full_name": "Inst Approver",
+                "role": "INSTITUTE_ADMIN",
+                "department_code": "ADMIN",
+                "password_hash": server.hash_operator_password("StrongInstPass!2026"),
+                "is_active": True,
+                "token_version": 1,
+            })
+            inst_tok = server.create_role_token("inst_st", "INSTITUTE_ADMIN", token_version=1)
 
-            # Enroll station -> returns signed X-Station-Token
-            r_enroll = client.post(
+            st_priv = Ed25519PrivateKey.generate()
+            st_pub_b64 = base64.b64encode(
+                st_priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+            ).decode("ascii")
+
+            # Operator cannot self-enroll; COE proposes -> 2nd person approves
+            r_op_deny = client.post(
                 "/api/v1/stations/enroll",
                 headers={"Authorization": f"Bearer {op_tok}"},
-                json={"station_id": "DESK-01", "mlkem_public_key_b64": pk_b64},
+                json={"station_id": "DESK-01", "mlkem_public_key_b64": pk_b64, "station_auth_pubkey_b64": st_pub_b64},
             )
-            self.assertEqual(r_enroll.status_code, 200)
-            st_token = r_enroll.json().get("station_token")
+            self.assertEqual(r_op_deny.status_code, 403)
+
+            r_enroll = client.post(
+                "/api/v1/stations/enroll",
+                headers={"Authorization": f"Bearer {coe_tok}"},
+                json={"station_id": "DESK-01", "operator_username": "op_st", "mlkem_public_key_b64": pk_b64, "station_auth_pubkey_b64": st_pub_b64},
+            )
+            self.assertEqual(r_enroll.status_code, 200, r_enroll.text)
+            r_app = client.post(
+                "/api/v1/stations/DESK-01/approve",
+                headers={"Authorization": f"Bearer {inst_tok}"},
+                json={"fingerprint_sha256": r_enroll.json()["station"]["fingerprint_sha256"]},
+            )
+            self.assertEqual(r_app.status_code, 200, r_app.text)
+            st_token = r_app.json().get("station_token")
             self.assertTrue(st_token)
+
+            def _signed_station_headers() -> dict:
+                ch = client.post(
+                    "/api/v1/operator/station-challenge",
+                    headers={"Authorization": f"Bearer {op_tok}"},
+                    json={"station_id": "DESK-01"},
+                )
+                self.assertEqual(ch.status_code, 200, ch.text)
+                ch_data = ch.json()
+                nonce = ch_data["nonce"]
+                canon_sid = ch_data["station_id"]
+                sig_hex = st_priv.sign(f"{canon_sid}|{nonce}|op_st".encode("utf-8")).hex()
+                return {
+                    "Authorization": f"Bearer {op_tok}",
+                    "X-Station-Assertion": json.dumps({"station_id": canon_sid, "nonce": nonce, "sig_hex": sig_hex}),
+                }
 
             # Plain web client header blocked cleanly even with valid operator JWT
             r_web = client.get(
@@ -126,7 +171,7 @@ class TestWave4aSessionsStateAndHardening(unittest.TestCase):
             )
             self.assertEqual(r_web.status_code, 403)
 
-            # REQUIRE_STATION_IDENTITY=1 blocks missing X-Station-Token and allows enrolled one
+            # REQUIRE_STATION_IDENTITY=1 blocks missing assertion and static token, accepts Ed25519 challenge-response
             with patch.dict(os.environ, {"REQUIRE_STATION_IDENTITY": "1"}):
                 r_no_st = client.get(
                     "/api/v1/operator/printers",
@@ -134,9 +179,15 @@ class TestWave4aSessionsStateAndHardening(unittest.TestCase):
                 )
                 self.assertEqual(r_no_st.status_code, 403)
 
-                r_ok_st = client.get(
+                r_static_deny = client.get(
                     "/api/v1/operator/printers",
                     headers={"Authorization": f"Bearer {op_tok}", "X-Station-Token": st_token},
+                )
+                self.assertEqual(r_static_deny.status_code, 403)
+
+                r_ok_st = client.get(
+                    "/api/v1/operator/printers",
+                    headers=_signed_station_headers(),
                 )
                 self.assertEqual(r_ok_st.status_code, 200)
 
@@ -144,14 +195,14 @@ class TestWave4aSessionsStateAndHardening(unittest.TestCase):
                 for _ in range(3):
                     r_v = client.post(
                         "/api/v1/operator/security-violation",
-                        headers={"Authorization": f"Bearer {op_tok}", "X-Station-Token": st_token},
+                        headers=_signed_station_headers(),
                         json={"violation_type": "TAB_SWITCH", "job_id": "JOB-1"},
                     )
                     self.assertEqual(r_v.status_code, 200)
                 server._OPERATOR_VIOLATION_CACHE.clear()
                 r_v4 = client.post(
                     "/api/v1/operator/security-violation",
-                    headers={"Authorization": f"Bearer {op_tok}", "X-Station-Token": st_token},
+                    headers=_signed_station_headers(),
                     json={"violation_type": "TAB_SWITCH", "job_id": "JOB-1"},
                 )
                 self.assertEqual(r_v4.status_code, 200)

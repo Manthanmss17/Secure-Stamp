@@ -17,18 +17,25 @@ LEGACY_TO_V1_PREFIXES: Tuple[Tuple[str, str], ...] = (
 )
 
 
+def _iter_api_routes(routes_seq):
+    for route in routes_seq:
+        if isinstance(route, APIRoute):
+            yield route
+        elif hasattr(route, "routes") and getattr(route, "routes"):
+            yield from _iter_api_routes(route.routes)
+
+
 def mount_canonical_v1_mirrors(app) -> int:
     """
     Idempotently mirror any non-/api/v1 routes under /api/v1/... preserving the
     exact endpoint callable, HTTP methods, and Depends(...) security dependencies.
     """
+    snapshot = list(_iter_api_routes(app.routes))
     existing = {
         (tuple(sorted(r.methods or ())), r.path)
-        for r in app.routes
-        if isinstance(r, APIRoute)
+        for r in snapshot
     }
     added = 0
-    snapshot = [r for r in app.routes if isinstance(r, APIRoute)]
     for route in snapshot:
         for old_p, new_p in LEGACY_TO_V1_PREFIXES:
             if not route.path.startswith(old_p):
@@ -46,6 +53,7 @@ def mount_canonical_v1_mirrors(app) -> int:
                 summary=route.summary,
                 description=route.description,
                 response_model=None,
+                include_in_schema=False,
                 tags=[*(route.tags or []), "v1"],
             )
             app.include_router(router)

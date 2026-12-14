@@ -120,11 +120,11 @@ def migrate_sqlite_vault_to_d1b(
 
             if retiring_sk is not None and not rec.get("envelopes"):
                 try:
-                    plaintext = crypto_core.decrypt_question(rec, retiring_sk)
+                    plaintext = crypto_core.decrypt_question(rec, retiring_sk, allow_legacy_v1=True)
                 except Exception:
                     if int(rec.get("aad_version") or 1) == 1:
                         rec_v2 = dict(rec, aad_version=2)
-                        plaintext = crypto_core.decrypt_question(rec_v2, retiring_sk)
+                        plaintext = crypto_core.decrypt_question(rec_v2, retiring_sk, allow_legacy_v1=True)
                     else:
                         raise
                 new_rec = crypto_core.encrypt_question_for_recipients(

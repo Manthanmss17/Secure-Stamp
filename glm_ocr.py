@@ -58,6 +58,13 @@ def validate_glm_endpoint_url(endpoint: str) -> str:
         raise ValueError(
             f"GLM_OCR_ENDPOINT host '{host}' is not in loopback or GLM_OCR_ALLOWED_HOSTS allowlist."
         )
+    allowed_ports_raw = (os.getenv("GLM_OCR_ALLOWED_PORTS", "11434,8080,8000,8001,443,80") or "").strip()
+    allowed_ports = {int(p.strip()) for p in allowed_ports_raw.split(",") if p.strip().isdigit()}
+    eff_port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    if eff_port not in allowed_ports:
+        raise ValueError(
+            f"GLM_OCR_ENDPOINT port {eff_port} is not in allowlisted OCR ports {sorted(allowed_ports)}."
+        )
     return clean.rstrip("/")
 
 

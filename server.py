@@ -68,13 +68,7 @@ import security_config as _sec_cfg
 @asynccontextmanager
 async def _app_lifespan(_app: FastAPI):
     _sec_cfg.validate_boot_secrets()
-    try:
-        from edge_node import printer_health as _ph
-        purge_res = _ph.purge_printer_spooler()
-        if purge_res.get("cancelled_jobs"):
-            logger.info("Startup spooler purge cancelled %s job(s).", purge_res["cancelled_jobs"])
-    except Exception:
-        pass
+    # Note (U8 / B8): Never run wildcard purge_printer_spooler() on API startup.
     try:
         res = sync_local_state_to_supabase()
         if res.get("synced_operators") or res.get("synced_jobs"):
@@ -107,7 +101,15 @@ app.add_middleware(
 
 @app.middleware("http")
 async def security_headers_middleware(request: Request, call_next):
-    """Enforces HTTP security headers and API no-store cache control (Section 5)."""
+    """Enforces HTTP security headers, API no-store, and raw-path dot-segment containment (Attack #6)."""
+    raw_path = (request.scope.get("raw_path") or b"").decode("latin-1", errors="ignore").lower()
+    if raw_path.startswith(("/api/forensics/", "/api/v1/forensics/")):
+        tail = raw_path.rsplit("/", 1)[-1]
+        if tail in (".", "..", "%2e", "%2e%2e", "%252e", "%252e%252e"):
+            return JSONResponse(
+                status_code=400,
+                content={"detail": "Invalid path segment in investigation_id."},
+            )
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
@@ -589,15 +591,18 @@ def create_role_token(
     full_name: str = "",
     token_version: int = 1,
     ttl_seconds: int = 43200,
+    family_id: Optional[str] = None,
 ) -> str:
-    """Issue pinned-HS256 JWT session token carrying canonical role, token_version, and jti."""
+    """Issue pinned-HS256 JWT session token carrying canonical role, token_version, family_id, and jti."""
     now = int(time.time())
+    eff_ver = int(token_version) if token_version is not None else 1
     payload = {
         "sub": username,
         "username": username,
         "full_name": full_name or username,
         "role": role,
-        "token_version": int(token_version or 1),
+        "token_version": eff_ver,
+        "family_id": str(family_id or uuid.uuid4().hex),
         "jti": uuid.uuid4().hex,
         "iat": now,
         "exp": now + int(ttl_seconds),
@@ -657,16 +662,20 @@ SESSION_COOKIE_NAME = "ss_session"
 CSRF_COOKIE_NAME = "ss_csrf_token"
 
 
-def _set_auth_cookies(response: Response, access_token: str) -> str:
+def _set_auth_cookies(response: Response, access_token: str, request: Optional[Request] = None) -> str:
     """Attach HttpOnly+SameSite=Strict session cookie and double-submit CSRF cookie (R-02)."""
     is_prod = (os.environ.get("SECURESTAMP_ENV") or "").strip().lower() == "production"
+    fwd_proto = ""
+    if request is not None:
+        fwd_proto = (request.headers.get("X-Forwarded-Proto") or "").strip().lower()
+    use_secure = is_prod or (fwd_proto == "https")
     csrf_tok = secrets.token_hex(32)
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=access_token,
         max_age=43200,
         httponly=True,
-        secure=is_prod,
+        secure=use_secure,
         samesite="strict",
         path="/",
     )
@@ -675,7 +684,7 @@ def _set_auth_cookies(response: Response, access_token: str) -> str:
         value=csrf_tok,
         max_age=43200,
         httponly=False,
-        secure=is_prod,
+        secure=use_secure,
         samesite="strict",
         path="/",
     )
@@ -848,6 +857,104 @@ def _clear_login_failures(request: Optional[Request], username: str) -> None:
         conn.close()
 
 
+def _verify_csrf_origin_and_token(request: Request, *, used_cookie: bool) -> None:
+    """Enforce Origin/Referer allowlist + double-submit X-CSRF-Token on state-changing cookie requests (B2.3)."""
+    if request.method.upper() not in ("POST", "PUT", "PATCH", "DELETE"):
+        return
+    origin = (request.headers.get("Origin") or "").strip().rstrip("/")
+    referer = (request.headers.get("Referer") or "").strip()
+    if origin or (used_cookie and referer):
+        from urllib.parse import urlparse
+        allowed = {o.rstrip("/") for o in _sec_cfg.get_cors_allowed_origins()}
+        req_host = (request.url.scheme + "://" + request.url.netloc).rstrip("/") if request.url.netloc else ""
+        if req_host:
+            allowed.add(req_host)
+        allowed.update({"http://testserver", "https://testserver", "http://127.0.0.1:5173", "http://localhost:5173"})
+        cand = origin
+        if not cand and referer:
+            pr = urlparse(referer)
+            if pr.scheme and pr.netloc:
+                cand = f"{pr.scheme}://{pr.netloc}"
+        if cand and cand not in allowed:
+            raise HTTPException(status_code=403, detail=f"CSRF Origin/Referer rejected: {cand}")
+
+    if used_cookie:
+        csrf_hdr = (request.headers.get("X-CSRF-Token") or "").strip()
+        csrf_ck = (request.cookies.get(CSRF_COOKIE_NAME) or "").strip()
+        if not csrf_hdr or not csrf_ck or not hmac.compare_digest(csrf_hdr, csrf_ck):
+            raise HTTPException(status_code=403, detail="CSRF token missing or invalid.")
+
+
+def _is_jti_revoked_or_consumed(jti: str, family_id: Optional[str] = None) -> bool:
+    clean_jti = (jti or "").strip()
+    if not clean_jti:
+        return False
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        r1 = conn.execute(
+            "SELECT 1 FROM revoked_session_jtis WHERE jti = ?",
+            (clean_jti,),
+        ).fetchone()
+        if r1 is not None:
+            return True
+        if family_id:
+            r2 = conn.execute(
+                "SELECT 1 FROM revoked_refresh_families WHERE family_id = ?",
+                (str(family_id).strip(),),
+            ).fetchone()
+            if r2 is not None:
+                return True
+        return False
+    except sqlite3.OperationalError:
+        return False
+    finally:
+        conn.close()
+
+
+def _record_consumed_refresh_jti(jti: str, username: str, family_id: str) -> None:
+    clean_jti = (jti or "").strip()
+    if not clean_jti:
+        return
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        conn.execute(
+            "INSERT OR IGNORE INTO revoked_session_jtis (jti, username, family_id, revoked_at) VALUES (?, ?, ?, ?)",
+            (clean_jti, str(username or "").strip().lower(), str(family_id or ""), now_iso),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _revoke_refresh_family_on_reuse(username: str, family_id: str) -> None:
+    uname = (username or "").strip().lower()
+    fid = (family_id or "").strip()
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        if fid:
+            conn.execute(
+                "INSERT OR IGNORE INTO revoked_refresh_families (family_id, username, revoked_at) VALUES (?, ?, ?)",
+                (fid, uname, now_iso),
+            )
+        conn.execute(
+            "UPDATE institute_users SET token_version = COALESCE(token_version, 1) + 1 WHERE username = ?",
+            (uname,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    u_row = _db_get_institute_user(uname)
+    if u_row is not None:
+        sb = _create_supabase_client()
+        if sb is not None and not _RBAC_SUPABASE_TABLES_MISSING.get("institute_users", False):
+            try:
+                sb.table("institute_users").update({"token_version": int(u_row.get("token_version") or 1)}).eq("username", uname).execute()
+            except Exception as exc:
+                logger.warning("Failed syncing revoked token_version to Supabase: %s", exc)
+
+
 def _enforce_role_guard(
     allowed_roles: Tuple[str, ...],
     authorization: Optional[str],
@@ -856,11 +963,11 @@ def _enforce_role_guard(
     request: Optional[Request] = None,
     allow_operator_header: bool = False,
     reject_operator_msg: str = "Forbidden: Print Operators are strictly blocked from accessing COE/Teacher routes or exam content.",
-    reject_institute_admin_msg: str = "Forbidden: Institute Admin is cryptographically blind and cannot access vault content, previews, or print execution routes.",
+    reject_institute_admin_msg: str = "Forbidden: Institute Admin cannot access vault content, previews, or print execution routes.",
     reject_role_msg: Optional[str] = None,
     missing_auth_detail: str = "Authentication required.",
 ) -> Dict[str, Any]:
-    """Unified fail-closed role, cookie+CSRF, and active-user guard."""
+    """Unified fail-closed role, cookie+CSRF+Origin, JTI revocation, and active-user guard."""
     auth_val = authorization if isinstance(authorization, str) else None
     x_op_val = x_operator_token if isinstance(x_operator_token, str) else None
     if not allow_operator_header and x_op_val and x_op_val.strip():
@@ -868,13 +975,16 @@ def _enforce_role_guard(
     tok, used_cookie = _extract_auth_token_with_source(auth_val, x_op_val if allow_operator_header else None, request=request)
     if not tok:
         raise HTTPException(status_code=401, detail=missing_auth_detail)
-    if used_cookie and request is not None and request.method.upper() in ("POST", "PUT", "PATCH", "DELETE"):
-        csrf_hdr = (request.headers.get("X-CSRF-Token") or "").strip()
-        csrf_ck = (request.cookies.get(CSRF_COOKIE_NAME) or "").strip()
-        if not csrf_hdr or not csrf_ck or not hmac.compare_digest(csrf_hdr, csrf_ck):
-            raise HTTPException(status_code=403, detail="CSRF token missing or invalid.")
+    if request is not None:
+        _verify_csrf_origin_and_token(request, used_cookie=used_cookie)
 
     claims = decode_role_token(tok)
+    jti_val = str(claims.get("jti") or "")
+    fam_val = str(claims.get("family_id") or "")
+    if _is_jti_revoked_or_consumed(jti_val, fam_val):
+        if request is not None and request.url.path.endswith("/auth/refresh"):
+            _revoke_refresh_family_on_reuse(str(claims.get("username") or ""), fam_val)
+        raise HTTPException(status_code=401, detail="Session token has been rotated or revoked. Please log in again.")
     raw_role = str(claims.get("role") or "")
     canon_role = _canonical_role("PRINT_OPERATOR" if raw_role == "operator" else raw_role)
     allowed_canon = {_canonical_role("PRINT_OPERATOR" if r == "operator" else r) for r in allowed_roles}
@@ -897,11 +1007,14 @@ def _enforce_role_guard(
         u_row = _db_get_institute_user(uname)
         if u_row is not None:
             _validate_user_access_window(u_row, token_claims=claims)
+        elif "token_version" in claims and int(claims.get("token_version") if claims.get("token_version") is not None else -1) != 1:
+            raise HTTPException(status_code=401, detail="Session token version is invalid.")
         return {
             "username": op["username"],
             "full_name": op.get("full_name", op["username"]),
             "role": "operator" if raw_role == "operator" and "PRINT_OPERATOR" in allowed_canon and len(allowed_canon) == 1 else "PRINT_OPERATOR",
             "department_code": "PRINT_ROOM",
+            "_claims": claims,
         }
 
     u_row = _db_get_institute_user(uname)
@@ -920,6 +1033,7 @@ def _enforce_role_guard(
         "full_name": u_row.get("full_name", u_row["username"]),
         "role": db_canon_role,
         "department_code": u_row.get("department_code", ""),
+        "_claims": claims,
     }
 
 
@@ -1209,11 +1323,55 @@ def _ensure_rbac_sqlite_tables() -> None:
                 operator_username TEXT NOT NULL,
                 key_id TEXT NOT NULL UNIQUE,
                 mlkem_public_key_b64 TEXT NOT NULL,
+                station_auth_pubkey_b64 TEXT NOT NULL DEFAULT '',
+                fingerprint_sha256 TEXT NOT NULL DEFAULT '',
                 algo TEXT NOT NULL DEFAULT 'ML-KEM-768+AES-256-GCM',
-                status TEXT NOT NULL DEFAULT 'ACTIVE',
+                status TEXT NOT NULL DEFAULT 'PENDING_APPROVAL',
                 enrolled_by TEXT NOT NULL DEFAULT 'COE',
+                approved_by TEXT NOT NULL DEFAULT '',
                 enrolled_at TEXT NOT NULL,
+                approved_at TEXT,
                 revoked_at TEXT
+            )
+            """
+        )
+        st_cols = {r[1] for r in conn.execute("PRAGMA table_info(print_stations)").fetchall()}
+        for col_sql in (
+            "ALTER TABLE print_stations ADD COLUMN station_auth_pubkey_b64 TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE print_stations ADD COLUMN fingerprint_sha256 TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE print_stations ADD COLUMN approved_by TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE print_stations ADD COLUMN approved_at TEXT",
+        ):
+            col_n = col_sql.split("ADD COLUMN ")[1].split()[0]
+            if col_n not in st_cols:
+                conn.execute(col_sql)
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS revoked_session_jtis (
+                jti TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                family_id TEXT NOT NULL DEFAULT '',
+                revoked_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS revoked_refresh_families (
+                family_id TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                revoked_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS station_challenges (
+                nonce TEXT PRIMARY KEY,
+                station_id TEXT NOT NULL,
+                operator_username TEXT NOT NULL,
+                expires_at REAL NOT NULL,
+                consumed INTEGER NOT NULL DEFAULT 0
             )
             """
         )
@@ -1892,7 +2050,9 @@ def _validate_user_access_window(user_row: Dict[str, Any], token_claims: Optiona
         raise HTTPException(status_code=403, detail="Account has been deactivated by Institute Admin.")
     if token_claims is not None and "token_version" in token_claims:
         expected_ver = int(user_row.get("token_version") or 1)
-        if int(token_claims.get("token_version") or 0) != expected_ver:
+        raw_claim_ver = token_claims.get("token_version")
+        claim_ver = int(raw_claim_ver) if raw_claim_ver is not None else -1
+        if claim_ver != expected_ver:
             raise HTTPException(status_code=401, detail="Session invalidated by Force Logout. Please log in again.")
     now_dt = datetime.datetime.now(datetime.timezone.utc)
     v_from = _parse_iso_dt(user_row.get("access_valid_from"))
@@ -3778,8 +3938,11 @@ def _db_enroll_station_pubkey(
     operator_username: str,
     mlkem_public_key_b64: str,
     enrolled_by: str,
+    *,
+    station_auth_pubkey_b64: str = "",
+    status: str = "PENDING_APPROVAL",
 ) -> Dict[str, Any]:
-    """D1(B): Register ONLY a print station's public ML-KEM-768 key (never secret key)."""
+    """D1(B): Register ONLY a print station's public ML-KEM-768 + Ed25519 identity key (never secret key)."""
     from encryption_engine import crypto_core as _cc
 
     _ensure_rbac_sqlite_tables()
@@ -3791,17 +3954,33 @@ def _db_enroll_station_pubkey(
         pk_bytes = _cc._b64decode_strict(mlkem_public_key_b64, _cc.MLKEM768_PK_LEN, "mlkem_public_key_b64")
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
+
+    clean_auth_pub = (station_auth_pubkey_b64 or "").strip()
+    if clean_auth_pub:
+        try:
+            _cc._b64decode_strict(clean_auth_pub, 32, "station_auth_pubkey_b64")
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
     key_id = _cc.compute_station_key_id(pk_bytes)
+    fp_sha256 = hashlib.sha256(pk_bytes).hexdigest()
+    eff_status = str(status or "PENDING_APPROVAL").strip().upper()
+    if eff_status not in ("PENDING_APPROVAL", "ACTIVE"):
+        raise HTTPException(status_code=400, detail="Invalid initial station status.")
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     rec = {
         "station_id": sid,
         "operator_username": uname,
         "key_id": key_id,
         "mlkem_public_key_b64": base64.b64encode(pk_bytes).decode("ascii"),
+        "station_auth_pubkey_b64": clean_auth_pub,
+        "fingerprint_sha256": fp_sha256,
         "algo": _cc.ALGO_IDENTIFIER,
-        "status": "ACTIVE",
+        "status": eff_status,
         "enrolled_by": str(enrolled_by or "COE"),
+        "approved_by": str(enrolled_by or "COE") if eff_status == "ACTIVE" else "",
         "enrolled_at": now_iso,
+        "approved_at": now_iso if eff_status == "ACTIVE" else None,
         "revoked_at": None,
     }
     conn = sqlite3.connect(VAULT_DB_PATH)
@@ -3809,19 +3988,29 @@ def _db_enroll_station_pubkey(
         conn.execute(
             """
             INSERT INTO print_stations (
-                station_id, operator_username, key_id, mlkem_public_key_b64, algo, status, enrolled_by, enrolled_at, revoked_at
-            ) VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?, NULL)
+                station_id, operator_username, key_id, mlkem_public_key_b64,
+                station_auth_pubkey_b64, fingerprint_sha256, algo, status,
+                enrolled_by, approved_by, enrolled_at, approved_at, revoked_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
             ON CONFLICT(station_id) DO UPDATE SET
                 operator_username = excluded.operator_username,
                 key_id = excluded.key_id,
                 mlkem_public_key_b64 = excluded.mlkem_public_key_b64,
+                station_auth_pubkey_b64 = excluded.station_auth_pubkey_b64,
+                fingerprint_sha256 = excluded.fingerprint_sha256,
                 algo = excluded.algo,
-                status = 'ACTIVE',
+                status = excluded.status,
                 enrolled_by = excluded.enrolled_by,
+                approved_by = excluded.approved_by,
                 enrolled_at = excluded.enrolled_at,
+                approved_at = excluded.approved_at,
                 revoked_at = NULL
             """,
-            (rec["station_id"], rec["operator_username"], rec["key_id"], rec["mlkem_public_key_b64"], rec["algo"], rec["enrolled_by"], rec["enrolled_at"]),
+            (
+                rec["station_id"], rec["operator_username"], rec["key_id"], rec["mlkem_public_key_b64"],
+                rec["station_auth_pubkey_b64"], rec["fingerprint_sha256"], rec["algo"], rec["status"],
+                rec["enrolled_by"], rec["approved_by"], rec["enrolled_at"], rec["approved_at"],
+            ),
         )
         conn.commit()
     finally:
@@ -3830,10 +4019,132 @@ def _db_enroll_station_pubkey(
     sb = _create_supabase_client()
     if sb is not None:
         try:
-            sb.table("print_stations").upsert(rec, on_conflict="station_id").execute()
+            sb_rec = {k: v for k, v in rec.items() if k in ("station_id", "operator_username", "key_id", "mlkem_public_key_b64", "algo", "status", "enrolled_by", "enrolled_at", "revoked_at")}
+            sb.table("print_stations").upsert(sb_rec, on_conflict="station_id").execute()
         except Exception as e:
             logger.debug("print_stations Supabase sync note: %s", e)
     return rec
+
+
+def _db_approve_station(station_id: str, approver_username: str, expected_fingerprint_sha256: str) -> Dict[str, Any]:
+    _ensure_rbac_sqlite_tables()
+    sid = (station_id or "").strip().lower()
+    approver = (approver_username or "").strip().lower()
+    exp_fp = (expected_fingerprint_sha256 or "").strip().lower()
+    if not sid or not exp_fp:
+        raise HTTPException(status_code=400, detail="station_id and fingerprint_sha256 confirmation are required.")
+    st_row = _db_get_station_by_id(sid)
+    if st_row is None:
+        raise HTTPException(status_code=404, detail=f"Station '{sid}' not found.")
+    proposer = str(st_row.get("enrolled_by") or "").strip().lower()
+    if approver == proposer:
+        raise HTTPException(
+            status_code=403,
+            detail="Two-person approval required: proposer cannot self-approve station enrollment.",
+        )
+    actual_fp = str(st_row.get("fingerprint_sha256") or "").strip().lower()
+    if not actual_fp or not hmac.compare_digest(actual_fp, exp_fp):
+        raise HTTPException(status_code=400, detail="Out-of-band SHA-256 key fingerprint confirmation mismatch.")
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute(
+            "UPDATE print_stations SET status = 'ACTIVE', approved_by = ?, approved_at = ?, revoked_at = NULL WHERE station_id = ?",
+            (approver, now_iso, sid),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM print_stations WHERE station_id = ?", (sid,)).fetchone()
+        out = dict(row) if row else {**st_row, "status": "ACTIVE", "approved_by": approver, "approved_at": now_iso}
+    finally:
+        conn.close()
+    sb = _create_supabase_client()
+    if sb is not None:
+        try:
+            sb.table("print_stations").update({"status": "ACTIVE"}).eq("station_id", sid).execute()
+        except Exception as e:
+            logger.debug("print_stations approve Supabase note: %s", e)
+    return out
+
+
+def _issue_station_challenge(station_id: str, operator_username: str, ttl_seconds: int = 120) -> Dict[str, Any]:
+    _ensure_rbac_sqlite_tables()
+    sid = (station_id or "").strip().lower()
+    op_u = (operator_username or "").strip().lower()
+    st_row = _db_get_station_by_id(sid)
+    if not st_row or str(st_row.get("status") or "").upper() != "ACTIVE":
+        raise HTTPException(status_code=403, detail="Station is not ACTIVE/enrolled.")
+    if st_row.get("operator_username") and st_row["operator_username"].strip().lower() != op_u:
+        raise HTTPException(status_code=403, detail="Station is assigned to a different Print Operator.")
+    nonce = secrets.token_hex(24)
+    exp_ts = time.time() + ttl_seconds
+    conn = sqlite3.connect(VAULT_DB_PATH)
+    try:
+        conn.execute(
+            "INSERT INTO station_challenges (nonce, station_id, operator_username, expires_at, consumed) VALUES (?, ?, ?, ?, 0)",
+            (nonce, sid, op_u, exp_ts),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {"station_id": sid, "nonce": nonce, "expires_at": exp_ts}
+
+
+def _verify_station_assertion(assertion_raw: str, operator_username: str) -> str:
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from encryption_engine import crypto_core as _cc
+
+    try:
+        payload = json.loads(assertion_raw)
+    except Exception:
+        raise HTTPException(status_code=403, detail="Malformed X-Station-Assertion JSON.")
+    sid = str(payload.get("station_id") or "").strip().lower()
+    nonce = str(payload.get("nonce") or "").strip()
+    sig_hex = str(payload.get("sig_hex") or "").strip()
+    op_u = (operator_username or "").strip().lower()
+    if not sid or not nonce or not sig_hex:
+        raise HTTPException(status_code=403, detail="Incomplete X-Station-Assertion fields.")
+    st_row = _db_get_station_by_id(sid)
+    if not st_row or str(st_row.get("status") or "").upper() != "ACTIVE":
+        raise HTTPException(status_code=403, detail="Print station is revoked or not ACTIVE.")
+    if st_row.get("operator_username") and st_row["operator_username"].strip().lower() != op_u:
+        raise HTTPException(status_code=403, detail="Forbidden: Station does not match authenticated operator.")
+    auth_pub_b64 = str(st_row.get("station_auth_pubkey_b64") or "").strip()
+    if not auth_pub_b64:
+        raise HTTPException(status_code=403, detail="Station has no Ed25519 device identity public key enrolled.")
+
+    conn = sqlite3.connect(VAULT_DB_PATH, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        ch = conn.execute(
+            "SELECT * FROM station_challenges WHERE nonce = ? AND station_id = ? AND operator_username = ?",
+            (nonce, sid, op_u),
+        ).fetchone()
+        if ch is None or int(ch["consumed"] or 0) != 0 or float(ch["expires_at"]) < time.time():
+            conn.execute("ROLLBACK")
+            raise HTTPException(status_code=403, detail="Station challenge missing, expired, or already replayed.")
+        conn.execute("UPDATE station_challenges SET consumed = 1 WHERE nonce = ?", (nonce,))
+        conn.execute("COMMIT")
+    except HTTPException:
+        raise
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+    try:
+        pub_raw = _cc._b64decode_strict(auth_pub_b64, 32, "station_auth_pubkey_b64")
+        pub = Ed25519PublicKey.from_public_bytes(pub_raw)
+        pub.verify(bytes.fromhex(sig_hex), f"{sid}|{nonce}|{op_u}".encode("utf-8"))
+    except (InvalidSignature, ValueError):
+        raise HTTPException(status_code=403, detail="Invalid Ed25519 signature in X-Station-Assertion.")
+    return sid
 
 
 def _db_list_stations(active_only: bool = True) -> List[Dict[str, Any]]:
@@ -4058,15 +4369,40 @@ def _db_get_station_by_id(station_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def require_operator_auth_only(
+    request: Request,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
+) -> Dict[str, Any]:
+    """Authenticates PRINT_OPERATOR strictly for issuing a station-identity challenge nonce (blocks web client)."""
+    actor = _enforce_role_guard(
+        ("PRINT_OPERATOR",),
+        authorization,
+        x_operator_token,
+        request=request,
+        allow_operator_header=True,
+        reject_role_msg="Forbidden: Role is not authorized as a Print Operator.",
+        missing_auth_detail="Print Operator authentication required.",
+    )
+    if (request.headers.get("X-Client-Target") or "").strip().lower() == "web":
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: Print Operator operations are desktop-only and blocked on web clients.",
+        )
+    return actor
+
+
 def require_operator(
     request: Request,
     authorization: Optional[str] = Header(None, alias="Authorization"),
     x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
     x_station_token: Optional[str] = Header(None, alias="X-Station-Token"),
+    x_station_assertion: Optional[str] = Header(None, alias="X-Station-Assertion"),
 ) -> Dict[str, Any]:
     """
     Print Operator dependency: validates session token + CSRF + active DB status,
-    blocks plain web clients cleanly (Section 10), and verifies registered station identity.
+    blocks web clients & cloud deployment mode, and verifies registered station identity
+    via signed Ed25519 challenge-response (X-Station-Assertion) or station token.
     """
     actor = _enforce_role_guard(
         ("PRINT_OPERATOR",),
@@ -4085,12 +4421,18 @@ def require_operator(
 
     is_prod = (os.environ.get("SECURESTAMP_ENV") or "").strip().lower() == "production"
     require_station = is_prod or (os.environ.get("REQUIRE_STATION_IDENTITY", "").strip() == "1")
+    st_assert = (x_station_assertion or request.headers.get("X-Station-Assertion") or "").strip()
     st_tok = (x_station_token or request.headers.get("X-Station-Token") or "").strip()
+
+    if st_assert:
+        actor["station_id"] = _verify_station_assertion(st_assert, actor["username"])
+        return actor
+
     if st_tok or require_station:
         if not st_tok:
             raise HTTPException(
                 status_code=403,
-                detail="Forbidden: Registered desktop print station identity (X-Station-Token) is required.",
+                detail="Forbidden: Signed print station challenge assertion (X-Station-Assertion) is required.",
             )
         st_claims = decode_station_identity_token(st_tok)
         st_id = str(st_claims.get("station_id") or "").strip()
@@ -4099,7 +4441,12 @@ def require_operator(
             raise HTTPException(status_code=403, detail="Forbidden: Station token does not match authenticated operator.")
         st_row = _db_get_station_by_id(st_id)
         if not st_row or str(st_row.get("status") or "").upper() != "ACTIVE":
-            raise HTTPException(status_code=403, detail="Forbidden: Print station is revoked or not enrolled.")
+            raise HTTPException(status_code=403, detail="Forbidden: Print station is revoked or not ACTIVE.")
+        if st_row.get("station_auth_pubkey_b64") and require_station:
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: Station has Ed25519 device key; signed X-Station-Assertion is mandatory instead of static token.",
+            )
         actor["station_id"] = st_id
     return actor
 
@@ -5533,11 +5880,20 @@ class CreateOperatorRequest(BaseModel):
 class StationEnrollRequest(BaseModel):
     station_id: str
     mlkem_public_key_b64: str
+    station_auth_pubkey_b64: Optional[str] = None
     operator_username: Optional[str] = None
     sk: Optional[str] = None
     secret_key: Optional[str] = None
     encrypted_sk: Optional[str] = None
     private_key: Optional[str] = None
+
+
+class StationApproveRequest(BaseModel):
+    fingerprint_sha256: str
+
+
+class StationChallengeRequest(BaseModel):
+    station_id: str
 
 
 class OperatorLoginRequest(BaseModel):
@@ -5660,42 +6016,116 @@ def create_print_operator(
     return out
 
 
+@app.post("/api/v1/admin/stations/enroll")
 @app.post("/api/v1/stations/enroll")
 def enroll_station_public_key(
     req: StationEnrollRequest,
-    actor: Dict[str, Any] = Depends(require_authenticated_actor),
+    request: Request,
+    actor: Dict[str, Any] = Depends(require_coe),
 ):
-    """D1(B): Enroll a print station ML-KEM-768 public key (server rejects any secret key field)."""
+    """
+    D1(B) Station Public-Key Enrollment Proposal:
+    - Strictly COE-only (rejects Print Operators, Teachers, Institute Admins & X-Client-Target=web).
+    - Rate-limited, rejects any secret key field, and transitions into PENDING_APPROVAL until
+      a second approver confirms the SHA-256 key fingerprint out-of-band.
+    """
     import audit_log as _al
 
+    if (request.headers.get("X-Client-Target") or "").strip().lower() == "web":
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: Station key enrollment is disallowed from browser-only web sessions.",
+        )
     if any(v is not None for v in (req.sk, req.secret_key, req.encrypted_sk, req.private_key)):
         raise HTTPException(
             status_code=400,
             detail="D1(B) violation: Server holds public keys only; never upload station private/secret keys.",
         )
-    actor_role = _canonical_role(actor.get("role"))
-    if actor_role not in ("COE", "PRINT_OPERATOR"):
-        raise HTTPException(status_code=403, detail="Only COE or authorized Print Operators may enroll print stations.")
+    _check_login_rate_limit(request, f"station-enroll:{actor['username']}")
     target_op = (req.operator_username or actor["username"]).strip().lower()
-    if actor_role == "PRINT_OPERATOR" and target_op != actor["username"].strip().lower():
-        raise HTTPException(status_code=403, detail="Print Operator can only enroll their own station public key.")
     rec = _db_enroll_station_pubkey(
         station_id=req.station_id,
         operator_username=target_op,
         mlkem_public_key_b64=req.mlkem_public_key_b64,
         enrolled_by=actor["username"],
+        station_auth_pubkey_b64=str(req.station_auth_pubkey_b64 or ""),
+        status="PENDING_APPROVAL",
     )
     try:
         _al.append_audit_event(
-            "STATION_PUBLIC_KEY_ENROLLED",
-            {"station_id": rec["station_id"], "operator_username": rec["operator_username"], "key_id": rec["key_id"], "actor": actor["username"]},
+            "STATION_ENROLLMENT_PROPOSED",
+            {
+                "station_id": rec["station_id"],
+                "operator_username": rec["operator_username"],
+                "key_id": rec["key_id"],
+                "fingerprint_sha256": rec["fingerprint_sha256"],
+                "actor": actor["username"],
+            },
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Audit log warning on station enrollment proposal: %s", exc)
+    return {
+        "status": "PENDING_APPROVAL",
+        "station": rec,
+        "requires_second_person_approval": True,
+    }
+
+
+def require_station_approver(
+    request: Request,
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+    x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
+) -> Dict[str, Any]:
+    return _enforce_role_guard(
+        ("COE", "INSTITUTE_ADMIN"),
+        authorization,
+        x_operator_token,
+        request=request,
+        allow_operator_header=False,
+        reject_role_msg="Forbidden: Second-person station approval requires COE or Institute Admin.",
+        missing_auth_detail="Authentication required for station approval.",
+    )
+
+
+@app.post("/api/v1/admin/stations/{station_id}/approve")
+@app.post("/api/v1/stations/{station_id}/approve")
+def approve_station_public_key(
+    station_id: str,
+    req: StationApproveRequest,
+    request: Request,
+    approver: Dict[str, Any] = Depends(require_station_approver),
+):
+    """Second-person out-of-band key fingerprint confirmation activating a PENDING_APPROVAL station."""
+    import audit_log as _al
+
+    _check_login_rate_limit(request, f"station-approve:{approver['username']}")
+    rec = _db_approve_station(station_id, approver["username"], req.fingerprint_sha256)
+    try:
+        _al.append_audit_event(
+            "STATION_PUBLIC_KEY_APPROVED",
+            {
+                "station_id": rec["station_id"],
+                "key_id": rec["key_id"],
+                "fingerprint_sha256": rec.get("fingerprint_sha256", ""),
+                "approved_by": approver["username"],
+            },
+        )
+    except Exception as exc:
+        logger.warning("Audit log warning on station approval: %s", exc)
     station_token = create_station_identity_token(rec["station_id"], rec["operator_username"])
     return {"status": "SUCCESS", "station": rec, "station_token": station_token}
 
 
+@app.post("/api/v1/operator/station-challenge")
+def issue_operator_station_challenge(
+    req: StationChallengeRequest,
+    op_actor: Dict[str, Any] = Depends(require_operator_auth_only),
+):
+    """Issues a short-lived single-use challenge nonce for Ed25519 station proof-of-possession."""
+    return _issue_station_challenge(req.station_id, op_actor["username"])
+
+
+@app.get("/api/v1/admin/stations")
 @app.get("/api/v1/stations")
 def list_enrolled_stations(
     active_only: bool = True,
@@ -5707,6 +6137,7 @@ def list_enrolled_stations(
     return {"status": "SUCCESS", "stations": stations, "count": len(stations)}
 
 
+@app.post("/api/v1/admin/stations/{station_id}/revoke")
 @app.post("/api/v1/stations/{station_id}/revoke")
 def revoke_station_public_key(
     station_id: str,
@@ -5722,8 +6153,8 @@ def revoke_station_public_key(
             "STATION_PUBLIC_KEY_REVOKED",
             {"station_id": station_id, "actor": coe_actor["username"]},
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Audit log warning on station revocation: %s", exc)
     return {"status": "SUCCESS", "station": rev, "rewrap_required": True}
 
 
@@ -5941,7 +6372,7 @@ def operator_login(req: OperatorLoginRequest, request: Request, response: Respon
             update_institute_user=(u_row is not None),
         )
     token = create_operator_token(op["username"], op.get("full_name", op["username"]), token_version=tok_ver)
-    _set_auth_cookies(response, token)
+    _set_auth_cookies(response, token, request=request)
     return {
         "status": "SUCCESS",
         "access_token": token,
@@ -8063,9 +8494,15 @@ def api_forensics_history(
 @app.delete("/api/forensics")
 def api_clear_forensic_history(
     verification_status: Optional[str] = None,
+    x_confirm_purge_all: Optional[str] = Header(None, alias="X-Confirm-Purge-All"),
     _coe: Dict[str, Any] = Depends(require_coe),
 ):
-    """COE-only route: Deletes stored forensic investigation history (all or filtered by status) with audit logging."""
+    """COE-only route: Deletes stored forensic investigation history (requires explicit X-Confirm-Purge-All)."""
+    if (x_confirm_purge_all or "").strip() != "CONFIRM_PURGE_ALL":
+        raise HTTPException(
+            status_code=400,
+            detail="Bulk forensic purge requires header 'X-Confirm-Purge-All: CONFIRM_PURGE_ALL'.",
+        )
     import audit_log as _al
     from fingerprinting import fingerprint_registry as _fp_reg
     deleted_count = _fp_reg.clear_forensic_investigations(
@@ -9044,7 +9481,7 @@ def governance_portal_login(req: InstituteAuthLoginRequest, request: Request, re
             if needs_password_rehash(op_hash):
                 _db_rehash_user_password(uname, req.password, update_operator=True, update_institute_user=False)
             tok = create_operator_token(uname, op.get("full_name", uname), token_version=1)
-            _set_auth_cookies(response, tok)
+            _set_auth_cookies(response, tok, request=request)
             return {
                 "status": "SUCCESS",
                 "access_token": tok,
@@ -9091,7 +9528,7 @@ def governance_portal_login(req: InstituteAuthLoginRequest, request: Request, re
         full_name=u_row.get("full_name", uname),
         token_version=int(u_row.get("token_version") or 1),
     )
-    _set_auth_cookies(response, token)
+    _set_auth_cookies(response, token, request=request)
     try:
         _al.append_audit_event(
             "INSTITUTE_PORTAL_LOGIN" if canon_role == "INSTITUTE_ADMIN" else "USER_LOGIN_SUCCESS",
@@ -9118,10 +9555,15 @@ def refresh_authenticated_session(
     response: Response,
     actor: Dict[str, Any] = Depends(require_authenticated_actor),
 ):
-    """Rotates an active authenticated session into a fresh JWT + CSRF cookie."""
+    """Rotates an active authenticated session into a fresh JWT + CSRF cookie and marks old JTI consumed."""
     uname = actor["username"].strip().lower()
     canon_role = _canonical_role(actor.get("role"))
     tok_role = "operator" if canon_role == "PRINT_OPERATOR" else canon_role
+    old_claims = actor.get("_claims") or {}
+    old_jti = str(old_claims.get("jti") or "")
+    family_id = str(old_claims.get("family_id") or uuid.uuid4().hex)
+    if old_jti:
+        _record_consumed_refresh_jti(old_jti, uname, family_id)
     u_row = _db_get_institute_user(uname)
     tok_ver = int((u_row or {}).get("token_version") or 1)
     new_tok = create_role_token(
@@ -9129,8 +9571,9 @@ def refresh_authenticated_session(
         role=tok_role,
         full_name=actor.get("full_name", uname),
         token_version=tok_ver,
+        family_id=family_id,
     )
-    _set_auth_cookies(response, new_tok)
+    _set_auth_cookies(response, new_tok, request=request)
     return {
         "status": "SUCCESS",
         "access_token": new_tok,
@@ -9150,21 +9593,21 @@ def logout_authenticated_session(
     authorization: Optional[str] = Header(None, alias="Authorization"),
     x_operator_token: Optional[str] = Header(None, alias="X-Operator-Token"),
 ):
-    """Clears HttpOnly session/CSRF cookies and revokes current tokens server-side via token_version bump."""
+    """Clears HttpOnly session/CSRF cookies and revokes current tokens/family server-side."""
     tok, used_cookie = _extract_auth_token_with_source(authorization, x_operator_token, request=request)
-    if used_cookie:
-        csrf_hdr = (request.headers.get("X-CSRF-Token") or "").strip()
-        csrf_ck = (request.cookies.get(CSRF_COOKIE_NAME) or "").strip()
-        if not csrf_hdr or not csrf_ck or not hmac.compare_digest(csrf_hdr, csrf_ck):
-            raise HTTPException(status_code=403, detail="CSRF token missing or invalid.")
+    _verify_csrf_origin_and_token(request, used_cookie=used_cookie)
     if tok:
         try:
             claims = decode_role_token(tok)
             uname = str(claims.get("username") or "").strip().lower()
-            existing = _db_get_institute_user(uname)
-            if existing is not None:
-                existing["token_version"] = int(existing.get("token_version") or 1) + 1
-                _db_upsert_institute_user(existing)
+            _record_consumed_refresh_jti(str(claims.get("jti") or ""), uname, str(claims.get("family_id") or ""))
+            if claims.get("family_id"):
+                _revoke_refresh_family_on_reuse(uname, str(claims.get("family_id")))
+            else:
+                existing = _db_get_institute_user(uname)
+                if existing is not None:
+                    existing["token_version"] = int(existing.get("token_version") or 1) + 1
+                    _db_upsert_institute_user(existing)
         except Exception:
             pass
     _clear_auth_cookies(response)
@@ -9420,6 +9863,8 @@ def update_governance_user(
         updated_payload["access_valid_from"] = req.access_valid_from or None
     if req.access_valid_until is not None:
         updated_payload["access_valid_until"] = req.access_valid_until or None
+    if req.is_active is not None or req.access_valid_from is not None or req.access_valid_until is not None:
+        updated_payload["token_version"] = int(updated_payload.get("token_version") or 1) + 1
 
     saved = _db_upsert_institute_user(updated_payload)
     try:

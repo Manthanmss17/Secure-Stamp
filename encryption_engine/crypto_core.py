@@ -57,6 +57,39 @@ DEK_LEN = 32
 
 MLKEM_BACKEND = "liboqs" if _HAS_LIBOQS else "kyber_py"
 MLKEM_IS_CONSTANT_TIME = bool(_HAS_LIBOQS)
+AAD_V1_SUNSET_DATE = "2027-06-30"
+PINNED_FIPS203_MLKEM768_KAT = {
+    "d_hex": "00" * 32,
+    "z_hex": "00" * 32,
+    "m_hex": "11" * 32,
+    "ek_sha256": "f95c185fe5b2335d2fc938dd889c6425944acd74376b6952bf1130f720f6ba99",
+    "ct_sha256": "0c8d76057b506649c23cce317d0deb0ccb1c5b8f16737d5c3a365ffdcac252b0",
+    "ss_hex": "135674d5ad623c67ea305b2d40ffb54eaeea5d56f21b1a6c8ba31518f9dabacc",
+}
+
+
+def require_audited_mlkem_backend() -> str:
+    """
+    Fail closed in production if an audited constant-time ML-KEM backend (liboqs)
+    is unavailable. Non-constant-time kyber_py is allowed strictly for non-production
+    dev/test execution unless explicitly disallowed.
+    """
+    env_mode = (os.environ.get("SECURESTAMP_ENV") or "").strip().lower()
+    if _HAS_LIBOQS:
+        logger.info("ML-KEM-768 backend active: liboqs (constant_time=True, env=%s)", env_mode or "unspecified")
+        return "liboqs"
+    if env_mode == "production":
+        raise RuntimeError(
+            "FATAL (B1.1): Audited constant-time ML-KEM backend (liboqs / python-oqs) is required "
+            "in SECURESTAMP_ENV=production. Pure-Python kyber_py fallback is forbidden in production."
+        )
+    allow_fallback = os.environ.get("ALLOW_UNAUDITED_KYBER_PY", "").strip() == "1" or env_mode in ("test", "development", "dev")
+    if not allow_fallback:
+        raise RuntimeError(
+            "FATAL (B1.1): liboqs not installed and ALLOW_UNAUDITED_KYBER_PY=1 not set for non-production mode."
+        )
+    logger.warning("ML-KEM-768 non-production fallback active: kyber_py (constant_time=False, env=%s)", env_mode or "dev")
+    return "kyber_py"
 
 _ARGON2_MEMORY_COST = 65536
 _ARGON2_TIME_COST = 3
@@ -163,14 +196,34 @@ def build_question_aad_v2(
     ).encode("utf-8")
 
 
-def _extract_aad_for_record(record: Dict[str, Any]) -> Tuple[bytes, int]:
-    aad_version = int(record.get("aad_version") or 1)
+def _build_envelope_wrap_aad(question_aad: bytes, station_id: str, key_id: str) -> bytes:
+    return question_aad + b"|" + json.dumps(
+        {"sid": str(station_id or "").strip().lower(), "key_id": str(key_id or "").strip()},
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def _extract_aad_for_record(
+    record: Dict[str, Any],
+    *,
+    allow_legacy_v1: bool = False,
+) -> Tuple[bytes, int]:
+    raw_ver = record.get("aad_version")
+    aad_version = int(raw_ver) if raw_ver is not None else 1
     qid = record["qid"]
     topic = str(record["topic"])
     difficulty = str(record["difficulty"])
     algo = str(record.get("algo") or ALGO_IDENTIFIER)
+    has_envelopes = isinstance(record.get("envelopes"), dict) and bool(record.get("envelopes"))
     if aad_version >= 2:
         return build_question_aad_v2(qid, topic, difficulty, algo=algo), aad_version
+    if has_envelopes:
+        raise ValueError("AAD v1 downgrade blocked: multi-recipient D1(B) records strictly require aad_version >= 2.")
+    if not allow_legacy_v1:
+        raise ValueError(
+            f"AAD v1 runtime decryption disabled (allow_legacy_v1=True migration only; sunset {AAD_V1_SUNSET_DATE})."
+        )
     return build_question_aad_v1(qid, topic, difficulty), 1
 
 
@@ -328,14 +381,16 @@ def encrypt_question_for_recipients(
                         eph_priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
                     ).decode("ascii")
 
+                kid = compute_station_key_id(pk_b)
                 kek_buf = _derive_envelope_kek(ss_buf, sid, x25519_ss=x_ss_buf)
                 wrap_nonce = os.urandom(AESGCM_NONCE_LEN)
-                wrapped_dek = AESGCM(bytes(kek_buf)).encrypt(wrap_nonce, bytes(dek_buf), aad)
+                wrap_aad = _build_envelope_wrap_aad(aad, sid, kid)
+                wrapped_dek = AESGCM(bytes(kek_buf)).encrypt(wrap_nonce, bytes(dek_buf), wrap_aad)
                 kem_ct_b64 = base64.b64encode(kem_ct).decode("ascii")
                 if not first_kem_ct:
                     first_kem_ct = kem_ct_b64
                 env_entry: Dict[str, Any] = {
-                    "key_id": compute_station_key_id(pk_b),
+                    "key_id": kid,
                     "kem_ct": kem_ct_b64,
                     "wrapped_dek_nonce": base64.b64encode(wrap_nonce).decode("ascii"),
                     "wrapped_dek_ct": base64.b64encode(wrapped_dek).decode("ascii"),
@@ -366,13 +421,18 @@ def encrypt_question_for_recipients(
         gc.collect()
 
 
-def decrypt_question(encrypted_record: Dict[str, Any], sk: Union[bytes, bytearray]) -> str:
+def decrypt_question(
+    encrypted_record: Dict[str, Any],
+    sk: Union[bytes, bytearray],
+    *,
+    allow_legacy_v1: bool = False,
+) -> str:
     """
     Decrypt a single-recipient question record using an ML-KEM-768 secret key.
-    Supports both AAD v2 and legacy AAD v1 records cleanly.
+    AAD v1 is rejected on runtime paths unless ``allow_legacy_v1=True`` (migration only).
     """
     _validate_mlkem_sk(sk)
-    aad, _ = _extract_aad_for_record(encrypted_record)
+    aad, _ = _extract_aad_for_record(encrypted_record, allow_legacy_v1=allow_legacy_v1)
     kem_ct = _b64decode_strict(encrypted_record["kem_ct"], MLKEM768_CT_LEN, "kem_ct")
     nonce = _b64decode_strict(encrypted_record["nonce"], AESGCM_NONCE_LEN, "nonce")
     aes_ct = _b64decode_strict(encrypted_record["aes_ct"], None, "aes_ct")
@@ -428,7 +488,9 @@ def _unwrap_dek_for_station(
             x_ss_buf = bytearray(priv_x.exchange(pub_eph))
 
         kek_buf = _derive_envelope_kek(ss_buf, sid, x25519_ss=x_ss_buf)
-        dek_raw = AESGCM(bytes(kek_buf)).decrypt(wrap_nonce, wrapped_dek_ct, aad)
+        kid = str(env.get("key_id") or "")
+        wrap_aad = _build_envelope_wrap_aad(aad, sid, kid) if kid else aad
+        dek_raw = AESGCM(bytes(kek_buf)).decrypt(wrap_nonce, wrapped_dek_ct, wrap_aad)
         if len(dek_raw) != DEK_LEN:
             raise ValueError("Unwrapped DEK has invalid length.")
         return bytearray(dek_raw), aad
@@ -445,14 +507,14 @@ def decrypt_question_for_station(
     sk: Union[bytes, bytearray],
     *,
     x25519_sk: Optional[Union[bytes, bytearray]] = None,
+    allow_legacy_v1: bool = False,
 ) -> str:
     """
     Decrypt a D1(B) multi-recipient question record using an authorized station's secret key.
-    Falls back to single-recipient decryption when no ``envelopes`` map is present.
     """
     _validate_mlkem_sk(sk)
     if not isinstance(encrypted_record.get("envelopes"), dict) or not encrypted_record.get("envelopes"):
-        return decrypt_question(encrypted_record, sk)
+        return decrypt_question(encrypted_record, sk, allow_legacy_v1=allow_legacy_v1)
 
     dek_buf, aad = _unwrap_dek_for_station(encrypted_record, station_id, sk, x25519_sk=x25519_sk)
     try:
@@ -484,7 +546,9 @@ def rewrap_question_envelopes(
     _validate_mlkem_sk(authorizer_sk)
 
     if rotate_dek:
-        plaintext = decrypt_question_for_station(encrypted_record, authorizer_station_id, authorizer_sk)
+        plaintext = decrypt_question_for_station(
+            encrypted_record, authorizer_station_id, authorizer_sk, allow_legacy_v1=True
+        )
         return encrypt_question_for_recipients(
             {
                 "qid": encrypted_record["qid"],
@@ -498,7 +562,7 @@ def rewrap_question_envelopes(
     if isinstance(encrypted_record.get("envelopes"), dict) and encrypted_record.get("envelopes"):
         dek_buf, aad = _unwrap_dek_for_station(encrypted_record, authorizer_station_id, authorizer_sk)
     else:
-        plaintext = decrypt_question(encrypted_record, authorizer_sk)
+        plaintext = decrypt_question(encrypted_record, authorizer_sk, allow_legacy_v1=True)
         return encrypt_question_for_recipients(
             {
                 "qid": encrypted_record["qid"],
@@ -518,14 +582,17 @@ def rewrap_question_envelopes(
             kem_ct, ss_buf = mlkem_encaps(pk_b)
             kek_buf: Optional[bytearray] = None
             try:
+                kid = compute_station_key_id(pk_b)
                 kek_buf = _derive_envelope_kek(ss_buf, sid)
                 wrap_nonce = os.urandom(AESGCM_NONCE_LEN)
-                wrapped_dek = AESGCM(bytes(kek_buf)).encrypt(wrap_nonce, bytes(dek_buf), aad)
+                wrapped_dek = AESGCM(bytes(kek_buf)).encrypt(
+                    wrap_nonce, bytes(dek_buf), _build_envelope_wrap_aad(aad, sid, kid)
+                )
                 kem_ct_b64 = base64.b64encode(kem_ct).decode("ascii")
                 if not first_kem_ct:
                     first_kem_ct = kem_ct_b64
                 new_envelopes[sid] = {
-                    "key_id": compute_station_key_id(pk_b),
+                    "key_id": kid,
                     "kem_ct": kem_ct_b64,
                     "wrapped_dek_nonce": base64.b64encode(wrap_nonce).decode("ascii"),
                     "wrapped_dek_ct": base64.b64encode(wrapped_dek).decode("ascii"),
@@ -691,10 +758,23 @@ def unwrap_private_key(
 
 def run_mlkem_kat_selfcheck() -> Dict[str, Any]:
     """
-    Executes FIPS-203 ML-KEM-768 structural & cryptographic Known-Answer /
-    round-trip self-checks (length checks, encaps/decaps parity, wrong-key
-    implicit rejection, and AAD v2 + multi-recipient envelope validation).
+    Executes pinned NIST FIPS-203 ML-KEM-768 Known-Answer Test vectors (deterministic
+    SHA-256 reference verification) plus live backend encaps/decaps, implicit rejection,
+    and D1(B) multi-recipient envelope validation.
     """
+    kat_vec = PINNED_FIPS203_MLKEM768_KAT
+    ek_det, dk_det = ML_KEM_768.key_derive(
+        bytes.fromhex(kat_vec["d_hex"]) + bytes.fromhex(kat_vec["z_hex"])
+    )
+    ss_det, ct_det = ML_KEM_768._encaps_internal(ek_det, bytes.fromhex(kat_vec["m_hex"]))
+    ss_det_dec = ML_KEM_768.decaps(dk_det, ct_det)
+    ek_hash = hashlib.sha256(ek_det).hexdigest()
+    ct_hash = hashlib.sha256(ct_det).hexdigest()
+    assert ek_hash == kat_vec["ek_sha256"], f"FIPS-203 ek digest mismatch: {ek_hash}"
+    assert ct_hash == kat_vec["ct_sha256"], f"FIPS-203 ct digest mismatch: {ct_hash}"
+    assert ss_det.hex() == kat_vec["ss_hex"], "FIPS-203 shared secret mismatch"
+    assert ss_det_dec == ss_det, "FIPS-203 deterministic decaps mismatch"
+
     pk1, sk1 = mlkem_keygen()
     pk2, sk2 = mlkem_keygen()
     try:
@@ -720,6 +800,8 @@ def run_mlkem_kat_selfcheck() -> Dict[str, Any]:
             "pk_len": len(pk1),
             "sk_len": len(sk1),
             "ct_len": len(ct),
+            "pinned_fips203_ek_sha256": ek_hash,
+            "pinned_fips203_ct_sha256": ct_hash,
         }
     finally:
         scrub_bytearray(sk1)
