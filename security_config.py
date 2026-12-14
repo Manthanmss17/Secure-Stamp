@@ -37,6 +37,44 @@ REQUIRED_SECRET_NAMES = (
     "FINGERPRINT_HMAC_SECRET",
 )
 
+NON_PROD_ENVS = frozenset({"development", "dev", "test"})
+
+
+def get_env_mode() -> str:
+    return (os.environ.get("SECURESTAMP_ENV") or "").strip().lower()
+
+
+def is_non_production_env() -> bool:
+    """
+    Returns True ONLY when SECURESTAMP_ENV is explicitly set to an allowed
+    non-production value ('development', 'dev', 'test').
+    Unset, empty, mixed-case non-dev, or misspelled values default fail-closed to production.
+    """
+    return get_env_mode() in NON_PROD_ENVS
+
+
+def is_production_mode() -> bool:
+    """Fail-closed default: returns True unless SECURESTAMP_ENV is explicitly development/dev/test."""
+    return not is_non_production_env()
+
+
+def get_deployment_mode() -> str:
+    return (os.environ.get("SECURESTAMP_DEPLOYMENT_MODE") or "").strip().lower()
+
+
+def is_cloud_deployment_mode() -> bool:
+    """
+    Returns True when running in cloud API mode, OR when deployment mode is unset/unknown
+    in production-safe mode (fail-closed default blocks local hardware routes unless
+    explicitly running as 'station'/'local_station').
+    """
+    dep_mode = get_deployment_mode()
+    if dep_mode == "cloud":
+        return True
+    if dep_mode in ("station", "local_station"):
+        return False
+    return is_production_mode()
+
 
 def is_weak_or_placeholder(value: str) -> bool:
     val = (value or "").strip()
@@ -90,8 +128,7 @@ def get_cors_allowed_origins() -> List[str]:
         if "*" in origins:
             raise RuntimeError("FATAL: Wildcard '*' is forbidden in CORS_ALLOWED_ORIGINS.")
         return origins
-    env_mode = (os.environ.get("SECURESTAMP_ENV") or "").strip().lower()
-    if env_mode in ("development", "dev", "test"):
+    if is_non_production_env():
         return ["http://localhost:5173", "http://127.0.0.1:5173"]
     return []
 

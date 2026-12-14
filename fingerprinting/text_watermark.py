@@ -53,12 +53,13 @@ def is_experimental_text_watermark_enabled(explicit_flag: Optional[bool] = None)
     """
     Disabled by default (ENABLE_EXPERIMENTAL_TEXT_WATERMARK=0) until Layer 3
     uses dedicated server-side HMAC keys instead of QR-public tags.
-    In SECURESTAMP_ENV=production, Layer 3 cannot be turned on by client request flags
-    when server ENABLE_EXPERIMENTAL_TEXT_WATERMARK != '1' (B5.3).
+    In production-safe mode (including unset/typoed SECURESTAMP_ENV), Layer 3 cannot
+    be turned on by client request flags when server ENABLE_EXPERIMENTAL_TEXT_WATERMARK != '1' (B5.3, T1).
     """
-    env_mode = (os.environ.get("SECURESTAMP_ENV") or "").strip().lower()
+    import security_config as _sec_cfg
+
     server_enabled = os.environ.get("ENABLE_EXPERIMENTAL_TEXT_WATERMARK", "0").strip() == "1"
-    if env_mode == "production" and not server_enabled:
+    if _sec_cfg.is_production_mode() and not server_enabled:
         return False
     if explicit_flag is not None:
         return bool(explicit_flag)

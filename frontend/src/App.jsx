@@ -10024,8 +10024,12 @@ function ForensicBacktrackingTab({ serverOnline, addLog, currentUser }) {
   };
 
   const handleClearHistory = async () => {
+    const entered = window.prompt('Re-enter your COE account password to issue a one-time purge confirmation token:');
+    if (!entered || !entered.trim()) {
+      return;
+    }
     try {
-      const res = await api.clearForensicHistory(filters.verification_status || '', adminPassword);
+      const res = await api.clearForensicHistory(filters.verification_status || '', entered);
       toast.success(`Cleared ${res.deleted ?? 0} investigation record(s)`);
       setActiveReport(null);
       await loadForensicData();

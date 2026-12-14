@@ -35,7 +35,7 @@ from typing import List, Optional, Dict, Any, Tuple
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Request, Header, Body
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, HTMLResponse, JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 import logging
 logger = logging.getLogger("securestamp.server")
 import ingestion as ing
@@ -117,7 +117,7 @@ async def security_headers_middleware(request: Request, call_next):
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     if request.url.path.startswith(("/api/", "/admin/")):
         response.headers.setdefault("Cache-Control", "no-store, max-age=0")
-    if (os.environ.get("SECURESTAMP_ENV") or "").strip().lower() == "production":
+    if _sec_cfg.is_production_mode():
         response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     if request.url.path.startswith(("/admin/", "/api/fingerprints", "/api/forensics")):
         response.headers.setdefault("Deprecation", "true")
@@ -664,7 +664,7 @@ CSRF_COOKIE_NAME = "ss_csrf_token"
 
 def _set_auth_cookies(response: Response, access_token: str, request: Optional[Request] = None) -> str:
     """Attach HttpOnly+SameSite=Strict session cookie and double-submit CSRF cookie (R-02)."""
-    is_prod = (os.environ.get("SECURESTAMP_ENV") or "").strip().lower() == "production"
+    is_prod = _sec_cfg.is_production_mode()
     fwd_proto = ""
     if request is not None:
         fwd_proto = (request.headers.get("X-Forwarded-Proto") or "").strip().lower()
@@ -869,7 +869,8 @@ def _verify_csrf_origin_and_token(request: Request, *, used_cookie: bool) -> Non
         req_host = (request.url.scheme + "://" + request.url.netloc).rstrip("/") if request.url.netloc else ""
         if req_host:
             allowed.add(req_host)
-        allowed.update({"http://testserver", "https://testserver", "http://127.0.0.1:5173", "http://localhost:5173"})
+        if _sec_cfg.is_non_production_env():
+            allowed.update({"http://testserver", "https://testserver", "http://127.0.0.1:5173", "http://localhost:5173"})
         cand = origin
         if not cand and referer:
             pr = urlparse(referer)
@@ -1417,6 +1418,19 @@ def _ensure_rbac_sqlite_tables() -> None:
                 consumed_mtime REAL NOT NULL,
                 server_created INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS forensic_purge_challenges (
+                challenge_id TEXT PRIMARY KEY,
+                token_hash TEXT NOT NULL,
+                username TEXT NOT NULL,
+                verification_status_filter TEXT NOT NULL DEFAULT '',
+                issued_at TEXT NOT NULL,
+                expires_at REAL NOT NULL,
+                consumed INTEGER NOT NULL DEFAULT 0
             )
             """
         )
@@ -4390,8 +4404,7 @@ def require_operator_auth_only(
             detail="Forbidden: Print Operator operations are desktop-only and blocked on web clients.",
         )
 
-    dep_mode = (os.environ.get("SECURESTAMP_DEPLOYMENT_MODE") or "").strip().lower()
-    if dep_mode == "cloud":
+    if _sec_cfg.is_cloud_deployment_mode():
         req_path = (request.url.path or "").lower()
         hw_suffixes = ("/printers", "/readiness", "/stop-apps", "/free-ram", "/flush-dram", "/print", "/resume", "/reprint-jammed", "/abort")
         if any(req_path.endswith(sfx) for sfx in hw_suffixes):
@@ -4429,8 +4442,7 @@ def require_operator(
             detail="Forbidden: Print Operator operations are desktop-only and blocked on web clients.",
         )
 
-    dep_mode = (os.environ.get("SECURESTAMP_DEPLOYMENT_MODE") or "").strip().lower()
-    if dep_mode == "cloud":
+    if _sec_cfg.is_cloud_deployment_mode():
         req_path = (request.url.path or "").lower()
         hw_suffixes = ("/printers", "/readiness", "/stop-apps", "/free-ram", "/flush-dram", "/print", "/resume", "/reprint-jammed", "/abort")
         if any(req_path.endswith(sfx) for sfx in hw_suffixes):
@@ -4439,8 +4451,7 @@ def require_operator(
                 detail="Forbidden: Station hardware and GDI printing endpoints are disabled in cloud deployment mode.",
             )
 
-    is_prod = (os.environ.get("SECURESTAMP_ENV") or "").strip().lower() == "production"
-    require_station = is_prod or (os.environ.get("REQUIRE_STATION_IDENTITY", "").strip() == "1")
+    require_station = _sec_cfg.is_production_mode() or (os.environ.get("REQUIRE_STATION_IDENTITY", "").strip() == "1")
     st_assert = (x_station_assertion or request.headers.get("X-Station-Assertion") or "").strip()
     st_tok = (x_station_token or request.headers.get("X-Station-Token") or "").strip()
 
@@ -8511,36 +8522,167 @@ def api_forensics_history(
     return {"status": "SUCCESS", "investigations": items, "total": len(items)}
 
 
+class ForensicPurgeChallengeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    password: str
+    verification_status: Optional[str] = ""
+
+
+class ForensicPurgeConfirmRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    password: str
+    confirmation_token: str
+    verification_status: Optional[str] = None
+
+
+@app.post("/api/forensics/purge-challenge")
+def api_create_forensic_purge_challenge(
+    req: ForensicPurgeChallengeRequest,
+    _coe: Dict[str, Any] = Depends(require_coe),
+):
+    """COE-only route: verifies COE password re-entry and issues a single-use purge confirmation token."""
+    import audit_log as _al
+
+    _ensure_rbac_sqlite_tables()
+    coe_user = str(_coe.get("username") or "").strip().lower()
+    u_row = _db_get_institute_user(coe_user)
+    if not u_row or not verify_operator_password(req.password or "", u_row.get("password_hash", "")):
+        raise HTTPException(status_code=403, detail="Invalid COE password. Bulk forensic purge challenge denied.")
+
+    status_filter = str(req.verification_status or "").strip()
+    raw_token = secrets.token_urlsafe(32)
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    challenge_id = f"FPC-{uuid.uuid4().hex[:12].upper()}"
+    now_dt = datetime.datetime.now(datetime.timezone.utc)
+    now_ts = now_dt.timestamp()
+    expires_ts = now_ts + 300.0
+
+    conn = connect_sqlite(VAULT_DB_PATH)
+    try:
+        conn.execute(
+            """
+            INSERT INTO forensic_purge_challenges (
+                challenge_id, token_hash, username, verification_status_filter, issued_at, expires_at, consumed
+            ) VALUES (?, ?, ?, ?, ?, ?, 0)
+            """,
+            (challenge_id, token_hash, coe_user, status_filter, now_dt.isoformat(), expires_ts),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    _al.append_audit_event(
+        "FORENSIC_PURGE_CHALLENGE_ISSUED",
+        {
+            "actor": coe_user,
+            "challenge_id": challenge_id,
+            "verification_status_filter": status_filter or "ALL",
+        },
+    )
+    return {
+        "status": "SUCCESS",
+        "challenge_id": challenge_id,
+        "confirmation_token": raw_token,
+        "expires_in_seconds": 300,
+    }
+
+
 @app.delete("/api/forensics")
 def api_clear_forensic_history(
     verification_status: Optional[str] = None,
-    x_confirm_purge_all: Optional[str] = Header(None, alias="X-Confirm-Purge-All"),
+    req: Optional[ForensicPurgeConfirmRequest] = Body(None),
     _coe: Dict[str, Any] = Depends(require_coe),
 ):
-    """COE-only route: Deletes stored forensic investigation history (requires explicit X-Confirm-Purge-All)."""
-    if (x_confirm_purge_all or "").strip() != "CONFIRM_PURGE_ALL":
-        raise HTTPException(
-            status_code=400,
-            detail="Bulk forensic purge requires header 'X-Confirm-Purge-All: CONFIRM_PURGE_ALL'.",
-        )
+    """COE-only route: Deletes stored forensic investigation history after password + single-use confirmation token and pre-delete audit."""
     import audit_log as _al
     from fingerprinting import fingerprint_registry as _fp_reg
-    deleted_count = _fp_reg.clear_forensic_investigations(
-        verification_status=verification_status or None,
-        db_path=VAULT_DB_PATH,
-    )
+
+    if req is None or not (req.password or "").strip() or not (req.confirmation_token or "").strip():
+        raise HTTPException(
+            status_code=403,
+            detail="Bulk forensic purge requires COE password re-entry and a single-use confirmation token from /api/v1/forensics/purge-challenge.",
+        )
+
+    _ensure_rbac_sqlite_tables()
+    coe_user = str(_coe.get("username") or "").strip().lower()
+    u_row = _db_get_institute_user(coe_user)
+    if not u_row or not verify_operator_password(req.password or "", u_row.get("password_hash", "")):
+        raise HTTPException(status_code=403, detail="Invalid COE password. Bulk forensic purge denied.")
+
+    status_filter = str(
+        verification_status if verification_status is not None else (req.verification_status or "")
+    ).strip()
+    token_hash = hashlib.sha256(req.confirmation_token.strip().encode("utf-8")).hexdigest()
+    now_ts = time.time()
+
+    conn = connect_sqlite(VAULT_DB_PATH)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            """
+            SELECT challenge_id, token_hash, username, verification_status_filter, expires_at, consumed
+            FROM forensic_purge_challenges
+            WHERE token_hash = ?
+            """,
+            (token_hash,),
+        ).fetchone()
+        if not row:
+            conn.rollback()
+            raise HTTPException(status_code=403, detail="Invalid or unknown forensic purge confirmation token.")
+        ch_id, stored_hash, stored_user, stored_filter, exp_ts, consumed_flag = row
+        if not hmac.compare_digest(str(stored_hash), token_hash):
+            conn.rollback()
+            raise HTTPException(status_code=403, detail="Invalid forensic purge confirmation token.")
+        if str(stored_user).strip().lower() != coe_user:
+            conn.rollback()
+            raise HTTPException(status_code=403, detail="Confirmation token is bound to a different COE account.")
+        if int(consumed_flag or 0) != 0:
+            conn.rollback()
+            raise HTTPException(status_code=403, detail="Forensic purge confirmation token has already been used.")
+        if float(exp_ts or 0.0) < now_ts:
+            conn.rollback()
+            raise HTTPException(status_code=403, detail="Forensic purge confirmation token has expired.")
+        if str(stored_filter or "").strip() != status_filter:
+            conn.rollback()
+            raise HTTPException(status_code=403, detail="Confirmation token verification_status scope mismatch.")
+        cur = conn.execute(
+            "UPDATE forensic_purge_challenges SET consumed = 1 WHERE challenge_id = ? AND consumed = 0",
+            (ch_id,),
+        )
+        if cur.rowcount != 1:
+            conn.rollback()
+            raise HTTPException(status_code=403, detail="Forensic purge confirmation token already consumed.")
+        conn.commit()
+    except HTTPException:
+        raise
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    # Fail-closed audit write BEFORE deleting any records
     try:
         _al.append_audit_event(
-            "FORENSIC_HISTORY_CLEARED",
+            "FORENSIC_HISTORY_PURGE_AUTHORIZED",
             {
-                "actor": str(_coe.get("username") or "COE"),
-                "verification_status_filter": verification_status or "ALL",
-                "deleted_count": int(deleted_count),
+                "actor": coe_user,
+                "challenge_id": ch_id,
+                "verification_status_filter": status_filter or "ALL",
             },
         )
-    except Exception:
-        pass
-    return {"status": "SUCCESS", "deleted": deleted_count}
+    except Exception as exc:
+        logger.exception("Audit append failed prior to forensic purge; aborting fail-closed: %s", exc)
+        raise HTTPException(
+            status_code=500,
+            detail="Audit log persistence failed; forensic purge aborted fail-closed.",
+        )
+
+    deleted_count = _fp_reg.clear_forensic_investigations(
+        verification_status=status_filter or None,
+        db_path=VAULT_DB_PATH,
+    )
+    return {"status": "SUCCESS", "deleted": deleted_count, "challenge_id": ch_id}
 
 
 _INVESTIGATION_ID_RE = re.compile(r"^INV-[A-F0-9]{12}$")
@@ -8630,8 +8772,8 @@ _SAFE_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,120}$")
 
 
 def _is_test_paper_preview_enabled() -> bool:
-    """Returns True only in non-production environments when ALLOW_TEST_PAPER_PREVIEW=1 is set (S12)."""
-    if (os.environ.get("SECURESTAMP_ENV") or "").strip().lower() == "production":
+    """Returns True only in explicit non-production environments when ALLOW_TEST_PAPER_PREVIEW=1 is set (S12, T1)."""
+    if _sec_cfg.is_production_mode():
         return False
     return os.environ.get("ALLOW_TEST_PAPER_PREVIEW", "0").strip() == "1"
 

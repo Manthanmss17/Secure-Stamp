@@ -243,9 +243,9 @@ class TestPhaseD1CriticalGaps(unittest.TestCase):
             })
             t_coe = server.create_role_token("coe_d1", "COE", token_version=1)
             client = TestClient(backend_main.app)
-            self.assertEqual(client.delete("/api/v1/forensics/.", headers={"Authorization": f"Bearer {t_coe}"}).status_code, 400)
+            self.assertIn(client.delete("/api/v1/forensics/.", headers={"Authorization": f"Bearer {t_coe}"}).status_code, (400, 403))
             self.assertEqual(client.delete("/api/v1/forensics/%2e", headers={"Authorization": f"Bearer {t_coe}"}).status_code, 400)
-            self.assertEqual(client.delete("/api/v1/forensics", headers={"Authorization": f"Bearer {t_coe}"}).status_code, 400)
+            self.assertEqual(client.delete("/api/v1/forensics", headers={"Authorization": f"Bearer {t_coe}"}).status_code, 403)
 
         with self.assertRaises(ValueError):
             glm_ocr.validate_glm_endpoint_url("http://127.0.0.1:6379")

@@ -706,11 +706,33 @@ export const api = {
     }
     return res.json();
   },
-  clearForensicHistory: async (verificationStatus = '', adminPassword = '') => {
+  clearForensicHistory: async (verificationStatus = '', coePassword = '') => {
+    const cleanPass = String(coePassword || '').trim();
+    if (!cleanPass) {
+      throw new Error('COE password re-entry is required to purge forensic investigation history.');
+    }
+    const chRes = await fetch(`${BASE}/api/v1/forensics/purge-challenge`, {
+      method: 'POST',
+      headers: coeAuthHeaders('', { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        password: cleanPass,
+        verification_status: String(verificationStatus || '').trim(),
+      }),
+    });
+    if (!chRes.ok) {
+      const err = await chRes.json().catch(() => ({ detail: chRes.statusText }));
+      throw new Error(err.detail || 'COE password verification failed for forensic purge');
+    }
+    const chData = await chRes.json();
     const qs = verificationStatus ? `?verification_status=${encodeURIComponent(verificationStatus)}` : '';
-    const res = await fetch(`${BASE}/api/forensics${qs}`, {
+    const res = await fetch(`${BASE}/api/v1/forensics${qs}`, {
       method: 'DELETE',
-      headers: coeAuthHeaders(adminPassword, { 'X-Confirm-Purge-All': 'CONFIRM_PURGE_ALL' }),
+      headers: coeAuthHeaders('', { 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        password: cleanPass,
+        confirmation_token: chData.confirmation_token,
+        verification_status: String(verificationStatus || '').trim(),
+      }),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ detail: res.statusText }));

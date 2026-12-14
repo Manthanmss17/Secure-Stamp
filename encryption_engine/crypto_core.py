@@ -70,25 +70,28 @@ PINNED_FIPS203_MLKEM768_KAT = {
 
 def require_audited_mlkem_backend() -> str:
     """
-    Fail closed in production if an audited constant-time ML-KEM backend (liboqs)
-    is unavailable. Non-constant-time kyber_py is allowed strictly for non-production
-    dev/test execution unless explicitly disallowed.
+    Fail closed in production-safe mode (including unset/empty/typoed SECURESTAMP_ENV)
+    if an audited constant-time ML-KEM backend (liboqs) is unavailable.
+    Pure-Python kyber_py fallback is allowed strictly when SECURESTAMP_ENV is explicitly
+    'development', 'dev', or 'test'.
     """
-    env_mode = (os.environ.get("SECURESTAMP_ENV") or "").strip().lower()
+    import security_config as _sec_cfg
+
+    env_mode = _sec_cfg.get_env_mode() or "unset"
     if _HAS_LIBOQS:
-        logger.info("ML-KEM-768 backend active: liboqs (constant_time=True, env=%s)", env_mode or "unspecified")
+        logger.info("ML-KEM-768 backend active: liboqs (constant_time=True, env=%s)", env_mode)
         return "liboqs"
-    if env_mode == "production":
+    if _sec_cfg.is_production_mode():
         raise RuntimeError(
             "FATAL (B1.1): Audited constant-time ML-KEM backend (liboqs / python-oqs) is required "
-            "in SECURESTAMP_ENV=production. Pure-Python kyber_py fallback is forbidden in production."
+            "unless SECURESTAMP_ENV is explicitly 'development' or 'test'. Pure-Python kyber_py fallback is forbidden in production."
         )
     allow_fallback = os.environ.get("ALLOW_UNAUDITED_KYBER_PY", "").strip() == "1" or env_mode in ("test", "development", "dev")
     if not allow_fallback:
         raise RuntimeError(
             "FATAL (B1.1): liboqs not installed and ALLOW_UNAUDITED_KYBER_PY=1 not set for non-production mode."
         )
-    logger.warning("ML-KEM-768 non-production fallback active: kyber_py (constant_time=False, env=%s)", env_mode or "dev")
+    logger.warning("ML-KEM-768 non-production fallback active: kyber_py (constant_time=False, env=%s)", env_mode)
     return "kyber_py"
 
 _ARGON2_MEMORY_COST = 65536
