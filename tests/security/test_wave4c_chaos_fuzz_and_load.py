@@ -201,11 +201,12 @@ class TestWave4cChaosFuzzAndLoad(unittest.TestCase):
             server._db_insert_print_job(job)
             server._db_set_system_control("EMERGENCY_PRINT_FREEZE", "true", "institute_admin")
 
-            client = TestClient(server.app)
+            from station_agent import api as station_api
+            st_client = TestClient(station_api.station_app)
             hdr = {"Authorization": f"Bearer {op_tok}"}
-            r_print = client.post("/api/v1/operator/jobs/JOB-CHAOS-1/print", json={"password": "StrongOpPass!2026"}, headers=hdr)
-            r_resume = client.post("/api/v1/operator/jobs/JOB-CHAOS-1/resume", json={"password": "StrongOpPass!2026", "batch_id": "B-1"}, headers=hdr)
-            r_reprint = client.post("/api/v1/operator/jobs/JOB-CHAOS-1/reprint-jammed", json={"password": "StrongOpPass!2026", "batch_id": "B-1", "copy_numbers": [1]}, headers=hdr)
+            r_print = st_client.post("/api/v1/operator/jobs/JOB-CHAOS-1/print", json={"password": "StrongOpPass!2026"}, headers=hdr)
+            r_resume = st_client.post("/api/v1/operator/jobs/JOB-CHAOS-1/resume", json={"password": "StrongOpPass!2026", "batch_id": "B-1"}, headers=hdr)
+            r_reprint = st_client.post("/api/v1/operator/jobs/JOB-CHAOS-1/reprint-jammed", json={"password": "StrongOpPass!2026", "batch_id": "B-1", "copy_numbers": [1]}, headers=hdr)
             self.assertEqual(r_print.status_code, 423)
             self.assertEqual(r_resume.status_code, 423)
             self.assertEqual(r_reprint.status_code, 423)

@@ -155,9 +155,11 @@ class TestPrintResilience(unittest.TestCase):
                 )
                 jid = r_prov.json()["job_id"]
 
+                from station_agent import api as station_api
+                station_client = TestClient(station_api.station_app)
                 with patch.object(paper_builder, "print_pdf_ram_silently", side_effect=spy_stream), \
                      patch.object(printer_health, "purge_printer_spooler", return_value={"purged": True, "cancelled_jobs": 0}):
-                    r_pr = client.post(
+                    r_pr = station_client.post(
                         f"/api/v1/operator/jobs/{jid}/print",
                         headers=op_hdr,
                         json={
@@ -279,10 +281,12 @@ class TestPrintResilience(unittest.TestCase):
                 )
                 jid = r_prov.json()["job_id"]
 
+                from station_agent import api as station_api
+                station_client = TestClient(station_api.station_app)
                 with patch.object(paper_builder, "print_pdf_ram_silently", side_effect=crash_after_3_copies), \
                      patch.object(printer_health, "purge_printer_spooler", return_value={"purged": True, "cancelled_jobs": 0}):
                     # Run 1 crashes at copy 3 -> returns 503 while leaving PRINTING_IN_PROGRESS + locked QIDs + batch_id
-                    r_crash = client.post(
+                    r_crash = station_client.post(
                         f"/api/v1/operator/jobs/{jid}/print",
                         headers=op_hdr,
                         json={"password": "pw123", "printer_name": "Canon PowerPrinter"},
@@ -306,7 +310,7 @@ class TestPrintResilience(unittest.TestCase):
                         (tampered_lock, jid),
                     )
                     conn.commit()
-                    r_tamper = client.post(
+                    r_tamper = station_client.post(
                         f"/api/v1/operator/jobs/{jid}/resume",
                         headers=op_hdr,
                         json={"password": "pw123", "copies_already_printed": 3, "printer_name": "Canon PowerPrinter"},
@@ -318,7 +322,7 @@ class TestPrintResilience(unittest.TestCase):
                     conn.commit()
                     conn.close()
 
-                    r_res = client.post(
+                    r_res = station_client.post(
                         f"/api/v1/operator/jobs/{jid}/resume",
                         headers=op_hdr,
                         json={"password": "pw123", "copies_already_printed": 3, "printer_name": "Canon PowerPrinter"},
@@ -337,14 +341,14 @@ class TestPrintResilience(unittest.TestCase):
 
                     # Jammed copy replacement strictly capped <= total_copies (10) + out-of-bounds rejection (> 3 or invalid copies_intact)
                     self.assertEqual(
-                        client.post(f"/api/v1/operator/jobs/{jid}/reprint-jammed", headers=op_hdr, json={"password": "pw123", "count": 5}).status_code,
+                        station_client.post(f"/api/v1/operator/jobs/{jid}/reprint-jammed", headers=op_hdr, json={"password": "pw123", "count": 5}).status_code,
                         400,
                     )
                     self.assertEqual(
-                        client.post(f"/api/v1/operator/jobs/{jid}/reprint-jammed", headers=op_hdr, json={"password": "pw123", "count": 1, "copies_intact": 10}).status_code,
+                        station_client.post(f"/api/v1/operator/jobs/{jid}/reprint-jammed", headers=op_hdr, json={"password": "pw123", "count": 1, "copies_intact": 10}).status_code,
                         400,
                     )
-                    r_jam = client.post(
+                    r_jam = station_client.post(
                         f"/api/v1/operator/jobs/{jid}/reprint-jammed",
                         headers=op_hdr,
                         json={"password": "pw123", "count": 1, "copies_intact": 9, "printer_name": "Canon PowerPrinter"},
@@ -356,12 +360,12 @@ class TestPrintResilience(unittest.TestCase):
                     self.assertEqual(r_jam.json()["total_copies"], 10)
 
                     # Emergency abort & DRAM flush routes
-                    r_abort = client.post(f"/api/v1/operator/jobs/{jid}/abort", headers=op_hdr)
+                    r_abort = station_client.post(f"/api/v1/operator/jobs/{jid}/abort", headers=op_hdr)
                     self.assertEqual(r_abort.status_code, 200)
                     self.assertEqual(r_abort.json()["status"], "ABORTED")
 
                     with patch.object(paper_builder, "send_printer_dram_flush_page", return_value={"flushed": True, "printer": "Canon PowerPrinter", "pages": 1}):
-                        r_fl = client.post("/api/v1/operator/printers/flush-dram", headers=op_hdr, json={"printer_name": "Canon PowerPrinter"})
+                        r_fl = station_client.post("/api/v1/operator/printers/flush-dram", headers=op_hdr, json={"printer_name": "Canon PowerPrinter"})
                         self.assertEqual(r_fl.status_code, 200)
                         self.assertTrue(r_fl.json()["flushed"])
 
@@ -562,6 +566,8 @@ class TestPrintResilience(unittest.TestCase):
                     kw["on_watchdog_event"] = wrapped_cb
                     return orig_on_wd(**kw)
 
+                from station_agent import api as station_api
+                station_client = TestClient(station_api.station_app)
                 with patch.object(printer_health, "RAM_WATCHDOG_PAUSE_MB", 768), \
                      patch.object(printer_health, "RAM_WATCHDOG_RESUME_MB", 1024), \
                      patch.object(printer_health, "RAM_WATCHDOG_POLL_SEC", 0.02), \
@@ -570,7 +576,7 @@ class TestPrintResilience(unittest.TestCase):
                      patch.object(printer_health, "stop_unnecessary_apps", side_effect=fake_stop), \
                      patch.object(paper_builder, "run_between_copy_ram_watchdog", side_effect=spy_wd), \
                      patch.object(paper_builder, "print_pdf_ram_silently", side_effect=fake_stream):
-                    res = client.post(
+                    res = station_client.post(
                         f"/api/v1/operator/jobs/{jid}/print",
                         headers=op_hdr,
                         json={"password": "pw123", "printer_name": "Canon WD Printer"},
@@ -731,6 +737,8 @@ class TestPrintResilience(unittest.TestCase):
                     },
                 ).json()["job_id"]
 
+                from station_agent import api as station_api
+                station_client = TestClient(station_api.station_app)
                 with patch.object(printer_health, "RAM_WATCHDOG_PAUSE_MB", 768), \
                      patch.object(printer_health, "RAM_WATCHDOG_RESUME_MB", 1024), \
                      patch.object(printer_health, "RAM_WATCHDOG_POLL_SEC", 0.02), \
@@ -738,7 +746,7 @@ class TestPrintResilience(unittest.TestCase):
                      patch.object(printer_health, "_query_memory_status", return_value=(520.0, 8192.0, 93.6)), \
                      patch.object(printer_health, "stop_unnecessary_apps", return_value={"stopped": [], "manual_required": []}), \
                      patch.object(paper_builder, "print_pdf_ram_silently", side_effect=timeout_spy_stream):
-                    r_to = client.post(
+                    r_to = station_client.post(
                         f"/api/v1/operator/jobs/{jid}/print",
                         headers=op_hdr,
                         json={"password": "pw123", "printer_name": "Canon TimeoutPrinter"},
@@ -757,7 +765,7 @@ class TestPrintResilience(unittest.TestCase):
                 # Deterministic /resume completes Copy 2 after operator frees RAM
                 with patch.object(printer_health, "_query_memory_status", return_value=(2048.0, 8192.0, 75.0)), \
                      patch.object(paper_builder, "print_pdf_ram_silently", side_effect=timeout_spy_stream):
-                    r_res = client.post(
+                    r_res = station_client.post(
                         f"/api/v1/operator/jobs/{jid}/resume",
                         headers=op_hdr,
                         json={"password": "pw123", "copies_already_printed": 1, "printer_name": "Canon TimeoutPrinter"},

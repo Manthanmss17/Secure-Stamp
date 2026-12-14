@@ -101,16 +101,20 @@ class TestPhaseD2HighMediumGaps(unittest.TestCase):
             })
             server._db_create_operator("op_cloud", "op_cloud", pw)
             op_tok = server.create_operator_token("op_cloud", "op_cloud", token_version=1)
-            client = TestClient(backend_main.app)
+            cloud_client = TestClient(backend_main.app)
+            from station_agent import api as station_api
+            station_client = TestClient(station_api.station_app)
             with patch.dict(os.environ, {"SECURESTAMP_DEPLOYMENT_MODE": "cloud"}, clear=False):
-                r_prn = client.get("/api/v1/operator/printers", headers={"Authorization": f"Bearer {op_tok}"})
-                r_rdy = client.get("/api/v1/operator/readiness", headers={"Authorization": f"Bearer {op_tok}"})
-                r_ram = client.post("/api/v1/operator/free-ram", json={}, headers={"Authorization": f"Bearer {op_tok}"})
-                r_fls = client.post("/api/v1/operator/printers/flush-dram", json={}, headers={"Authorization": f"Bearer {op_tok}"})
-                self.assertEqual(r_prn.status_code, 403)
-                self.assertEqual(r_rdy.status_code, 403)
-                self.assertEqual(r_ram.status_code, 403)
-                self.assertEqual(r_fls.status_code, 403)
+                # Cloud app does NOT mount or import station hardware routes at all (404)
+                self.assertEqual(cloud_client.get("/api/v1/operator/printers", headers={"Authorization": f"Bearer {op_tok}"}).status_code, 404)
+                self.assertEqual(cloud_client.get("/api/v1/operator/readiness", headers={"Authorization": f"Bearer {op_tok}"}).status_code, 404)
+                self.assertEqual(cloud_client.post("/api/v1/operator/free-ram", json={}, headers={"Authorization": f"Bearer {op_tok}"}).status_code, 404)
+                self.assertEqual(cloud_client.post("/api/v1/operator/printers/flush-dram", json={}, headers={"Authorization": f"Bearer {op_tok}"}).status_code, 404)
+                # Station app also refuses hardware routes if SECURESTAMP_DEPLOYMENT_MODE=cloud (403)
+                self.assertEqual(station_client.get("/api/v1/operator/printers", headers={"Authorization": f"Bearer {op_tok}"}).status_code, 403)
+                self.assertEqual(station_client.get("/api/v1/operator/readiness", headers={"Authorization": f"Bearer {op_tok}"}).status_code, 403)
+                self.assertEqual(station_client.post("/api/v1/operator/free-ram", json={}, headers={"Authorization": f"Bearer {op_tok}"}).status_code, 403)
+                self.assertEqual(station_client.post("/api/v1/operator/printers/flush-dram", json={}, headers={"Authorization": f"Bearer {op_tok}"}).status_code, 403)
 
     def test_b8_station_runner_enforces_freeze_and_wal_and_u9_authenticode(self):
         with isolated_storage_context() as tmpdir:

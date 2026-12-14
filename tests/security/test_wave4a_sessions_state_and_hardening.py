@@ -164,8 +164,11 @@ class TestWave4aSessionsStateAndHardening(unittest.TestCase):
                     "X-Station-Assertion": json.dumps({"station_id": canon_sid, "nonce": nonce, "sig_hex": sig_hex}),
                 }
 
+            from station_agent import api as station_api
+            st_client = TestClient(station_api.station_app)
+
             # Plain web client header blocked cleanly even with valid operator JWT
-            r_web = client.get(
+            r_web = st_client.get(
                 "/api/v1/operator/printers",
                 headers={"Authorization": f"Bearer {op_tok}", "X-Client-Target": "web"},
             )
@@ -173,19 +176,19 @@ class TestWave4aSessionsStateAndHardening(unittest.TestCase):
 
             # REQUIRE_STATION_IDENTITY=1 blocks missing assertion and static token, accepts Ed25519 challenge-response
             with patch.dict(os.environ, {"REQUIRE_STATION_IDENTITY": "1"}):
-                r_no_st = client.get(
+                r_no_st = st_client.get(
                     "/api/v1/operator/printers",
                     headers={"Authorization": f"Bearer {op_tok}"},
                 )
                 self.assertEqual(r_no_st.status_code, 403)
 
-                r_static_deny = client.get(
+                r_static_deny = st_client.get(
                     "/api/v1/operator/printers",
                     headers={"Authorization": f"Bearer {op_tok}", "X-Station-Token": st_token},
                 )
                 self.assertEqual(r_static_deny.status_code, 403)
 
-                r_ok_st = client.get(
+                r_ok_st = st_client.get(
                     "/api/v1/operator/printers",
                     headers=_signed_station_headers(),
                 )
@@ -209,9 +212,10 @@ class TestWave4aSessionsStateAndHardening(unittest.TestCase):
                 self.assertTrue(r_v4.json()["account_disabled"])
 
             # Persistent print progress survives RAM cache wipe
-            server._update_live_progress("JOB-PROG-1", status="PRINTING_IN_PROGRESS", copies_completed=2, copies_requested=5)
+            from station_agent import print_worker as _spw
+            _spw._update_live_progress("JOB-PROG-1", status="PRINTING_IN_PROGRESS", copies_completed=2, copies_requested=5)
             server._LIVE_PRINT_PROGRESS.clear()
-            loaded_prog = server._load_persisted_live_progress("JOB-PROG-1")
+            loaded_prog = _spw._load_persisted_live_progress("JOB-PROG-1")
             self.assertEqual(loaded_prog.get("copies_completed"), 2)
 
             # S12: Production disables preview even when ALLOW_TEST_PAPER_PREVIEW=1

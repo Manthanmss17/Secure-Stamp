@@ -261,11 +261,14 @@ class TestOperatorChecklist(unittest.TestCase):
                 self.assertEqual(r_prov.status_code, 200, r_prov.text)
                 job_id = r_prov.json()["job_id"]
 
+                from station_agent import api as station_api
+                station_client = TestClient(station_api.station_app)
+
                 # Unauthenticated / COE-only readiness check rejected for missing auth
-                self.assertEqual(TestClient(server.app).get("/api/v1/operator/readiness").status_code, 401)
+                self.assertEqual(station_client.get("/api/v1/operator/readiness").status_code, 401)
 
                 with patch.object(printer_health, "evaluate_station_readiness", return_value=healthy_report):
-                    r_ready = client.get(
+                    r_ready = station_client.get(
                         "/api/v1/operator/readiness?required_sheets=2&auto_clean_ram=true",
                         headers=op_hdr,
                     )
@@ -284,7 +287,7 @@ class TestOperatorChecklist(unittest.TestCase):
                 self.assertFalse(r_viol.json()["account_disabled"])
 
                 # Execute testing preview_only: MUST NOT mark job completed or PRINTED!
-                r_prev = client.post(
+                r_prev = station_client.post(
                     f"/api/v1/operator/jobs/{job_id}/print",
                     headers=op_hdr,
                     json={
@@ -311,7 +314,7 @@ class TestOperatorChecklist(unittest.TestCase):
 
                 # Subsequent real print on the same job MUST still succeed cleanly
                 with patch.object(paper_builder, "print_pdf_ram_silently", return_value={"method": "mock", "copies": 1}):
-                    r_print = client.post(
+                    r_print = station_client.post(
                         f"/api/v1/operator/jobs/{job_id}/print",
                         headers=op_hdr,
                         json={

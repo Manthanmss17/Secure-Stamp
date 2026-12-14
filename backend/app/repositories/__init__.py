@@ -1,1 +1,1 @@
-"""Repository layer modules for SecureStamp backend."""
+"""Database repository layer."""

@@ -19,6 +19,7 @@ from tests.offline_guard import enforce_offline_env, isolated_storage_context
 enforce_offline_env()
 
 from fastapi.testclient import TestClient  # noqa: E402
+import server as _srv  # noqa: E402
 from backend.app import main as backend_main  # noqa: E402
 from backend.app.ingestion import dedup, ocr, vault_writer  # noqa: E402
 from backend.app.workers import job_queue  # noqa: E402
@@ -37,17 +38,17 @@ class TestWave4bArchitectureAndAgent(unittest.TestCase):
         self.assertEqual(verify_route_auth.check_all_routes(), 0)
 
         with isolated_storage_context():
-            backend_main._legacy_server._ensure_rbac_sqlite_tables()
-            backend_main._legacy_server._db_upsert_institute_user({
+            _srv._ensure_rbac_sqlite_tables()
+            _srv._db_upsert_institute_user({
                 "username": "coe_v1",
                 "full_name": "COE V1",
                 "role": "COE",
                 "department_code": "EXAM_CELL",
-                "password_hash": backend_main._legacy_server.hash_operator_password("StrongCoePass!2026"),
+                "password_hash": _srv.hash_operator_password("StrongCoePass!2026"),
                 "is_active": True,
                 "token_version": 1,
             })
-            coe_tok = backend_main._legacy_server.create_role_token("coe_v1", "COE", token_version=1)
+            coe_tok = _srv.create_role_token("coe_v1", "COE", token_version=1)
             client = TestClient(backend_main.app)
 
             r_v1 = client.get("/api/v1/admin/operators", headers={"Authorization": f"Bearer {coe_tok}"})
@@ -137,23 +138,23 @@ class TestWave4bArchitectureAndAgent(unittest.TestCase):
     def test_background_worker_queue_and_idor(self):
         with isolated_storage_context() as tmpdir:
             db_path = os.path.join(tmpdir, "vault.db")
-            backend_main._legacy_server.VAULT_DB_PATH = db_path
-            backend_main._legacy_server._ensure_rbac_sqlite_tables()
-            backend_main._legacy_server._db_upsert_institute_user({
+            _srv.VAULT_DB_PATH = db_path
+            _srv._ensure_rbac_sqlite_tables()
+            _srv._db_upsert_institute_user({
                 "username": "t_owner",
                 "full_name": "Owner",
                 "role": "TEACHER",
                 "department_code": "IT",
-                "password_hash": backend_main._legacy_server.hash_operator_password("StrongTeacherPass!1"),
+                "password_hash": _srv.hash_operator_password("StrongTeacherPass!1"),
                 "is_active": True,
                 "token_version": 1,
             })
-            backend_main._legacy_server._db_upsert_institute_user({
+            _srv._db_upsert_institute_user({
                 "username": "t_other",
                 "full_name": "Other",
                 "role": "TEACHER",
                 "department_code": "IT",
-                "password_hash": backend_main._legacy_server.hash_operator_password("StrongTeacherPass!1"),
+                "password_hash": _srv.hash_operator_password("StrongTeacherPass!1"),
                 "is_active": True,
                 "token_version": 1,
             })
@@ -167,8 +168,8 @@ class TestWave4bArchitectureAndAgent(unittest.TestCase):
             tid = job_queue.submit_background_task("OCR", _job, 41, owner_username="t_owner", db_path=db_path)
             self.assertTrue(done_ev.wait(timeout=3.0))
 
-            tok_owner = backend_main._legacy_server.create_role_token("t_owner", "TEACHER", token_version=1)
-            tok_other = backend_main._legacy_server.create_role_token("t_other", "TEACHER", token_version=1)
+            tok_owner = _srv.create_role_token("t_owner", "TEACHER", token_version=1)
+            tok_other = _srv.create_role_token("t_other", "TEACHER", token_version=1)
             client = TestClient(backend_main.app)
 
             self.assertEqual(
@@ -177,6 +178,47 @@ class TestWave4bArchitectureAndAgent(unittest.TestCase):
             )
             r_ok = client.get(f"/api/v1/jobs/{tid}", headers={"Authorization": f"Bearer {tok_owner}"})
             self.assertEqual(r_ok.status_code, 200)
+
+    def test_cloud_station_isolation_and_no_hardware_imports(self):
+        import ast
+        import sys
+        from pathlib import Path
+        from station_agent import api as station_api
+
+        # 1. Static AST guarantee: NO file inside backend/ imports station_agent or edge_node
+        for py_file in Path("backend").rglob("*.py"):
+            tree = ast.parse(py_file.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top = alias.name.split(".")[0]
+                        self.assertNotIn(top, ("station_agent", "edge_node"), f"{py_file} imports {alias.name}")
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    top = node.module.split(".")[0]
+                    self.assertNotIn(top, ("station_agent", "edge_node"), f"{py_file} imports from {node.module}")
+
+        # 2. Cloud app returns 404 on every station hardware/printing route; station_app exposes them cleanly
+        cloud_client = TestClient(backend_main.app)
+        hw_checks = [
+            ("GET", "/api/v1/operator/printers"),
+            ("GET", "/api/v1/operator/readiness"),
+            ("POST", "/api/v1/operator/free-ram"),
+            ("POST", "/api/v1/operator/stop-apps"),
+            ("POST", "/api/v1/operator/printers/flush-dram"),
+            ("POST", "/api/v1/operator/jobs/JOB-X/preflight"),
+            ("POST", "/api/v1/operator/jobs/JOB-X/print"),
+            ("POST", "/api/v1/operator/jobs/JOB-X/resume"),
+            ("POST", "/api/v1/operator/jobs/JOB-X/reprint-jammed"),
+            ("POST", "/api/v1/operator/jobs/JOB-X/abort"),
+        ]
+        for method, path in hw_checks:
+            r_cloud = cloud_client.request(method, path)
+            self.assertEqual(r_cloud.status_code, 404, f"Expected 404 on cloud for {method} {path}, got {r_cloud.status_code}")
+
+        station_client = TestClient(station_api.station_app)
+        for method, path in hw_checks:
+            r_st = station_client.request(method, path)
+            self.assertEqual(r_st.status_code, 401, f"Expected 401 on station unauth for {method} {path}, got {r_st.status_code}")
 
 
 if __name__ == "__main__":

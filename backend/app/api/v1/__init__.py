@@ -5,7 +5,7 @@ Registers canonical /api/v1/... endpoints mirroring all legacy /admin/... and
 for one release.
 """
 
-from typing import Iterable, Tuple
+from typing import Tuple
 from fastapi import APIRouter
 from fastapi.routing import APIRoute
 
@@ -17,12 +17,14 @@ LEGACY_TO_V1_PREFIXES: Tuple[Tuple[str, str], ...] = (
 )
 
 
-def _iter_api_routes(routes_seq):
+def iter_api_routes(routes_seq):
     for route in routes_seq:
         if isinstance(route, APIRoute):
             yield route
+        elif hasattr(route, "original_router") and getattr(route, "original_router") is not None:
+            yield from iter_api_routes(route.original_router.routes)
         elif hasattr(route, "routes") and getattr(route, "routes"):
-            yield from _iter_api_routes(route.routes)
+            yield from iter_api_routes(route.routes)
 
 
 def mount_canonical_v1_mirrors(app) -> int:
@@ -30,7 +32,7 @@ def mount_canonical_v1_mirrors(app) -> int:
     Idempotently mirror any non-/api/v1 routes under /api/v1/... preserving the
     exact endpoint callable, HTTP methods, and Depends(...) security dependencies.
     """
-    snapshot = list(_iter_api_routes(app.routes))
+    snapshot = list(iter_api_routes(app.routes))
     existing = {
         (tuple(sorted(r.methods or ())), r.path)
         for r in snapshot

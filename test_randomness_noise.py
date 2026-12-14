@@ -160,7 +160,9 @@ def test_unbiased_randbelow_and_stratified_scrubbing():
         captured_seeds.append(s_buf)
         return s_buf, t_dict
 
+    from backend.app.services import entropy_selection as _es
     selection.harvest_and_validate_entropy = _spy_harvest
+    _es.harvest_and_validate_entropy = _spy_harvest
     try:
         with tempfile.TemporaryDirectory() as tmpdir:
             log_path = os.path.join(tmpdir, "sel_audit.jsonl")
@@ -198,6 +200,7 @@ def test_unbiased_randbelow_and_stratified_scrubbing():
             assert audit_log.verify_audit_log(log_path=log_path) is True
     finally:
         selection.harvest_and_validate_entropy = orig_harvest
+        _es.harvest_and_validate_entropy = orig_harvest
     print("  [PASS] Stratified Fisher-Yates exact quotas, zero duplicate QIDs, 3/3 master_seeds zeroed, audit_log verified")
 
 
@@ -230,7 +233,10 @@ def test_server_entropy_and_fail_closed_endpoint():
             def _failing_harvest(*_a, **_kw):
                 raise selection.NoiseHealthError("Simulated hardware clock freeze fault")
 
+            from backend.app.services import entropy_selection as _es
+            orig_es_harvest = _es.harvest_and_validate_entropy
             selection.harvest_and_validate_entropy = _failing_harvest
+            _es.harvest_and_validate_entropy = _failing_harvest
             try:
                 r_fail = client.get("/api/v1/entropy", headers=auth_hdr)
                 assert r_fail.status_code == 500, f"Expected 500 on NoiseHealthError, got {r_fail.status_code}"
@@ -241,6 +247,7 @@ def test_server_entropy_and_fail_closed_endpoint():
                 assert any(ev.get("event") == "NOISE_HEALTH_FAILED" for ev in events)
             finally:
                 selection.harvest_and_validate_entropy = orig_harvest
+                _es.harvest_and_validate_entropy = orig_es_harvest
                 audit_log.DEFAULT_AUDIT_LOG_PATH = orig_log_path
 
     print("  [PASS] GET /api/v1/entropy telemetry & fail-closed HTTP 500 + NOISE_HEALTH_FAILED audit alert verified")
@@ -352,16 +359,23 @@ def test_print_endpoint_noise_audit_and_fail_closed():
             op_hdrs = {"Authorization": f"Bearer {tok}"}
 
             # 1. Fail-closed HTTP 500 + NOISE_HEALTH_FAILED alert when [check Noise] fails
+            from station_agent import api as station_api
+            from backend.app.services import entropy_selection as _es
+            station_client = TestClient(station_api.station_app)
             orig_harvest = selection.harvest_and_validate_entropy
-            selection.harvest_and_validate_entropy = lambda *_a, **_kw: (_ for _ in ()).throw(selection.NoiseHealthError("Synthetic fault"))
+            orig_es = _es.harvest_and_validate_entropy
+            _boom = lambda *_a, **_kw: (_ for _ in ()).throw(selection.NoiseHealthError("Synthetic fault"))
+            selection.harvest_and_validate_entropy = _boom
+            _es.harvest_and_validate_entropy = _boom
             try:
-                r500 = client.post(f"/api/v1/operator/jobs/{job_id}/print", headers=op_hdrs, json={"password": "noise-pass-123"})
+                r500 = station_client.post(f"/api/v1/operator/jobs/{job_id}/print", headers=op_hdrs, json={"password": "noise-pass-123"})
                 assert r500.status_code == 500, f"Expected 500, got {r500.status_code}: {r500.text}"
             finally:
                 selection.harvest_and_validate_entropy = orig_harvest
+                _es.harvest_and_validate_entropy = orig_es
 
             # 2. Normal print succeeds & logs seed_commitment, noise_check='PASS', selected_qids
-            r200 = client.post(f"/api/v1/operator/jobs/{job_id}/print", headers=op_hdrs, json={"password": "noise-pass-123"})
+            r200 = station_client.post(f"/api/v1/operator/jobs/{job_id}/print", headers=op_hdrs, json={"password": "noise-pass-123"})
             assert r200.status_code == 200, r200.text
 
             with open(tmp_audit, "r", encoding="utf-8") as fh:

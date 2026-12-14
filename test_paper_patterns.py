@@ -648,7 +648,9 @@ class TestPaperPatternsVPPCOE(unittest.TestCase):
                 if os.path.exists(out_pdf_path):
                     os.remove(out_pdf_path)
 
-                r_pre = client.post(f"/api/v1/operator/jobs/{job_id}/preflight", headers=op_hdr, json={"password": "pw123"})
+                from station_agent import api as station_api
+                station_client = TestClient(station_api.station_app)
+                r_pre = station_client.post(f"/api/v1/operator/jobs/{job_id}/preflight", headers=op_hdr, json={"password": "pw123"})
                 self.assertEqual(r_pre.status_code, 200, r_pre.text)
                 pre_data = r_pre.json()
                 self.assertEqual(pre_data["job_id"], job_id)
@@ -667,11 +669,11 @@ class TestPaperPatternsVPPCOE(unittest.TestCase):
 
                 # 3. With zero short notes in vault, fail closed with HTTP 422
                 current_rows["data"] = list(only_long_rows)
-                r_pre_422 = client.post(f"/api/v1/operator/jobs/{job_id}/preflight", headers=op_hdr, json={"password": "pw123"})
+                r_pre_422 = station_client.post(f"/api/v1/operator/jobs/{job_id}/preflight", headers=op_hdr, json={"password": "pw123"})
                 self.assertEqual(r_pre_422.status_code, 422, r_pre_422.text)
                 self.assertIn("Insufficient Short Note questions", r_pre_422.text)
 
-                r_print_422 = client.post(
+                r_print_422 = station_client.post(
                     f"/api/v1/operator/jobs/{job_id}/print",
                     headers=op_hdr,
                     json={"password": "pw123", "preview_only": True},

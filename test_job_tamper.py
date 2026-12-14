@@ -355,8 +355,11 @@ def test_queue_job_tamper_and_rbac():
                 return res
             server._db_get_operator = _wrapped_get_op
 
+            from station_agent import api as station_api
+            station_client = TestClient(station_api.station_app)
+
             # Wrong password on print execution -> 401 and job stays pending
-            bad_print = client.post(
+            bad_print = station_client.post(
                 f"/api/v1/operator/jobs/{job_alpha['job_id']}/print",
                 headers=op_headers,
                 json={"password": "wrong-password"},
@@ -385,7 +388,7 @@ def test_queue_job_tamper_and_rbac():
                     conn3.close()
 
             # Operator can list available Windows printers
-            printers_res = client.get("/api/v1/operator/printers", headers=op_headers)
+            printers_res = station_client.get("/api/v1/operator/printers", headers=op_headers)
             assert printers_res.status_code == 200, f"Printers failed: {printers_res.text}"
             assert "printers" in printers_res.json()
 
@@ -401,7 +404,7 @@ def test_queue_job_tamper_and_rbac():
             before_pdfs = set(os.listdir(out_dir)) if os.path.exists(out_dir) else set()
             temp_pdfs_before = {f for f in os.listdir(tempfile.gettempdir()) if f.endswith(".pdf")}
             try:
-                ok_print = client.post(
+                ok_print = station_client.post(
                     f"/api/v1/operator/jobs/{job_alpha['job_id']}/print",
                     headers=op_headers,
                     json={"password": "secret-alpha", "printer_name": "Canon E470 series"},
@@ -431,7 +434,7 @@ def test_queue_job_tamper_and_rbac():
             print("  [PASS] In-RAM decrypt/PDF build/print succeeded, pdf_buffer zeroed, ZERO .pdf files written to disk")
 
             # Replay attempt on completed job -> HTTP 409 Conflict
-            replay_print = client.post(
+            replay_print = station_client.post(
                 f"/api/v1/operator/jobs/{job_alpha['job_id']}/print",
                 headers=op_headers,
                 json={"password": "secret-alpha"},
@@ -466,7 +469,7 @@ def test_queue_job_tamper_and_rbac():
             beta_login = client.post("/api/v1/operator/login", json={"username": "op_beta", "password": "secret-beta"})
             beta_headers = {"Authorization": f"Bearer {beta_login.json()['access_token']}"}
             assert len(client.get("/api/v1/operator/jobs", headers=beta_headers).json()["jobs"]) == 0
-            assert client.post(
+            assert station_client.post(
                 f"/api/v1/operator/jobs/{job_beta['job_id']}/print",
                 headers=beta_headers,
                 json={"password": "secret-beta"},

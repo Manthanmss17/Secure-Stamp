@@ -84,6 +84,8 @@ class TestInstituteAdminGovernance(unittest.TestCase):
             os.environ["ALLOW_TEST_PAPER_PREVIEW"] = "1"
             try:
                 client = TestClient(server.app)
+                from station_agent import api as station_api
+                station_client = TestClient(station_api.station_app)
                 ia_hdr = self._login_ia(client)
 
                 blocked_calls = [
@@ -94,8 +96,6 @@ class TestInstituteAdminGovernance(unittest.TestCase):
                     ("POST", "/api/v1/fetch-paper", {"json": {"subject": "General", "total_questions": 2}}),
                     ("GET", "/api/v1/supabase-vault/questions", {}),
                     ("POST", "/admin/print-jobs", {"json": {"assigned_operator": "op_x", "subject": "General", "total_questions": 2}}),
-                    ("POST", "/api/v1/operator/jobs/JOB-FAKE-1/preflight", {"json": {"password": "pw"}}),
-                    ("POST", "/api/v1/operator/jobs/JOB-FAKE-1/print", {"json": {"password": "pw"}}),
                     ("GET", "/api/v1/papers/preview-status", {}),
                     ("GET", "/api/v1/papers/JOB-FAKE-1/pdf", {}),
                     ("GET", "/api/v1/edge/latest-paper/JOB-FAKE-1", {}),
@@ -103,6 +103,12 @@ class TestInstituteAdminGovernance(unittest.TestCase):
                 for method, path, kwargs in blocked_calls:
                     res = client.request(method, path, headers=ia_hdr, **kwargs)
                     self.assertEqual(res.status_code, 403, f"Expected 403 for INSTITUTE_ADMIN on {method} {path}, got {res.status_code}: {res.text}")
+                for method, path, kwargs in [
+                    ("POST", "/api/v1/operator/jobs/JOB-FAKE-1/preflight", {"json": {"password": "pw"}}),
+                    ("POST", "/api/v1/operator/jobs/JOB-FAKE-1/print", {"json": {"password": "pw"}}),
+                ]:
+                    res_st = station_client.request(method, path, headers=ia_hdr, **kwargs)
+                    self.assertEqual(res_st.status_code, 403, f"Expected 403 on station for {method} {path}, got {res_st.status_code}")
             finally:
                 self._teardown_isolated_env(st)
 
@@ -231,9 +237,11 @@ class TestInstituteAdminGovernance(unittest.TestCase):
                 self.assertEqual(r_frz.status_code, 200)
                 self.assertTrue(r_frz.json()["emergency_print_freeze"]["enabled"])
 
-                self.assertEqual(client.post(f"/api/v1/operator/jobs/{jid}/print", headers=op_hdr, json={"password": "pw123"}).status_code, 423)
-                self.assertEqual(client.post(f"/api/v1/operator/jobs/{jid}/resume", headers=op_hdr, json={"password": "pw123", "copies_already_printed": 0}).status_code, 423)
-                self.assertEqual(client.post(f"/api/v1/operator/jobs/{jid}/reprint-jammed", headers=op_hdr, json={"password": "pw123", "count": 1}).status_code, 423)
+                from station_agent import api as station_api
+                station_client = TestClient(station_api.station_app)
+                self.assertEqual(station_client.post(f"/api/v1/operator/jobs/{jid}/print", headers=op_hdr, json={"password": "pw123"}).status_code, 423)
+                self.assertEqual(station_client.post(f"/api/v1/operator/jobs/{jid}/resume", headers=op_hdr, json={"password": "pw123", "copies_already_printed": 0}).status_code, 423)
+                self.assertEqual(station_client.post(f"/api/v1/operator/jobs/{jid}/reprint-jammed", headers=op_hdr, json={"password": "pw123", "count": 1}).status_code, 423)
 
                 # Lift freeze -> normal print resumes
                 r_lift = client.post(
@@ -245,7 +253,7 @@ class TestInstituteAdminGovernance(unittest.TestCase):
                 self.assertFalse(r_lift.json()["emergency_print_freeze"]["enabled"])
 
                 with patch.object(paper_builder, "print_pdf_ram_silently", return_value={"copies": 1, "aborted": False}):
-                    r_ok = client.post(
+                    r_ok = station_client.post(
                         f"/api/v1/operator/jobs/{jid}/print",
                         headers=op_hdr,
                         json={"password": "pw123", "printer_name": "Canon FreezeTest"},

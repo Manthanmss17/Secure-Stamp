@@ -7,13 +7,13 @@ from tests.offline_guard import enforce_offline_env, isolated_storage_context
 enforce_offline_env()
 
 from fastapi.testclient import TestClient  # noqa: E402
+import server as srv  # noqa: E402
 from backend.app import main as backend_main  # noqa: E402
 
 
 class TestApiIntegration(unittest.TestCase):
     def test_health_and_auth_session_lifecycle(self):
         with isolated_storage_context():
-            srv = backend_main._legacy_server
             srv._ensure_rbac_sqlite_tables()
             srv._db_upsert_institute_user({
                 "username": "coe_integ",

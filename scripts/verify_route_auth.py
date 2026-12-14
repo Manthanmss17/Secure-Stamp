@@ -1,8 +1,8 @@
 """
-Authorization CI gate (Section 5):
-Enumerates every APIRoute registered on the FastAPI app and asserts that every
-route outside the explicit public/health/auth allowlist carries an explicit
-server-side role/auth dependency.
+Authorization CI gate (Section 5 / T2):
+Enumerates every APIRoute across both the Cloud API (`backend.app.main:app`)
+and the Station Agent API (`station_agent.api:station_app`) including nested
+`_IncludedRouter` mirrors, asserting explicit auth/role dependencies.
 """
 
 import os
@@ -17,7 +17,8 @@ from tests.offline_guard import enforce_offline_env
 enforce_offline_env()
 
 from fastapi.routing import APIRoute  # noqa: E402
-import server  # noqa: E402
+from backend.app import main as backend_main  # noqa: E402
+from station_agent import api as station_api  # noqa: E402
 
 PUBLIC_ROUTE_ALLOWLIST = frozenset({
     ("GET", "/"),
@@ -46,15 +47,17 @@ def _iter_api_routes(routes_seq):
     for route in routes_seq:
         if isinstance(route, APIRoute):
             yield route
+        elif hasattr(route, "original_router") and getattr(route, "original_router") is not None:
+            yield from _iter_api_routes(route.original_router.routes)
         elif hasattr(route, "routes") and getattr(route, "routes"):
             yield from _iter_api_routes(route.routes)
 
 
-def check_all_routes() -> int:
+def _check_app_routes(app_obj, label: str):
     violations = []
     checked = 0
     seen_route_keys = set()
-    for route in _iter_api_routes(server.app.routes):
+    for route in _iter_api_routes(app_obj.routes):
         for method in sorted(route.methods or ()):
             if method in ("HEAD", "OPTIONS"):
                 continue
@@ -70,13 +73,26 @@ def check_all_routes() -> int:
                 for dep in (route.dependant.dependencies or [])
             }
             if not (dep_names & ALLOWED_AUTH_DEPENDENCY_NAMES):
-                violations.append((method, route.path, sorted(dep_names)))
+                violations.append((f"{label}:{method}", route.path, sorted(dep_names)))
+    return checked, violations
+
+
+def check_all_routes() -> int:
+    c_cloud, v_cloud = _check_app_routes(backend_main.app, "cloud")
+    c_station, v_station = _check_app_routes(station_api.station_app, "station")
+    violations = v_cloud + v_station
+    checked = c_cloud + c_station
 
     if violations:
-        for method, path, deps in violations:
-            print(f"[AUTH CI FAIL] {method} {path} lacks explicit role dependency (found: {deps})")
+        print(f"[AUTH CI FAIL] Found {len(violations)} unguarded routes:")
+        for m, p, deps in violations:
+            print(f"  - {m} {p} (deps={deps})")
         return 1
-    print(f"[AUTH CI OK] Verified explicit auth/role dependencies across all {checked} routes.")
+
+    print(
+        f"[AUTH CI OK] Verified explicit auth/role dependencies across all "
+        f"{checked} routes (cloud={c_cloud}, station={c_station})."
+    )
     return 0
 
 

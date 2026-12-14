@@ -1,0 +1,48 @@
+"""Compatibility re-export barrel for curriculum_db and jobs_blueprints_db."""
+
+from backend.app.core.schema import (  # noqa: F401
+    _DEFAULT_CURRICULUM_SUBJECTS,
+    _SEMESTER_ALIASES,
+    _SEMESTER_ORDER,
+    _SEMESTER_TO_YEAR,
+)
+from backend.app.repositories.curriculum_db import (  # noqa: F401
+    _assert_no_emergency_print_freeze,
+    _db_bulk_replace_subject_assignments,
+    _db_create_catalog_subject,
+    _db_create_subject_assignment,
+    _db_delete_catalog_subject,
+    _db_delete_department,
+    _db_delete_subject_assignment,
+    _db_get_system_control,
+    _db_list_catalog_subjects,
+    _db_list_departments,
+    _db_list_subject_assignments,
+    _db_set_system_control,
+    _db_upsert_department,
+    _enforce_teacher_subject_scope,
+    _normalize_semester_label,
+)
+from backend.app.repositories.jobs_blueprints_db import (  # noqa: F401
+    _attach_job_blueprint_fallback,
+    _cache_blueprint_locally,
+    _cache_job_locally,
+    _db_delete_custom_preset,
+    _db_get_pattern_by_id,
+    _db_get_print_job,
+    _db_get_subject_blueprint,
+    _db_insert_print_job,
+    _db_list_all_print_jobs,
+    _db_list_operator_jobs,
+    _db_list_presets,
+    _db_lock_job_for_printing,
+    _db_mark_print_job_completed,
+    _db_update_copies_confirmed,
+    _db_update_print_job_assignment,
+    _db_upsert_blueprint,
+    _deserialize_blueprint_row,
+    _deserialize_print_job,
+    load_persisted_live_progress,
+    resolve_job_blueprint,
+    sync_local_state_to_supabase,
+)
