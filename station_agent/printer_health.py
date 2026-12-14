@@ -305,6 +305,43 @@ def evaluate_mid_print_ram() -> Dict[str, Any]:
     }
 
 
+_AUTHENTICODE_CACHE: Dict[str, Optional[bool]] = {}
+
+
+def probe_authenticode_signed(exe_path: str) -> Optional[bool]:
+    """
+    Checks whether a Windows executable carries a valid Authenticode signature (U9).
+    Uses PowerShell Get-AuthenticodeSignature cached per exe_path on Windows;
+    returns None on non-Windows or missing paths.
+    """
+    clean_p = (exe_path or "").strip()
+    if not clean_p or not os.path.isfile(clean_p) or os.name != "nt":
+        return None
+    low_p = clean_p.lower()
+    if low_p in _AUTHENTICODE_CACHE:
+        return _AUTHENTICODE_CACHE[low_p]
+    try:
+        res = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                f"(Get-AuthenticodeSignature -FilePath '{clean_p.replace(chr(39), chr(39)*2)}').Status",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        ok = res.stdout.strip().lower() == "valid"
+        _AUTHENTICODE_CACHE[low_p] = ok
+        return ok
+    except Exception:
+        _AUTHENTICODE_CACHE[low_p] = None
+        return None
+
+
 def _enumerate_processes() -> List[Dict[str, Any]]:
     """Enumerates running processes (with exe path and parent PID telemetry when available)."""
     procs: List[Dict[str, Any]] = []
@@ -325,6 +362,7 @@ def _enumerate_processes() -> List[Dict[str, Any]]:
                     "ppid": ppid,
                     "name": name,
                     "exe_path": exe_path,
+                    "authenticode_verified": _AUTHENTICODE_CACHE.get(exe_path.lower()) if exe_path else None,
                     "memory_mb": round(rss_mb, 1),
                 })
             except Exception:

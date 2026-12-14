@@ -33,7 +33,7 @@ export default function EdgePrintDispatch({
   currentUser,
   vaultStats = null,
   defaultSubject = 'Data Mining & Analytics',
-  adminPassword = '1234',
+  adminPassword = '',
   onAdminPasswordChange = null,
   assignedOperator = '',
   onAssignedOperatorChange = null,

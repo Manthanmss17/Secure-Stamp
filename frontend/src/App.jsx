@@ -1288,7 +1288,7 @@ function LoginPage({ onLogin, theme, setTheme, serverOnline }) {
         activeSubject: scopedList[0]?.subject || '',
         classYear: scopedList[0]?.year || 'BE (Final Year)',
         semester: scopedList[0]?.semester || 'Sem VII',
-        pin: '1234',
+        pin: '',
       });
     } catch (err) {
       setTeacherToken('');
@@ -2019,14 +2019,7 @@ function TeacherSubmissionsTab({ teacherUser, addLog, refreshVault, onGoToSettin
 }
 
 export default function App() {
-  const [currentUser, setCurrentUser] = useState(() => {
-    try {
-      const saved = localStorage.getItem('securestamp_auth_user');
-      return saved ? JSON.parse(saved) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [currentUser, setCurrentUser] = useState(null);
 
   const [teacherTab, setTeacherTab] = useState('setting'); // 'setting' | 'blueprint' | 'submissions'
   const [activeTab, setActiveTab] = useState('submissions'); // admin tabs: submissions | vault | entropy | edge
@@ -2155,15 +2148,14 @@ export default function App() {
 
   const handleLogout = useCallback(() => {
     setCurrentUser(null);
-    localStorage.removeItem('securestamp_auth_user');
     api.logout().catch(() => {});
     toast('Logged out of session', { icon: '👋' });
     addLog('SYSTEM', 'User session terminated. Logged out.');
   }, [addLog]);
 
-  // Verify any restored session against backend /api/v1/auth/me (HttpOnly cookie + CSRF) (R-01 / R-02)
+  // Verify or hydrate session strictly from backend /api/v1/auth/me (HttpOnly cookie + CSRF) (R-01 / R-02)
   useEffect(() => {
-    if (!serverOnline || !currentUser) return;
+    if (!serverOnline) return;
     let cancelled = false;
     api.getMe()
       .then((me) => {
@@ -2175,19 +2167,29 @@ export default function App() {
           INSTITUTE_ADMIN: 'institute_admin',
         };
         const expectedUiRole = roleMap[me.role];
-        if (!expectedUiRole || expectedUiRole !== currentUser.role) {
+        if (!expectedUiRole) {
+          if (currentUser) handleLogout();
+          return;
+        }
+        if (!currentUser) {
+          setCurrentUser({
+            id: me.username,
+            name: me.full_name || me.username,
+            role: expectedUiRole,
+            dept: me.department_code || '',
+          });
+        } else if (expectedUiRole !== currentUser.role) {
           handleLogout();
         }
       })
       .catch(() => {
-        if (!cancelled) handleLogout();
+        if (!cancelled && currentUser) handleLogout();
       });
     return () => { cancelled = true; };
   }, [serverOnline, currentUser, handleLogout]);
 
   const handleLogin = (user) => {
     setCurrentUser(user);
-    localStorage.setItem('securestamp_auth_user', JSON.stringify(user));
     if (user.role === 'teacher') {
       setTeacherTab('setting');
     } else {
@@ -3107,7 +3109,7 @@ function IngestionTab({
   onVaultSuccess,
   onGoToBlueprint
 }) {
-  const [pin, setPin] = useState('1234');
+  const [pin, setPin] = useState('');
   const [paperFormatMode, setPaperFormatMode] = useState('theory'); // 'theory' (Descriptive) | 'mcq' (Objective)
   const [inputMode, setInputMode] = useState('files'); // 'files' (Multi-Page Upload) | 'text' (Quick Paste)
   // Logged-in Faculty's Institutional Course Allocation (Teaching Isolation)
@@ -7375,7 +7377,7 @@ function BlueprintTab({
         onChange={handlePatternUpdate}
         subject={subject}
         serverOnline={serverOnline}
-        adminPassword="1234"
+        adminPassword=""
         addLog={addLog}
         onPatternSaved={onPatternSaved}
         vaultStats={vaultStats}

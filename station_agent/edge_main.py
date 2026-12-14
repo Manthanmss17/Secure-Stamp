@@ -33,8 +33,28 @@ from . import paper_builder
 from . import printer_health
 from . import selection
 from . import station_keystore
+from . import wal_journal
 
 logger = logging.getLogger("edge_node.edge_main")
+
+
+def _assert_station_not_frozen(freeze_db_path: Optional[str] = None) -> None:
+    if (os.environ.get("EMERGENCY_PRINT_FREEZE") or "").strip().lower() in ("1", "true", "yes"):
+        raise RuntimeError("EMERGENCY_PRINT_FREEZE is active (HTTP 423): offline/station printing blocked.")
+    db_cand = freeze_db_path or os.environ.get("VAULT_DB_PATH", "").strip()
+    if db_cand and os.path.exists(db_cand):
+        import sqlite3
+        conn = sqlite3.connect(db_cand, timeout=10.0)
+        try:
+            row = conn.execute(
+                "SELECT control_value FROM system_controls WHERE control_key = 'EMERGENCY_PRINT_FREEZE'"
+            ).fetchone()
+            if row and str(row[0] or "").strip().lower() in ("1", "true", "yes"):
+                raise RuntimeError("EMERGENCY_PRINT_FREEZE is active (HTTP 423): offline/station printing blocked.")
+        except sqlite3.Error:
+            pass
+        finally:
+            conn.close()
 
 
 def run_print_station_job(
@@ -46,11 +66,17 @@ def run_print_station_job(
     vault_rows: list,
     printer_name: Optional[str] = None,
     allow_shared_queue: bool = False,
+    freeze_db_path: Optional[str] = None,
+    wal_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Execute a verified print job strictly in RAM -> Windows GDI without writing
     any PDF or plaintext question data to disk.
     """
+    _assert_station_not_frozen(freeze_db_path=freeze_db_path)
+    wj = wal_journal.WALJournal(wal_path=wal_path)
+    wj.assert_clean_or_reverified(operator_reverified=False)
+
     verified_job = job_verify.verify_job_dict(job_payload)
     readiness = printer_health.evaluate_station_readiness(
         printer_name=printer_name,
@@ -66,6 +92,14 @@ def run_print_station_job(
     )
     pdf_buf: Optional[bytearray] = None
     decrypted_questions = []
+    op_id = f"OP-{verified_job['job_id']}"
+    wj.begin_operation(
+        op_id,
+        job_id=verified_job["job_id"],
+        batch_id=str(verified_job.get("locked_batch_id") or verified_job["job_id"]),
+        copies_requested=int(verified_job.get("copies") or 1),
+        station_id=station_id,
+    )
     try:
         def _decrypt(row: Dict[str, Any]) -> str:
             if row.get("envelopes"):
@@ -94,6 +128,7 @@ def run_print_station_job(
             printer_name=printer_name,
             paper_size=str(verified_job.get("paper_size") or "A4"),
         )
+        wj.commit_operation(op_id, copies_confirmed=int(verified_job.get("copies") or 1))
         audit_emitter.emit_event(
             "EDGE_PRINT_SUCCESS",
             verified_job["job_id"],
@@ -113,7 +148,8 @@ def run_print_station_job(
             "selected_qids": selected_qids,
             "print_result": print_res,
         }
-    except Exception:
+    except Exception as exc:
+        wj.abort_operation(op_id, str(exc))
         if printer_name:
             try:
                 printer_health.purge_printer_spooler(printer_name)

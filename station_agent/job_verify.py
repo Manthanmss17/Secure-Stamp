@@ -82,19 +82,30 @@ def validate_job_time_bounds(job_dict: Dict[str, Any]) -> None:
 _validate_job_time_bounds = validate_job_time_bounds
 
 
-def verify_job_dict(job_dict: Dict[str, Any], signing_key: str = "") -> Dict[str, Any]:
-    """Verify an in-memory print job dict strictly and return it."""
+def verify_job_dict(
+    job_dict: Dict[str, Any],
+    signing_key: str = "",
+    *,
+    public_key_b64: str = "",
+) -> Dict[str, Any]:
+    """Verify an in-memory print job dict strictly via Ed25519 (public key or signing secret) and return it."""
     eff_key = (signing_key or os.environ.get("JOB_SIGNING_KEY", "")).strip()
-    if not eff_key:
-        raise JobVerificationError("FATAL: JOB_SIGNING_KEY is not configured. Refusing unauthenticated job execution.")
+    eff_pub = (public_key_b64 or os.environ.get("JOB_SIGNING_PUBLIC_KEY", "")).strip()
+    if not eff_key and not eff_pub:
+        raise JobVerificationError(
+            "FATAL: Neither JOB_SIGNING_PUBLIC_KEY nor JOB_SIGNING_KEY is configured. Refusing unauthenticated job execution."
+        )
 
     if not isinstance(job_dict, dict):
         raise JobVerificationError("Print job payload must be a dictionary.")
 
+    if job_dict.get("signature_alg") is not None and str(job_dict.get("signature_alg")).strip() != "Ed25519":
+        raise JobVerificationError(f"SECURITY VIOLATION: Unsupported signature_alg {job_dict.get('signature_alg')!r} (Ed25519 required).")
+
     if not job_dict.get("hmac") and not job_dict.get("signature"):
         raise JobVerificationError("SECURITY VIOLATION: Print job is missing Ed25519 signature.")
 
-    if not job_spec.verify_job_hmac(job_dict, eff_key):
+    if not job_spec.verify_job_hmac(job_dict, eff_key, public_key_b64=eff_pub):
         raise JobVerificationError(
             "SECURITY VIOLATION: Print job Ed25519 signature verification failed! Job payload tampered or invalid key."
         )
@@ -126,12 +137,12 @@ def verify_job_dict(job_dict: Dict[str, Any], signing_key: str = "") -> Dict[str
             job_dict["pattern_blueprint"] = bp_obj
             computed_hash = _ps.canonical_pattern_hash(bp_obj)
             signed_hash = str(job_dict.get("pattern_hash") or "").strip()
-            if signed_hash and not hmac.compare_digest(computed_hash, signed_hash):
+            if not signed_hash:
+                raise JobVerificationError("SECURITY VIOLATION: Blueprint attached without signed pattern_hash.")
+            if not hmac.compare_digest(computed_hash, signed_hash):
                 raise JobVerificationError(
                     f"SECURITY VIOLATION: pattern_hash mismatch (expected {signed_hash}, got {computed_hash})."
                 )
-            if not signed_hash:
-                job_dict["pattern_hash"] = computed_hash
             if not job_dict.get("pattern_id") and isinstance(bp_obj, dict) and bp_obj.get("pattern_id"):
                 job_dict["pattern_id"] = bp_obj["pattern_id"]
         except JobVerificationError:

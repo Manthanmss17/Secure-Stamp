@@ -92,9 +92,12 @@ def _audit_file_lock(log_path: str):
             elif _msvcrt is not None:
                 try:
                     lf.seek(0)
+                    lf.write(" ")
+                    lf.flush()
+                    lf.seek(0)
                     _msvcrt.locking(lf.fileno(), _msvcrt.LK_LOCK, 1)
-                except OSError:
-                    pass
+                except OSError as lock_exc:
+                    logger.warning("Windows audit lock note: %s", lock_exc)
             yield
         finally:
             try:
@@ -257,7 +260,26 @@ def append_audit_event(
         os.replace(tmp_anchor, anchor_path)
 
     _sync_audit_entry_to_supabase(entry)
+    _sync_head_anchor_to_supabase(anchor)
     return entry
+
+
+def _sync_head_anchor_to_supabase(anchor: Dict[str, Any]) -> None:
+    sb = _get_supabase_client()
+    if sb is None:
+        return
+    try:
+        sb.table("system_controls").upsert(
+            {
+                "control_key": "AUDIT_CHAIN_HEAD",
+                "control_value": json.dumps(anchor, sort_keys=True),
+                "updated_by": "AUDIT_LOG",
+                "updated_at": anchor.get("updated_at"),
+            },
+            on_conflict="control_key",
+        ).execute()
+    except Exception as exc:
+        logger.warning("Failed syncing signed AUDIT_CHAIN_HEAD anchor to Supabase: %s", exc)
 
 
 def has_seed_commitment(
@@ -365,21 +387,42 @@ def verify_audit_log(
         expected_prev = str(entry["entry_hash"])
 
     anchor_path = _head_anchor_path(target_path)
-    if os.path.exists(anchor_path):
+    if not os.path.exists(anchor_path):
+        raise ValueError(
+            f"Missing signed audit head anchor at '{anchor_path}' (fail-closed truncation protection)."
+        )
+    try:
+        with open(anchor_path, "r", encoding="utf-8") as afh:
+            anchor = json.load(afh)
+        exp_anchor_hmac = _compute_head_hmac(int(anchor["last_seq"]), str(anchor["last_entry_hash"]), key)
+        if not hmac.compare_digest(exp_anchor_hmac, str(anchor.get("head_hmac") or "")):
+            raise ValueError("Audit log head anchor HMAC mismatch!")
+        if int(anchor["last_seq"]) != len(entries) or not hmac.compare_digest(str(anchor["last_entry_hash"]), expected_prev):
+            raise ValueError(
+                f"Audit log tail truncation/fork detected: anchor expects seq={anchor['last_seq']}, log has {len(entries)} entries."
+            )
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"Corrupted audit head anchor: {exc}") from exc
+
+    sb = _get_supabase_client()
+    if sb is not None:
         try:
-            with open(anchor_path, "r", encoding="utf-8") as afh:
-                anchor = json.load(afh)
-            exp_anchor_hmac = _compute_head_hmac(int(anchor["last_seq"]), str(anchor["last_entry_hash"]), key)
-            if not hmac.compare_digest(exp_anchor_hmac, str(anchor.get("head_hmac") or "")):
-                raise ValueError("Audit log head anchor HMAC mismatch!")
-            if int(anchor["last_seq"]) != len(entries) or not hmac.compare_digest(str(anchor["last_entry_hash"]), expected_prev):
-                raise ValueError(
-                    f"Audit log tail truncation/fork detected: anchor expects seq={anchor['last_seq']}, log has {len(entries)} entries."
-                )
+            res = sb.table("system_controls").select("control_value").eq("control_key", "AUDIT_CHAIN_HEAD").limit(1).execute()
+            if res.data:
+                cloud_anchor = json.loads(res.data[0]["control_value"])
+                cloud_hmac = _compute_head_hmac(int(cloud_anchor["last_seq"]), str(cloud_anchor["last_entry_hash"]), key)
+                if not hmac.compare_digest(cloud_hmac, str(cloud_anchor.get("head_hmac") or "")):
+                    raise ValueError("External cloud AUDIT_CHAIN_HEAD HMAC mismatch!")
+                if int(cloud_anchor["last_seq"]) > len(entries):
+                    raise ValueError(
+                        f"Local audit log truncated relative to external cloud head (cloud seq={cloud_anchor['last_seq']}, local={len(entries)})."
+                    )
         except ValueError:
             raise
         except Exception as exc:
-            raise ValueError(f"Corrupted audit head anchor: {exc}") from exc
+            logger.warning("Cloud head anchor cross-check note: %s", exc)
 
     return True
 

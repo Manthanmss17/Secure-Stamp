@@ -5,7 +5,7 @@ import { api } from '../../lib/api';
 export default function PrintOperatorsTab({
   serverOnline,
   addLog,
-  adminPassword = '1234',
+  adminPassword = '',
   onAdminPasswordChange = null,
   onOperatorsLoaded = null,
   onAssignOperatorToEdge = null,
@@ -245,7 +245,7 @@ export default function PrintOperatorsTab({
               style={{ width: '100%', fontSize: 12.5, background: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: 8, padding: '7px 10px' }}
               value={effectiveAdminPwd}
               onChange={e => updateAdminPwd(e.target.value)}
-              placeholder="1234"
+              placeholder="Session authenticated"
             />
           </div>
           <button

@@ -4389,6 +4389,16 @@ def require_operator_auth_only(
             status_code=403,
             detail="Forbidden: Print Operator operations are desktop-only and blocked on web clients.",
         )
+
+    dep_mode = (os.environ.get("SECURESTAMP_DEPLOYMENT_MODE") or "").strip().lower()
+    if dep_mode == "cloud":
+        req_path = (request.url.path or "").lower()
+        hw_suffixes = ("/printers", "/readiness", "/stop-apps", "/free-ram", "/flush-dram", "/print", "/resume", "/reprint-jammed", "/abort")
+        if any(req_path.endswith(sfx) for sfx in hw_suffixes):
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: Station hardware and GDI printing endpoints are disabled in cloud deployment mode.",
+            )
     return actor
 
 
@@ -4418,6 +4428,16 @@ def require_operator(
             status_code=403,
             detail="Forbidden: Print Operator operations are desktop-only and blocked on web clients.",
         )
+
+    dep_mode = (os.environ.get("SECURESTAMP_DEPLOYMENT_MODE") or "").strip().lower()
+    if dep_mode == "cloud":
+        req_path = (request.url.path or "").lower()
+        hw_suffixes = ("/printers", "/readiness", "/stop-apps", "/free-ram", "/flush-dram", "/print", "/resume", "/reprint-jammed", "/abort")
+        if any(req_path.endswith(sfx) for sfx in hw_suffixes):
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: Station hardware and GDI printing endpoints are disabled in cloud deployment mode.",
+            )
 
     is_prod = (os.environ.get("SECURESTAMP_ENV") or "").strip().lower() == "production"
     require_station = is_prod or (os.environ.get("REQUIRE_STATION_IDENTITY", "").strip() == "1")

@@ -39,15 +39,32 @@ fn generate_launch_token() -> String {
         .collect()
 }
 
+fn resolve_sidecar_binary() -> Result<std::path::PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Failed resolving current exe: {e}"))?;
+    let exe_dir = exe.parent().ok_or_else(|| "Executable has no parent dir".to_string())?;
+    let candidates = [
+        exe_dir.join("binaries").join("station-agent.exe"),
+        exe_dir.join("binaries").join("station-agent"),
+        exe_dir.join("station-agent.exe"),
+        exe_dir.join("station-agent"),
+    ];
+    candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .ok_or_else(|| "Verified sidecar binary not found alongside Tauri executable".to_string())
+}
+
 fn main() {
     let launch_token = generate_launch_token();
-    let mut cmd = Command::new("station-agent");
-    cmd.env("STATION_IPC_SECRET", &launch_token)
-        .env("STATION_SIDECAR_PORT", "0")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
-
-    let mut child_opt = cmd.spawn().ok();
+    let mut child_opt: Option<Child> = None;
+    if let Ok(sidecar_bin) = resolve_sidecar_binary() {
+        let mut cmd = Command::new(sidecar_bin);
+        cmd.env("STATION_IPC_SECRET", &launch_token)
+            .env("STATION_SIDECAR_PORT", "0")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        child_opt = cmd.spawn().ok();
+    }
     let mut discovered_port: Option<u16> = None;
     if let Some(ref mut child) = child_opt {
         if let Some(stdout) = child.stdout.take() {

@@ -65,6 +65,13 @@ def _derive_ed25519_keypair(signing_key: str) -> Ed25519PrivateKey:
     return Ed25519PrivateKey.from_private_bytes(seed)
 
 
+def get_job_signing_public_key_b64(signing_key: str) -> str:
+    """Derives the base64 raw 32-byte Ed25519 public key for station-only verification."""
+    priv = _derive_ed25519_keypair(signing_key)
+    raw_pub = priv.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    return base64.b64encode(raw_pub).decode("ascii")
+
+
 def compute_selected_qids_lock_digest(lock_obj: Any) -> Optional[str]:
     if not isinstance(lock_obj, dict) or not lock_obj:
         return None
@@ -112,14 +119,38 @@ def compute_job_hmac(job_dict: Dict[str, Any], signing_key: str) -> str:
     return sig.hex()
 
 
-def verify_job_hmac(job_dict: Dict[str, Any], signing_key: str) -> bool:
+def verify_job_hmac(
+    job_dict: Dict[str, Any],
+    signing_key: str = "",
+    *,
+    public_key_b64: str = "",
+) -> bool:
     """
     Verifies the Ed25519 signature ('hmac' or 'signature' field) over canonical job fields
-    and ensures any attached pattern_blueprint / selected_qids_lock matches its signed digest.
+    using either asymmetric public_key_b64 (preferred on print stations) or JOB_SIGNING_KEY,
+    and ensures pattern_hash & selected_qids_lock match their signed digests.
     """
-    try:
-        priv = _derive_ed25519_keypair(signing_key)
-    except Exception:
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    sig_alg = job_dict.get("signature_alg")
+    if sig_alg is not None and str(sig_alg).strip() != "Ed25519":
+        return False
+
+    pub_key: Optional[Ed25519PublicKey] = None
+    eff_pub_b64 = (public_key_b64 or job_dict.get("signer_pubkey_b64") or "").strip()
+    if not signing_key and eff_pub_b64:
+        try:
+            pub_raw = base64.b64decode(eff_pub_b64, validate=True)
+            if len(pub_raw) == 32:
+                pub_key = Ed25519PublicKey.from_public_bytes(pub_raw)
+        except Exception:
+            return False
+    elif signing_key:
+        try:
+            pub_key = _derive_ed25519_keypair(signing_key).public_key()
+        except Exception:
+            return False
+    if pub_key is None:
         return False
 
     sig_hex = job_dict.get("hmac") or job_dict.get("signature")
@@ -157,7 +188,7 @@ def verify_job_hmac(job_dict: Dict[str, Any], signing_key: str) -> bool:
 
     if len(sig_bytes) == 64:
         try:
-            priv.public_key().verify(sig_bytes, canonical_bytes)
+            pub_key.verify(sig_bytes, canonical_bytes)
             return True
         except InvalidSignature:
             return False
