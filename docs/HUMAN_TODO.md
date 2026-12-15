@@ -33,23 +33,26 @@ Strict dependency-ordered checklist. Do **not** skip steps out of order. Items m
   3. Run `python -m unittest discover -s tests`, `scripts/verify_route_auth.py`, `scripts/verify_rls_schema.py`, and both `VITE_TARGET=web` and `VITE_TARGET=desktop` builds.
 - **Done when:** Clean clone on the final release tag installs from hashed lockfiles and passes every suite with exit code `0`.
 
-### Step 4 — Online Security Scanners, Digest Pinning & Hashed Lockfiles (**SCANNERS, PINS & LOCKFILES DONE IN `3393c40`/`b173ea6`/`11cb280`; DOCKER BUILD + TRIVY STILL NEEDED**)
-- **Prerequisite:** Step 3 passes; online CI runner or clean workstation with Docker/Trivy available.
+### Step 4 — Online Security Scanners, Digest Pinning, Container Build & Trivy Scan (**DONE FOR `pre-pilot` — RE-RUN ON CI RUNNER AFTER STEP 2 ROTATION**)
+- **Prerequisite:** Step 3 passes; Docker Engine / CI runner available.
 - **Evidence recorded on `pre-pilot`:**
-  - `pip-audit 2.10.1` (`0` vulns), `npm audit` (`0` vulns after `vite@8.4.0` + `source-map-js@1.3.0`), `bandit 1.9.4` (`0` High after MD5->SHA256 fix), `semgrep 1.189.0` (`0` Error after Sumatra printer validation), `ruff 0.17.7` (real `datetime` `F821` fixed), `gitleaks v8.30.1` (`6` retired test literals in history, `0` in `HEAD`), `trufflehog 3.100.1` (`0` verified secrets). Full report: [`docs/ONLINE_SCAN_REPORT.md`](ONLINE_SCAN_REPORT.md).
-  - `.github/workflows/ci.yml` Actions pinned by verified 40-char commit SHAs (`b173ea6`); `deploy/Dockerfile` & `deploy/docker-compose.yml` base images pinned by Registry v2 `@sha256:` digests; `requirements.lock.txt` (`68` packages) verified with `--require-hashes` on Windows and `67/67` non-Windows `manylinux_2_28_x86_64` wheels on Linux.
-- **Remaining Actions (Owner / CI Runner with Docker):**
-  1. Trigger `.github/workflows/ci.yml` on GitHub Actions (or run locally on Linux with Docker + Trivy installed) to execute `docker build -f deploy/Dockerfile -t securestamp-api:ci .`, verify non-root/read-only/healthcheck runtime behavior, and confirm `trivy image --severity HIGH,CRITICAL --exit-code 1` + CycloneDX SBOM generation pass with `0` High/Critical OS or package CVEs.
-  2. Re-run `gitleaks` / `trufflehog` after any Step 2 secret rotation or optional history rewrite.
-- **Done when:** CI pipeline (including `container-supply-chain` Docker build + `trivy` HIGH/CRITICAL gate + SBOM) completes green with exit code `0`.
+  - `pip-audit 2.10.1` (`0` vulns), `npm audit` (`0` vulns after `vite@8.4.0` + `source-map-js@1.3.0`), `bandit 1.9.4` (`0` High), `semgrep 1.189.0` (`0` Error), `ruff 0.17.7` clean, `gitleaks v8.30.1` (`6` retired historical fixtures, `0` in `HEAD`), `trufflehog 3.100.1` (`0` verified secrets). Report: [`docs/ONLINE_SCAN_REPORT.md`](ONLINE_SCAN_REPORT.md).
+  - `.github/workflows/ci.yml` Actions pinned by verified 40-char commit SHAs (`b173ea6`); `deploy/Dockerfile` & `deploy/docker-compose.yml` images pinned by Registry v2 `@sha256:` digests; `requirements.lock.txt` (`71` packages incl. `psycopg[binary]==3.3.9` + `psycopg-pool==3.3.3`) verified with `--require-hashes` on Windows and inside Debian 13 Linux container builds.
+  - **Container Build & Trivy (`D2–D4` Verified Locally on Docker 29.10.1):** `hadolint` exit `0`; hardened non-root `uid=10001`, `--read-only`, `--cap-drop ALL`, `no-new-privileges`, healthcheck healthy, `0` secrets in layers; `trivy 0.77.0` (`--ignore-unfixed --severity HIGH,CRITICAL --exit-code 1`) exited **`0`** (`0` Python CVEs, `0` Secrets, `0` fixable Debian CVEs; `78` unfixed upstream Debian 13.8 items documented; `257`-component CycloneDX SBOM generated). Report: [`docs/CONTAINER_SCAN_REPORT.md`](CONTAINER_SCAN_REPORT.md).
+- **Remaining Actions (After Step 2 Rotation / On Remote CI):**
+  1. Re-run `gitleaks` / `trufflehog` if optional `git filter-repo` history cleanup is executed in Step 2.
+  2. Confirm `.github/workflows/ci.yml` passes on your private GitHub runner after pushing `pre-pilot`.
+- **Done when:** CI pipeline passes with `0` unapproved High/Critical findings after Step 2 secret rotation.
 
-### Step 5 — Audited `liboqs` Native C Library + `liboqs-python` Wrapper Build
+### Step 5 — Audited `liboqs` Native C Library + `liboqs-python` Wrapper Build (**VERIFIED IN LINUX CONTAINER & LOCAL WINDOWS MSVC `pre-pilot`; REPLICATE ON TARGET PRINT STATION PC**)
 - **Prerequisite:** Step 4 complete; MSVC + CMake (Windows) or GCC + CMake (Debian container).
-- **Important Note:** **`liboqs` is a native C cryptographic library — NOT a plain `pip install liboqs==...` package.** You must compile `liboqs` from pinned source (`0.12.0`) or install a verified, checksummed prebuilt `oqs.dll` (`liboqs.so`) AND install the matching **`liboqs-python==0.12.0`** Python wrapper, following [`docs/RUNBOOK.md`](RUNBOOK.md) Section 7 step-by-step.
-- **Actions:**
-  1. Build/install `liboqs` `0.12.0` + `liboqs-python==0.12.0` after verifying archive SHA-256 checksums on one Windows print station PC and inside the cloud Docker image.
-  2. Boot both `backend.app.main:app` and `station_agent.api:station_app` with `SECURESTAMP_ENV=production` (and with `SECURESTAMP_ENV` unset) and verify startup log emits `[BOOT] ML-KEM-768 self-test PASS backend=liboqs constant_time=True kat=PASS`.
-- **Done when:** Both cloud API and Windows station boot cleanly in production mode using constant-time `liboqs` (no `kyber_py` fallback).
+- **Important Note:** **`liboqs` is a native C cryptographic library — NOT a plain `pip install liboqs==...` package.** Compile `liboqs` `0.12.0` (`sha256:df999915...`) and install matching **`liboqs-python==0.12.0`** (`sha256:9a92e781...`), following [`docs/RUNBOOK.md`](RUNBOOK.md) Section 7 step-by-step.
+- **Evidence recorded on `pre-pilot`:**
+  - **Container (`D2/D4`):** Boots with `SECURESTAMP_ENV` unset and logs `[BOOT] ML-KEM-768 self-test PASS backend=liboqs constant_time=True kat=PASS env=unset pk_len=1184 ct_len=1088`.
+  - **Windows x64 (`D5`):** Compiled `oqs.dll` (`2,613,248` B) with MSVC `19.44.35230.0` + CMake `4.4.4` and verified `mlkem_boot_self_test()` PASS with `SECURESTAMP_ENV` unset in a scratch venv (`OQS_INSTALL_PATH` set).
+- **Remaining Actions (Target Station Hardware):**
+  1. Replicate [`docs/RUNBOOK.md`](RUNBOOK.md) Section 7 on each physical exam-cell print station PC and confirm startup log emits `[BOOT] ML-KEM-768 self-test PASS backend=liboqs constant_time=True kat=PASS` in production mode.
+- **Done when:** Both production cloud API and every physical print station boot cleanly in production mode using constant-time `liboqs` (no `kyber_py` fallback).
 
 ### Step 6 — Staging Supabase Provisioning, RLS & Public-Signup Lockdown
 - **Prerequisite:** Step 5 verified; dedicated **staging** Supabase project (never run against production).
@@ -96,12 +99,12 @@ Strict dependency-ordered checklist. Do **not** skip steps out of order. Items m
 ### Step 10 — Hosting, TLS/Proxy, Persistent Postgres, Backups & Governance Readiness
 - **Prerequisite:** Steps 4–9 complete; owner answers resolved in [`docs/KEY_CUSTODY_AND_RECOVERY.md`](KEY_CUSTODY_AND_RECOVERY.md) and [`docs/HOSTING_AND_BACKUPS.md`](HOSTING_AND_BACKUPS.md).
 - **Actions:**
-  1. Provision **persistent managed PostgreSQL** (Render's container disk is ephemeral — `vault.db`, local logs, and keys are wiped on redeploy if not on persistent Postgres + cloud storage). Configure automated encrypted backups and run [`scripts/backup_vault.py`](../scripts/backup_vault.py) + [`scripts/restore_vault_check.py`](../scripts/restore_vault_check.py) end-to-end.
-  2. Configure TLS 1.2+ edge termination (`deploy/Caddyfile` or `deploy/nginx.conf` with HSTS + request size limits + rate limits) and run uvicorn with `--proxy-headers --forwarded-allow-ips=<PROXY_INTERNAL_IP_ONLY>` (and matching `TRUSTED_PROXY_IPS`). Verify untrusted spoofed `X-Forwarded-For` / `X-Forwarded-Proto` headers are ignored.
-  3. **[OWNER DECISION NEEDED]** Finalize **key custody & recovery plan** (COE succession/lockout, second approver quorum, optional Shamir 2-of-3 recovery, station loss rotation cadence) in [`docs/KEY_CUSTODY_AND_RECOVERY.md`](KEY_CUSTODY_AND_RECOVERY.md).
-  4. **[OWNER DECISION NEEDED]** Finalize **audit-log retention period and read/export access policy** (personal data fields: operator/faculty usernames, full names, IP/rate-limit records; restricted export to `COE` / `INSTITUTE_ADMIN`) and wire SIEM alerts (`429` bursts, `EMERGENCY_FREEZE_ENABLED`, `audit-logs/verify` mismatches, operator lockouts).
-  5. Complete an **incident-response tabletop** (Freeze -> Station revocation -> D1(B) re-wrap -> Lost printer) and train COE, Faculty, Operators, and Institute Admins (including mandatory human review for `PROBABLE_MATCH` forensics).
-- **Done when:** Restore drill verifies row counts & hash-chain heads, trusted-proxy TLS passes live header checks, monitoring alerts fire, and governance owners sign off.
+  1. Provision **persistent managed PostgreSQL 16** (`[OWNER DECISION NEEDED]` host — Render's container disk is ephemeral). Automated encrypted backups + verified restore drill (`scripts/backup_vault.py`, `scripts/restore_vault_check.py`) documented in [`docs/HOSTING_AND_BACKUPS.md`](HOSTING_AND_BACKUPS.md) (must use PostgreSQL 16 client matching `postgres:16-alpine`).
+  2. Configure TLS 1.2+ edge termination (`deploy/Caddyfile` or `deploy/nginx.conf` with HSTS + CSP + `limit_req_status 429` + request size limits) and run uvicorn with `--proxy-headers --forwarded-allow-ips=<PROXY_INTERNAL_IP_ONLY>` (and matching `TRUSTED_PROXY_IPS`). Verify untrusted spoofed `X-Forwarded-For` / `X-Forwarded-Proto` headers are ignored.
+  3. **[OWNER DECISION NEEDED]** Finalize real appointments for COE, 3 station approvers (`pilot-coe`, `pilot-approver-1`, `pilot-approver-2` are pilot-only), and 2-of-3 Shamir recovery custodians (`CUSTODIAN-A/B/C`) in [`docs/KEY_CUSTODY_AND_RECOVERY.md`](KEY_CUSTODY_AND_RECOVERY.md).
+  4. **[OWNER DECISION NEEDED]** Finalize **audit-log retention period** (`AUDIT_RETENTION_DAYS`); read/export restricted strictly to `COE` / `INSTITUTE_ADMIN`; wire SIEM alerts (`429` bursts, `EMERGENCY_FREEZE_ENABLED`, `audit-logs/verify` mismatches, operator lockouts).
+  5. Follow [`docs/FIRST_RUN_BOOTSTRAP.md`](FIRST_RUN_BOOTSTRAP.md) for initial admin/COE creation, first-login password change, and pre-go-live `scripts/list_accounts_report.py --fail-on-pilot` check ensuring **zero `PILOT-*` accounts remain** before any live exam. Complete an incident-response tabletop & staff training.
+- **Done when:** All `[OWNER DECISION NEEDED]` items are signed off, target DB restore drill matches counts & chain heads, monitoring alerts fire, and `--fail-on-pilot` exits `0` prior to live exams.
 
 ### Step 11 — Independent Re-Verification, External Pentest & Non-Exam Pilot
 - **Prerequisite:** Steps 1–10 complete (`Go` prerequisites met in [`docs/PILOT_READINESS.md`](PILOT_READINESS.md)).

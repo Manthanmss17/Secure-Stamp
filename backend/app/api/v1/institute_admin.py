@@ -288,6 +288,42 @@ def list_governance_users(_admin: Dict[str, Any] = Depends(require_institute_adm
     return {"status": "SUCCESS", "users": users, "total": len(users), **_get_cloud_sync_status()}
 
 
+@router.get("/api/v1/institute-admin/accounts-report")
+def accounts_inventory_report(_admin: Dict[str, Any] = Depends(require_institute_admin)):
+    """Read-only governance report flagging any remaining PILOT-* or bootstrap-default accounts."""
+    from scripts.list_accounts_report import is_default_bootstrap_name, is_pilot_username
+
+    users = _db_list_institute_users()
+    rows = []
+    pilot_count = 0
+    bootstrap_default_count = 0
+    for u in users:
+        uname = str(u.get("username") or "").strip().lower()
+        pilot_flag = is_pilot_username(uname)
+        boot_flag = is_default_bootstrap_name(uname)
+        if pilot_flag:
+            pilot_count += 1
+        if boot_flag:
+            bootstrap_default_count += 1
+        rows.append({
+            "username": uname,
+            "role": u.get("role"),
+            "is_active": bool(u.get("is_active", True)),
+            "must_change_password": bool(u.get("must_change_password", False)),
+            "created_at": u.get("created_at"),
+            "last_login": u.get("last_login"),
+            "is_pilot": pilot_flag,
+            "is_bootstrap_default_name": boot_flag,
+        })
+    return {
+        "status": "SUCCESS",
+        "total": len(rows),
+        "pilot_count": pilot_count,
+        "bootstrap_default_count": bootstrap_default_count,
+        "accounts": rows,
+    }
+
+
 @router.post("/api/v1/institute-admin/users")
 def provision_governance_user(
     req: ProvisionUserRequest,

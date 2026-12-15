@@ -159,6 +159,8 @@ def _ensure_rbac_sqlite_tables_unlocked(*, is_postgres: bool = False) -> None:
                 conn.execute(f"ALTER TABLE print_operators ADD COLUMN {col_name} TEXT NOT NULL DEFAULT ''")
         if "security_violations" not in existing_cols:
             conn.execute("ALTER TABLE print_operators ADD COLUMN security_violations INTEGER NOT NULL DEFAULT 0")
+        if "last_login" not in existing_cols:
+            conn.execute("ALTER TABLE print_operators ADD COLUMN last_login TEXT")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS print_jobs (
@@ -293,10 +295,17 @@ def _ensure_rbac_sqlite_tables_unlocked(*, is_postgres: bool = False) -> None:
                 access_valid_until TEXT,
                 token_version INTEGER NOT NULL DEFAULT 1,
                 created_by TEXT DEFAULT 'SYSTEM',
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                last_login TEXT,
+                must_change_password INTEGER NOT NULL DEFAULT 0
             )
             """
         )
+        iu_cols = {r[1] for r in conn.execute("PRAGMA table_info(institute_users)").fetchall()}
+        if "last_login" not in iu_cols:
+            conn.execute("ALTER TABLE institute_users ADD COLUMN last_login TEXT")
+        if "must_change_password" not in iu_cols:
+            conn.execute("ALTER TABLE institute_users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS departments (
@@ -506,6 +515,7 @@ def _ensure_rbac_sqlite_tables_unlocked(*, is_postgres: bool = False) -> None:
         # Bootstrap Institute Admin account ONLY if explicit strong credentials are provided
         ia_user = os.environ.get("INSTITUTE_ADMIN_USER", "institute_admin").strip().lower() or "institute_admin"
         ia_pwd = (os.environ.get("INSTITUTE_ADMIN_PASSWORD") or "").strip()
+        enforce_boot_change = 1 if os.environ.get("ENFORCE_BOOTSTRAP_PASSWORD_CHANGE", "").strip() == "1" else 0
         existing_ia = conn.execute(
             "SELECT user_id FROM institute_users WHERE username = ?",
             (ia_user,),
@@ -516,10 +526,11 @@ def _ensure_rbac_sqlite_tables_unlocked(*, is_postgres: bool = False) -> None:
                     """
                     INSERT INTO institute_users (
                         user_id, username, full_name, role, department_code, password_hash,
-                        is_active, access_valid_from, access_valid_until, token_version, created_by, created_at
-                    ) VALUES (?, ?, ?, 'INSTITUTE_ADMIN', 'INSTITUTE', ?, 1, NULL, NULL, 1, 'SYSTEM', ?)
+                        is_active, access_valid_from, access_valid_until, token_version, created_by, created_at,
+                        must_change_password
+                    ) VALUES (?, ?, ?, 'INSTITUTE_ADMIN', 'INSTITUTE', ?, 1, NULL, NULL, 1, 'SYSTEM', ?, ?)
                     """,
-                    (f"IA-{uuid.uuid4().hex[:8].upper()}", ia_user, "Institute Administrator", hash_operator_password(ia_pwd), now_iso),
+                    (f"IA-{uuid.uuid4().hex[:8].upper()}", ia_user, "Institute Administrator", hash_operator_password(ia_pwd), now_iso, enforce_boot_change),
                 )
             else:
                 logger.warning(
@@ -539,10 +550,11 @@ def _ensure_rbac_sqlite_tables_unlocked(*, is_postgres: bool = False) -> None:
                         """
                         INSERT INTO institute_users (
                             user_id, username, full_name, role, department_code, password_hash,
-                            is_active, access_valid_from, access_valid_until, token_version, created_by, created_at
-                        ) VALUES (?, ?, ?, 'COE', 'EXAM_CELL', ?, 1, NULL, NULL, 1, 'SYSTEM', ?)
+                            is_active, access_valid_from, access_valid_until, token_version, created_by, created_at,
+                            must_change_password
+                        ) VALUES (?, ?, ?, 'COE', 'EXAM_CELL', ?, 1, NULL, NULL, 1, 'SYSTEM', ?, ?)
                         """,
-                        (f"COE-{uuid.uuid4().hex[:8].upper()}", coe_user, "Controller of Examinations", hash_operator_password(coe_pwd), now_iso),
+                        (f"COE-{uuid.uuid4().hex[:8].upper()}", coe_user, "Controller of Examinations", hash_operator_password(coe_pwd), now_iso, enforce_boot_change),
                     )
                 else:
                     logger.warning("Ignoring weak/placeholder COE_BOOTSTRAP_PASSWORD during bootstrap.")

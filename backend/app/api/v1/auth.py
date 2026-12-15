@@ -87,6 +87,7 @@ from backend.app.core.schema import _ensure_rbac_sqlite_tables
 from backend.app.repositories.users_db import (
     _assert_no_conflicting_role,
     _db_approve_station,
+    _db_change_user_password,
     _db_create_operator,
     _db_deactivate_operator,
     _db_enroll_station_pubkey,
@@ -97,6 +98,7 @@ from backend.app.repositories.users_db import (
     _db_list_operators,
     _db_list_stations,
     _db_reactivate_operator,
+    _db_record_user_login,
     _db_rehash_user_password,
     _db_revoke_station,
     _db_upsert_institute_user,
@@ -193,6 +195,7 @@ def governance_portal_login(req: InstituteAuthLoginRequest, request: Request, re
             if req.expected_role and _canonical_role(req.expected_role) != "PRINT_OPERATOR":
                 raise HTTPException(status_code=403, detail="Role mismatch for this portal.")
             _clear_login_failures(request, uname)
+            _db_record_user_login(uname)
             if needs_password_rehash(op_hash):
                 _db_rehash_user_password(uname, req.password, update_operator=True, update_institute_user=False)
             tok = create_operator_token(uname, op.get("full_name", uname), token_version=1)
@@ -220,6 +223,7 @@ def governance_portal_login(req: InstituteAuthLoginRequest, request: Request, re
 
     _validate_user_access_window(u_row, token_claims=None)
     _clear_login_failures(request, uname)
+    _db_record_user_login(uname)
 
     token_role = "operator" if canon_role == "PRINT_OPERATOR" else canon_role
     if canon_role == "PRINT_OPERATOR":
@@ -329,6 +333,36 @@ def logout_authenticated_session(
     return {"status": "SUCCESS", "logged_out": True}
 
 
+@router.post("/api/v1/auth/change-password")
+def change_authenticated_password(
+    req: ChangePasswordRequest,
+    response: Response,
+    actor: Dict[str, Any] = Depends(require_authenticated_actor),
+):
+    """Verify current password, enforce strong >=12-char replacement, rotate Argon2id hash, and bump token_version."""
+    import audit_log as _al
+
+    uname = str(actor.get("username") or "").strip().lower()
+    u_row = _db_get_institute_user(uname)
+    op_row = rt.db_get_operator(uname) if u_row is None else None
+    stored_hash = (u_row or op_row or {}).get("password_hash") or ""
+    if not stored_hash or not verify_operator_password(req.current_password, stored_hash):
+        raise HTTPException(status_code=401, detail="Current password is incorrect.")
+    if _sec_cfg.is_weak_or_placeholder(req.new_password) or len(req.new_password.strip()) < 12:
+        raise HTTPException(status_code=400, detail="New password must be at least 12 characters and non-placeholder.")
+    if req.new_password == req.current_password:
+        raise HTTPException(status_code=400, detail="New password must differ from current password.")
+
+    new_hash = hash_operator_password(req.new_password)
+    new_ver = _db_change_user_password(uname, new_hash)
+    _clear_auth_cookies(response)
+    try:
+        _al.append_audit_event("USER_PASSWORD_CHANGED", {"actor": uname, "token_version": new_ver})
+    except Exception as exc:
+        logger.warning("Audit log warning on password change (%s): %s", uname, exc)
+    return {"status": "SUCCESS", "username": uname, "token_version": new_ver, "must_change_password": False}
+
+
 @router.post("/api/v1/operator/login")
 def operator_login(req: OperatorLoginRequest, request: Request, response: Response):
     """Authenticate a Print Operator with rate-limiting and transparent Argon2id rehash."""
@@ -345,6 +379,7 @@ def operator_login(req: OperatorLoginRequest, request: Request, response: Respon
         _record_login_failure(request, uname)
         raise HTTPException(status_code=401, detail="Invalid operator username or password.")
     _clear_login_failures(request, uname)
+    _db_record_user_login(uname)
     u_row = _db_get_institute_user(uname)
     tok_ver = 1
     if u_row is not None:

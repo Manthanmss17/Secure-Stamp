@@ -619,6 +619,8 @@ def _db_list_institute_users() -> List[Dict[str, Any]]:
             "token_version": int(row.get("token_version") or 1),
             "created_by": str(row.get("created_by") or "SYSTEM"),
             "created_at": str(row.get("created_at") or ""),
+            "last_login": row.get("last_login"),
+            "must_change_password": bool(row.get("must_change_password", False)),
             "security_violations": int(row.get("security_violations") or 0),
         }
 
@@ -667,6 +669,41 @@ def _db_list_institute_users() -> List[Dict[str, Any]]:
                 "security_violations": int(op.get("security_violations") or 0),
             })
     return list(by_uname.values())
+
+
+def _db_record_user_login(username: str) -> str:
+    """Persist UTC ISO timestamp of verified user/operator login without overwriting password hashes."""
+    _ensure_rbac_sqlite_tables()
+    uname = (username or "").strip().lower()
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    if not uname:
+        return now_iso
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
+    try:
+        conn.execute("UPDATE institute_users SET last_login = ? WHERE username = ?", (now_iso, uname))
+        conn.execute("UPDATE print_operators SET last_login = ? WHERE username = ?", (now_iso, uname))
+        conn.commit()
+    finally:
+        conn.close()
+    return now_iso
+
+
+def _db_change_user_password(username: str, new_password_hash: str) -> int:
+    """Rotate password hash, clear must_change_password flag, and bump token_version."""
+    _ensure_rbac_sqlite_tables()
+    uname = (username or "").strip().lower()
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
+    try:
+        conn.execute(
+            "UPDATE institute_users SET password_hash = ?, must_change_password = 0, token_version = COALESCE(token_version, 1) + 1 WHERE username = ?",
+            (new_password_hash, uname),
+        )
+        conn.execute("UPDATE print_operators SET password_hash = ? WHERE username = ?", (new_password_hash, uname))
+        row = conn.execute("SELECT token_version FROM institute_users WHERE username = ?", (uname,)).fetchone()
+        conn.commit()
+        return int(row[0] or 1) if row else 1
+    finally:
+        conn.close()
 
 
 def _db_rehash_user_password(
