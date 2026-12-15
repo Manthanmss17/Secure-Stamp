@@ -13,7 +13,30 @@ import uuid
 import shutil
 import sqlite3
 import datetime
+from contextlib import nullcontext
 from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    from backend.app.core.database import (
+        DB_OPERATIONAL_ERRORS as _DB_OPERATIONAL_ERRORS,
+        connect_sqlite as _db_connect_sqlite,
+        database_exists_or_postgres as _db_exists_or_pg,
+        get_postgres_pool as _db_get_pg_pool,
+    )
+except ImportError:
+    _DB_OPERATIONAL_ERRORS = (sqlite3.OperationalError,)
+
+    def _db_connect_sqlite(db_path: str, *, isolation_level: Optional[str] = "", row_factory: Any = None):
+        conn = sqlite3.connect(db_path, timeout=15.0, isolation_level=isolation_level)
+        if row_factory is not None:
+            conn.row_factory = row_factory
+        return conn
+
+    def _db_exists_or_pg(db_path: str) -> bool:
+        return bool(db_path) and os.path.exists(db_path)
+
+    def _db_get_pg_pool():
+        return None
 
 from .fingerprint_generator import (
     PAYLOAD_VERSION,
@@ -94,7 +117,13 @@ def _get_sb(db_path: Optional[str] = None):
 
 
 def ensure_fingerprint_sqlite_tables(db_path: str = DEFAULT_DB_PATH) -> None:
-    conn = sqlite3.connect(db_path)
+    _ensure_fingerprint_sqlite_tables_unlocked(db_path)
+
+
+def _ensure_fingerprint_sqlite_tables_unlocked(db_path: str = DEFAULT_DB_PATH) -> None:
+    conn = _db_connect_sqlite(db_path)
+    if _db_get_pg_pool() is not None:
+        conn.execute("SELECT pg_advisory_xact_lock(73910413)")
     try:
         conn.execute(
             """
@@ -279,7 +308,7 @@ def register_new_batch_fingerprint(
     }
 
     ensure_fingerprint_sqlite_tables(db_path)
-    conn = sqlite3.connect(db_path)
+    conn = _db_connect_sqlite(db_path)
     try:
         conn.execute(
             """
@@ -374,7 +403,7 @@ def get_batch_by_id(batch_id: str, db_path: str = DEFAULT_DB_PATH) -> Optional[D
         except Exception:
             pass
     ensure_fingerprint_sqlite_tables(db_path)
-    conn = sqlite3.connect(db_path)
+    conn = _db_connect_sqlite(db_path)
     conn.row_factory = sqlite3.Row
     try:
         r = conn.execute("SELECT * FROM print_batches WHERE batch_id = ? LIMIT 1", (batch_id,)).fetchone()
@@ -386,7 +415,7 @@ def get_batch_by_id(batch_id: str, db_path: str = DEFAULT_DB_PATH) -> Optional[D
 def get_active_or_failed_batch_for_job(job_id: str, db_path: str = DEFAULT_DB_PATH) -> Optional[Dict[str, Any]]:
     """Finds an uncompleted ('pending', 'printing', or 'failed') batch for retry reuse."""
     ensure_fingerprint_sqlite_tables(db_path)
-    conn = sqlite3.connect(db_path)
+    conn = _db_connect_sqlite(db_path)
     conn.row_factory = sqlite3.Row
     try:
         r = conn.execute(
@@ -423,7 +452,7 @@ def get_active_or_failed_batch_for_job(job_id: str, db_path: str = DEFAULT_DB_PA
 
 def get_fingerprint_by_id(fingerprint_id: str, db_path: str = DEFAULT_DB_PATH) -> Optional[Dict[str, Any]]:
     ensure_fingerprint_sqlite_tables(db_path)
-    conn = sqlite3.connect(db_path)
+    conn = _db_connect_sqlite(db_path)
     conn.row_factory = sqlite3.Row
     try:
         r = conn.execute(
@@ -452,7 +481,7 @@ def get_fingerprint_by_prefix(prefix_hex: str, db_path: str = DEFAULT_DB_PATH) -
     if len(clean) < 16 or not all(c in "0123456789abcdef" for c in clean):
         return None
     ensure_fingerprint_sqlite_tables(db_path)
-    conn = sqlite3.connect(db_path)
+    conn = _db_connect_sqlite(db_path)
     conn.row_factory = sqlite3.Row
     try:
         r = conn.execute(
@@ -498,7 +527,7 @@ def list_active_fingerprints(
     seen: set = set()
     results: List[Dict[str, Any]] = []
 
-    conn = sqlite3.connect(db_path)
+    conn = _db_connect_sqlite(db_path)
     conn.row_factory = sqlite3.Row
     try:
         sql = "SELECT * FROM document_fingerprints"
@@ -595,7 +624,7 @@ def _get_or_create_batch_for_print_locked(
                 "attempted_at": now_iso,
             }
             ensure_fingerprint_sqlite_tables(db_path)
-            conn = sqlite3.connect(db_path)
+            conn = _db_connect_sqlite(db_path)
             try:
                 conn.execute(
                     """
@@ -666,7 +695,7 @@ def update_fingerprint_pdf_hash(
 ) -> None:
     """Records the post-watermark finalized PDF SHA-256 on the registered fingerprint."""
     ensure_fingerprint_sqlite_tables(db_path)
-    conn = sqlite3.connect(db_path)
+    conn = _db_connect_sqlite(db_path)
     try:
         conn.execute(
             "UPDATE document_fingerprints SET pdf_sha256 = ? WHERE fingerprint_id = ?",
@@ -694,7 +723,7 @@ def set_fingerprint_status(
     if clean_status not in ("active", "revoked", "invalid"):
         raise ValueError("status must be 'active', 'revoked', or 'invalid'.")
     ensure_fingerprint_sqlite_tables(db_path)
-    conn = sqlite3.connect(db_path)
+    conn = _db_connect_sqlite(db_path)
     try:
         conn.execute(
             "UPDATE document_fingerprints SET status = ? WHERE fingerprint_id = ?",
@@ -725,7 +754,7 @@ def mark_batch_attempt_result(
     attempt_status = "completed" if success else "failed"
 
     ensure_fingerprint_sqlite_tables(db_path)
-    conn = sqlite3.connect(db_path)
+    conn = _db_connect_sqlite(db_path)
     try:
         if success:
             conn.execute(
@@ -798,13 +827,13 @@ def get_batch_with_job_details(
                 job_info = dict(res.data[0])
         except Exception:
             pass
-    if job_info is None and os.path.exists(db_path):
-        conn = sqlite3.connect(db_path)
+    if job_info is None and _db_exists_or_pg(db_path):
+        conn = _db_connect_sqlite(db_path)
         conn.row_factory = sqlite3.Row
         try:
             try:
                 r = conn.execute("SELECT * FROM print_jobs WHERE job_id = ? LIMIT 1", (job_id,)).fetchone()
-            except sqlite3.OperationalError:
+            except _DB_OPERATIONAL_ERRORS:
                 r = None
             if r:
                 job_info = dict(r)
@@ -820,7 +849,7 @@ def get_batch_with_job_details(
     attempts: List[Dict[str, Any]] = []
     if batch:
         ensure_fingerprint_sqlite_tables(db_path)
-        conn = sqlite3.connect(db_path)
+        conn = _db_connect_sqlite(db_path)
         conn.row_factory = sqlite3.Row
         try:
             rows = conn.execute(
@@ -841,7 +870,7 @@ def get_batch_with_job_details(
 
 def list_batches_and_fingerprints(limit: int = 100, db_path: str = DEFAULT_DB_PATH) -> List[Dict[str, Any]]:
     ensure_fingerprint_sqlite_tables(db_path)
-    conn = sqlite3.connect(db_path)
+    conn = _db_connect_sqlite(db_path)
     conn.row_factory = sqlite3.Row
     try:
         rows = conn.execute(
@@ -877,7 +906,7 @@ def save_forensic_investigation(
 ) -> None:
     """Persists investigation and layer evidence rows atomically without overwriting past investigations."""
     ensure_fingerprint_sqlite_tables(db_path)
-    conn = sqlite3.connect(db_path)
+    conn = _db_connect_sqlite(db_path)
     try:
         conn.execute(
             """
@@ -951,7 +980,7 @@ def get_forensic_investigation(
 ) -> Optional[Dict[str, Any]]:
     clean_id = validate_investigation_id(investigation_id)
     ensure_fingerprint_sqlite_tables(db_path)
-    conn = sqlite3.connect(db_path)
+    conn = _db_connect_sqlite(db_path)
     conn.row_factory = sqlite3.Row
     try:
         r = conn.execute(
@@ -997,7 +1026,7 @@ def list_forensic_investigations(
     db_path: str = DEFAULT_DB_PATH,
 ) -> List[Dict[str, Any]]:
     ensure_fingerprint_sqlite_tables(db_path)
-    conn = sqlite3.connect(db_path)
+    conn = _db_connect_sqlite(db_path)
     conn.row_factory = sqlite3.Row
     try:
         rows = conn.execute(
@@ -1077,7 +1106,7 @@ def delete_forensic_investigation(
     """Deletes a single forensic investigation record, its evidence rows, and stored upload artifact."""
     clean_id = validate_investigation_id(investigation_id)
     ensure_fingerprint_sqlite_tables(db_path)
-    conn = sqlite3.connect(db_path)
+    conn = _db_connect_sqlite(db_path)
     try:
         conn.execute("DELETE FROM forensic_evidence WHERE investigation_id = ?", (clean_id,))
         cur = conn.execute("DELETE FROM forensic_investigations WHERE investigation_id = ?", (clean_id,))
@@ -1105,7 +1134,7 @@ def clear_forensic_investigations(
     """Deletes forensic investigation history rows (all or matching verification_status)."""
     clean_status = (verification_status or "").strip() or None
     ensure_fingerprint_sqlite_tables(db_path)
-    conn = sqlite3.connect(db_path)
+    conn = _db_connect_sqlite(db_path)
     try:
         if clean_status:
             ids = [
@@ -1163,7 +1192,7 @@ def list_question_fingerprints_for_batch(
     ensure_fingerprint_sqlite_tables(db_path)
     seen: set = set()
     out: List[Dict[str, Any]] = []
-    conn = sqlite3.connect(db_path)
+    conn = _db_connect_sqlite(db_path)
     conn.row_factory = sqlite3.Row
     try:
         rows = conn.execute(
@@ -1224,7 +1253,7 @@ def get_or_create_question_fingerprints_for_batch(
         sb_rows: List[Dict[str, Any]] = []
 
         ensure_fingerprint_sqlite_tables(db_path)
-        conn = sqlite3.connect(db_path, isolation_level=None)
+        conn = _db_connect_sqlite(db_path, isolation_level=None)
         conn.row_factory = sqlite3.Row
         try:
             conn.execute("BEGIN IMMEDIATE")
@@ -1332,7 +1361,7 @@ def list_active_question_fingerprints(
     ensure_fingerprint_sqlite_tables(db_path)
     seen: set = set()
     results: List[Dict[str, Any]] = []
-    conn = sqlite3.connect(db_path)
+    conn = _db_connect_sqlite(db_path)
     conn.row_factory = sqlite3.Row
     try:
         sql = "SELECT * FROM question_fingerprints"
@@ -1371,7 +1400,7 @@ def get_question_fingerprint_by_id(
     db_path: str = DEFAULT_DB_PATH,
 ) -> Optional[Dict[str, Any]]:
     ensure_fingerprint_sqlite_tables(db_path)
-    conn = sqlite3.connect(db_path)
+    conn = _db_connect_sqlite(db_path)
     conn.row_factory = sqlite3.Row
     try:
         r = conn.execute(
@@ -1409,7 +1438,7 @@ def get_question_fingerprint_by_prefix(
     if len(clean) < 14 or not all(c in "0123456789abcdef" for c in clean):
         return None
     ensure_fingerprint_sqlite_tables(db_path)
-    conn = sqlite3.connect(db_path)
+    conn = _db_connect_sqlite(db_path)
     conn.row_factory = sqlite3.Row
     try:
         r = conn.execute(
@@ -1455,7 +1484,7 @@ def set_question_fingerprint_status(
     if clean_status not in ("active", "revoked", "invalid"):
         raise ValueError("status must be 'active', 'revoked', or 'invalid'.")
     ensure_fingerprint_sqlite_tables(db_path)
-    conn = sqlite3.connect(db_path)
+    conn = _db_connect_sqlite(db_path)
     try:
         conn.execute(
             "UPDATE question_fingerprints SET status = ? WHERE question_fingerprint_id = ?",

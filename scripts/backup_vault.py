@@ -57,6 +57,34 @@ def _sqlite_table_counts(db_path: str) -> Dict[str, int]:
         conn.close()
 
 
+def _postgres_table_counts_and_audit(pg_dsn: str) -> tuple[Dict[str, int], int, Optional[Dict[str, Any]]]:
+    import psycopg  # type: ignore
+
+    counts: Dict[str, int] = {}
+    pg_audit_entries = 0
+    pg_audit_head: Optional[Dict[str, Any]] = None
+    with psycopg.connect(pg_dsn) as conn:
+        tbls = [
+            row[0]
+            for row in conn.execute(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' ORDER BY table_name"
+            ).fetchall()
+        ]
+        for tbl in tbls:
+            quoted = '"' + str(tbl).replace('"', '""') + '"'
+            counts[str(tbl)] = int(conn.execute(f"SELECT COUNT(*) FROM {quoted}").fetchone()[0])
+        if "audit_logs" in counts:
+            pg_audit_entries = int(counts["audit_logs"])
+        if "system_controls" in counts:
+            row = conn.execute(
+                "SELECT control_value FROM system_controls WHERE control_key = 'AUDIT_CHAIN_HEAD' LIMIT 1"
+            ).fetchone()
+            if row and row[0]:
+                pg_audit_head = json.loads(row[0])
+    return counts, pg_audit_entries, pg_audit_head
+
+
 def create_encrypted_backup(
     *,
     output_path: str,
@@ -83,6 +111,11 @@ def create_encrypted_backup(
                     ["pg_dump", "--format=custom", "--file", str(dump_path), pg_dsn],
                     check=True,
                 )
+                table_counts, pg_audit_cnt, pg_head = _postgres_table_counts_and_audit(pg_dsn)
+                if pg_audit_cnt > 0 and audit_entries == 0:
+                    audit_entries = pg_audit_cnt
+                if pg_head is not None and audit_head is None:
+                    audit_head = pg_head
                 tf.add(dump_path, arcname="postgres_vault.dump")
             else:
                 src = sqlite3.connect(str(db_path))

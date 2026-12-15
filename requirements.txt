@@ -16,6 +16,8 @@ python-dotenv==1.2.4
 PyMuPDF==2.2; python_version >= "3.10"
 fpdf2==2.9.0
 pywin32==312; sys_platform == "win32"
+psycopg[binary]==3.3.9
+psycopg-pool==3.3.3
 qrcode[pil]==8.2
 reedsolo==1.7.0
 opencv-python==5.1.0.95

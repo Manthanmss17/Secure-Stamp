@@ -135,6 +135,14 @@ def get_last_entry_hash(log_path: Optional[str] = None) -> str:
     on unreadable or corrupted JSONL).
     """
     target_path = log_path or DEFAULT_AUDIT_LOG_PATH
+    pool = _get_pg_pool()
+    if pool is not None and log_path is None:
+        pg_res = verify_cloud_audit_logs(limit=10000)
+        if not pg_res.get("valid"):
+            raise ValueError(str(pg_res.get("detail") or "PostgreSQL audit log verification failed."))
+        if not os.path.exists(target_path):
+            return True
+
     if not os.path.exists(target_path):
         return GENESIS_HASH
     entries = _read_existing_entries(target_path)
@@ -200,6 +208,128 @@ def _sync_audit_entry_to_supabase(entry: Dict[str, Any]) -> None:
         logger.warning("Failed syncing audit event to Supabase public.audit_logs: %s", exc)
 
 
+def _get_pg_pool() -> Optional[Any]:
+    try:
+        from backend.app.core.database import get_postgres_pool
+        return get_postgres_pool()
+    except Exception:
+        return None
+
+
+def _ensure_pg_audit_tables(pg_conn: Any) -> None:
+    pg_conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS audit_logs (
+            id BIGSERIAL PRIMARY KEY,
+            seq INTEGER NOT NULL,
+            event_type TEXT NOT NULL,
+            job_id TEXT,
+            actor TEXT NOT NULL,
+            details TEXT NOT NULL,
+            entry_hash TEXT NOT NULL,
+            prev_hash TEXT NOT NULL,
+            entry_hmac TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    pg_conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS system_controls (
+            control_key TEXT PRIMARY KEY,
+            control_value TEXT NOT NULL,
+            updated_by TEXT DEFAULT 'SYSTEM',
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+
+
+def _pg_append_audit_event(
+    pool: Any,
+    event_type: str,
+    details: Dict[str, Any],
+    key: bytes,
+    target_path: str,
+) -> Dict[str, Any]:
+    job_id = details.get("job_id")
+    actor = details.get("user_id") or details.get("actor") or details.get("operator") or "SYSTEM"
+    with pool.connection() as pg_conn:
+        with pg_conn.transaction():
+            pg_conn.execute("SELECT pg_advisory_xact_lock(73910421)")
+            _ensure_pg_audit_tables(pg_conn)
+            tail = pg_conn.execute(
+                "SELECT seq, entry_hash FROM audit_logs ORDER BY seq DESC, id DESC LIMIT 1"
+            ).fetchone()
+            prev_hash = str(tail[1]) if tail else GENESIS_HASH
+            next_seq = (int(tail[0]) + 1) if tail else 1
+            timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            entry_core = {
+                "seq": next_seq,
+                "timestamp": timestamp,
+                "event": event_type,
+                "details": details,
+            }
+            entry_hash = _compute_entry_hash(prev_hash, entry_core)
+            entry = {
+                **entry_core,
+                "prev_hash": prev_hash,
+                "entry_hash": entry_hash,
+            }
+            entry["entry_hmac"] = _compute_entry_hmac(entry, key)
+            pg_conn.execute(
+                """
+                INSERT INTO audit_logs (
+                    seq, event_type, job_id, actor, details, entry_hash, prev_hash, entry_hmac, created_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    next_seq,
+                    event_type,
+                    str(job_id) if job_id else None,
+                    str(actor),
+                    json.dumps(details, sort_keys=True, ensure_ascii=False),
+                    entry_hash,
+                    prev_hash,
+                    entry["entry_hmac"],
+                    timestamp,
+                ),
+            )
+            anchor = {
+                "last_seq": next_seq,
+                "last_entry_hash": entry_hash,
+                "head_hmac": _compute_head_hmac(next_seq, entry_hash, key),
+                "updated_at": timestamp,
+            }
+            pg_conn.execute(
+                """
+                INSERT INTO system_controls (control_key, control_value, updated_by, updated_at)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (control_key) DO UPDATE SET
+                    control_value = EXCLUDED.control_value,
+                    updated_by = EXCLUDED.updated_by,
+                    updated_at = EXCLUDED.updated_at
+                """,
+                ("AUDIT_CHAIN_HEAD", json.dumps(anchor, sort_keys=True), "AUDIT_LOG", timestamp),
+            )
+            try:
+                with _audit_file_lock(target_path):
+                    existing = _read_existing_entries(target_path)
+                    if not existing or int(existing[-1].get("seq") or 0) == next_seq - 1:
+                        with open(target_path, "a", encoding="utf-8") as fh:
+                            fh.write(json.dumps(entry, sort_keys=True, ensure_ascii=False) + "\n")
+                            fh.flush()
+                        anchor_path = _head_anchor_path(target_path)
+                        tmp_anchor = f"{anchor_path}.tmp"
+                        with open(tmp_anchor, "w", encoding="utf-8") as afh:
+                            json.dump(anchor, afh, sort_keys=True, indent=2)
+                            afh.flush()
+                        os.replace(tmp_anchor, anchor_path)
+            except Exception as local_exc:
+                logger.debug("Local JSONL mirror skip under PostgreSQL mode: %s", local_exc)
+    return entry
+
+
 def append_audit_event(
     event_type: str,
     details: Dict[str, Any],
@@ -207,13 +337,18 @@ def append_audit_event(
 ) -> Dict[str, Any]:
     """
     Append a keyed HMAC-signed, hash-chained audit entry atomically (locked + fsync'd),
-    update the signed chain-head anchor, and mirror to Supabase ``public.audit_logs``.
+    update the signed chain-head anchor, and mirror to PostgreSQL / Supabase ``public.audit_logs``.
     """
     target_path = log_path or DEFAULT_AUDIT_LOG_PATH
     if not isinstance(details, dict):
         details = {"raw": str(details)}
 
     key = _get_audit_hmac_key()
+    pool = _get_pg_pool()
+    if pool is not None and log_path is None:
+        entry = _pg_append_audit_event(pool, event_type, details, key, target_path)
+        _sync_audit_entry_to_supabase(entry)
+        return entry
     with _audit_file_lock(target_path):
         existing = _read_existing_entries(target_path)
         prev_hash = str(existing[-1]["entry_hash"]) if existing else GENESIS_HASH
@@ -312,6 +447,21 @@ def has_seed_commitment(
         except Exception as exc:
             raise RuntimeError(f"Failed inspecting local audit log for seed replay guard: {exc}") from exc
 
+    pool = _get_pg_pool()
+    if pool is not None:
+        try:
+            with pool.connection() as pg_conn:
+                _ensure_pg_audit_tables(pg_conn)
+                rows = pg_conn.execute(
+                    "SELECT details FROM audit_logs ORDER BY seq DESC LIMIT 5000"
+                ).fetchall()
+                for (det_raw,) in rows:
+                    det = json.loads(det_raw) if isinstance(det_raw, str) else det_raw
+                    if isinstance(det, dict) and str(det.get("seed_commitment") or "").strip().lower() == target:
+                        return True
+        except Exception as exc:
+            logger.warning("PostgreSQL seed_commitment check note: %s", exc)
+
     sb = _get_supabase_client()
     if sb is not None:
         try:
@@ -349,6 +499,14 @@ def verify_audit_log(
     signed head-anchor (detects modification, deletion, reordering, and truncation).
     """
     target_path = log_path or DEFAULT_AUDIT_LOG_PATH
+    pool = _get_pg_pool()
+    if pool is not None and log_path is None:
+        pg_res = verify_cloud_audit_logs(limit=10000)
+        if not pg_res.get("valid"):
+            raise ValueError(str(pg_res.get("detail") or "PostgreSQL audit log verification failed."))
+        if not os.path.exists(target_path):
+            return True
+
     if not os.path.exists(target_path):
         if fail_on_missing:
             raise ValueError(f"Audit log file missing at '{target_path}' (fail-closed).")
@@ -429,9 +587,66 @@ def verify_audit_log(
 
 def verify_cloud_audit_logs(limit: int = 1000) -> Dict[str, Any]:
     """
-    Verify hash-chain links and keyed entry HMACs across Supabase ``public.audit_logs``.
+    Verify hash-chain links and keyed entry HMACs across PostgreSQL or Supabase ``public.audit_logs``.
     Returns dict with ``checked``, ``valid``, ``broken_index``, and ``detail``.
     """
+    pool = _get_pg_pool()
+    if pool is not None:
+        key = _get_audit_hmac_key()
+        with pool.connection() as pg_conn:
+            _ensure_pg_audit_tables(pg_conn)
+            rows = pg_conn.execute(
+                "SELECT seq, event_type, details, entry_hash, prev_hash, entry_hmac, created_at FROM audit_logs ORDER BY seq ASC, id ASC LIMIT %s",
+                (int(limit),),
+            ).fetchall()
+            head_row = pg_conn.execute(
+                "SELECT control_value FROM system_controls WHERE control_key = 'AUDIT_CHAIN_HEAD' LIMIT 1"
+            ).fetchone()
+        if not rows:
+            return {"checked": True, "valid": True, "total_entries": 0, "broken_index": None, "detail": "Postgres audit_logs empty"}
+        expected_prev = GENESIS_HASH
+        for idx, r in enumerate(rows, start=1):
+            seq_val, ev_type, det_raw, e_hash, p_hash, e_hmac, ts_val = r
+            if int(seq_val) != idx or not hmac.compare_digest(str(p_hash or ""), expected_prev):
+                return {
+                    "checked": True,
+                    "valid": False,
+                    "total_entries": len(rows),
+                    "broken_index": idx,
+                    "detail": f"Postgres audit chain broken at seq {idx}: prev_hash/seq mismatch.",
+                }
+            det = json.loads(det_raw) if isinstance(det_raw, str) else (det_raw or {})
+            core = {"seq": int(seq_val), "timestamp": str(ts_val), "event": str(ev_type), "details": det}
+            if not hmac.compare_digest(_compute_entry_hash(expected_prev, core), str(e_hash or "")):
+                return {
+                    "checked": True,
+                    "valid": False,
+                    "total_entries": len(rows),
+                    "broken_index": idx,
+                    "detail": f"Postgres audit tampered at seq {idx}: entry_hash mismatch.",
+                }
+            exp_hmac = _compute_entry_hmac({**core, "prev_hash": expected_prev, "entry_hash": str(e_hash)}, key)
+            if not hmac.compare_digest(exp_hmac, str(e_hmac or "")):
+                return {
+                    "checked": True,
+                    "valid": False,
+                    "total_entries": len(rows),
+                    "broken_index": idx,
+                    "detail": f"Postgres audit tampered at seq {idx}: entry_hmac mismatch.",
+                }
+            expected_prev = str(e_hash)
+        if head_row and head_row[0]:
+            try:
+                anchor = json.loads(head_row[0])
+                exp_head_hmac = _compute_head_hmac(int(anchor["last_seq"]), str(anchor["last_entry_hash"]), key)
+                if not hmac.compare_digest(exp_head_hmac, str(anchor.get("head_hmac") or "")):
+                    return {"checked": True, "valid": False, "total_entries": len(rows), "broken_index": len(rows), "detail": "Postgres AUDIT_CHAIN_HEAD HMAC mismatch."}
+                if int(anchor["last_seq"]) != len(rows) or not hmac.compare_digest(str(anchor["last_entry_hash"]), expected_prev):
+                    return {"checked": True, "valid": False, "total_entries": len(rows), "broken_index": len(rows), "detail": "Postgres AUDIT_CHAIN_HEAD truncation/fork detected."}
+            except Exception as exc:
+                return {"checked": True, "valid": False, "total_entries": len(rows), "broken_index": len(rows), "detail": f"Postgres AUDIT_CHAIN_HEAD invalid: {exc}"}
+        return {"checked": True, "valid": True, "total_entries": len(rows), "broken_index": None, "detail": f"Postgres audit_logs verified ({len(rows)} entries)"}
+
     sb = _get_supabase_client()
     if sb is None:
         return {"checked": False, "valid": True, "total_entries": 0, "broken_index": None, "detail": "Offline/no Supabase configured"}
@@ -496,8 +711,37 @@ def verify_cloud_audit_logs(limit: int = 1000) -> Dict[str, Any]:
 
 def fetch_cloud_audit_logs(limit: int = 100) -> Tuple[List[Dict[str, Any]], str, Optional[str]]:
     """
-    Fetches audit logs from Supabase ``public.audit_logs`` first, with local JSONL fallback.
+    Fetches audit logs from PostgreSQL / Supabase ``public.audit_logs`` first, with local JSONL fallback.
     """
+    pool = _get_pg_pool()
+    if pool is not None:
+        try:
+            with pool.connection() as pg_conn:
+                _ensure_pg_audit_tables(pg_conn)
+                rows = pg_conn.execute(
+                    "SELECT id, seq, event_type, job_id, actor, details, entry_hash, prev_hash, entry_hmac, created_at FROM audit_logs ORDER BY seq DESC, id DESC LIMIT %s",
+                    (int(limit),),
+                ).fetchall()
+            normalized = []
+            for r in rows:
+                det_raw = r[5]
+                det = json.loads(det_raw) if isinstance(det_raw, str) else (det_raw if isinstance(det_raw, dict) else {})
+                normalized.append({
+                    "id": r[0],
+                    "seq": r[1],
+                    "event": r[2] or "EVENT",
+                    "job_id": r[3],
+                    "actor": r[4],
+                    "details": det,
+                    "entry_hash": r[6] or "",
+                    "prev_hash": r[7] or "",
+                    "entry_hmac": r[8] or "",
+                    "timestamp": r[9] or "",
+                })
+            return normalized, "postgresql", None
+        except Exception as exc:
+            logger.warning("Failed reading PostgreSQL audit_logs: %s", exc)
+
     sb = _get_supabase_client()
     if sb is not None:
         try:

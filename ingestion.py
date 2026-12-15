@@ -21,6 +21,11 @@ import sys
 import gc
 import json
 import sqlite3
+from backend.app.core.database import (
+    connect_sqlite as _db_connect_sqlite,
+    database_exists_or_postgres as _db_exists_or_pg,
+    get_postgres_pool as _db_get_pg_pool,
+)
 import datetime
 import base64
 import io
@@ -107,9 +112,9 @@ def _load_recipient_public_keys(recipient_pks: Optional[Dict[str, bytes]] = None
         except Exception:
             pass
 
-    if not out and os.path.exists(VAULT_DB_PATH):
+    if not out and _db_exists_or_pg(VAULT_DB_PATH):
         try:
-            conn = sqlite3.connect(VAULT_DB_PATH)
+            conn = _db_connect_sqlite(VAULT_DB_PATH)
             conn.row_factory = sqlite3.Row
             tbls = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             if "print_stations" in tbls:
@@ -138,8 +143,14 @@ def _load_recipient_public_keys(recipient_pks: Optional[Dict[str, bytes]] = None
 
 
 def init_vault_db(clear_existing: bool = False):
-    """Initializes SQLite vault database storing ML-KEM-768 ciphertexts and faculty submission metadata."""
-    conn = sqlite3.connect(VAULT_DB_PATH)
+    """Initializes SQLite/PostgreSQL vault database storing ML-KEM-768 ciphertexts and faculty submission metadata."""
+    _init_vault_db_unlocked(clear_existing=clear_existing)
+
+
+def _init_vault_db_unlocked(clear_existing: bool = False):
+    conn = _db_connect_sqlite(VAULT_DB_PATH)
+    if _db_get_pg_pool() is not None:
+        conn.execute("SELECT pg_advisory_xact_lock(73910412)")
     cursor = conn.cursor()
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS questions (
@@ -231,7 +242,7 @@ def init_vault_db(clear_existing: bool = False):
 
 def save_paper_blueprint(subject: str, blueprint: Dict[str, Any]):
     """Stores the examination blueprint/pattern (sections, difficulty distribution) for a subject."""
-    conn = sqlite3.connect(VAULT_DB_PATH, timeout=15.0)
+    conn = _db_connect_sqlite(VAULT_DB_PATH)
     try:
         cursor = conn.cursor()
         cursor.execute("""
@@ -292,9 +303,9 @@ def save_paper_blueprint(subject: str, blueprint: Dict[str, Any]):
 
 def get_paper_blueprint(subject: str) -> Optional[Dict[str, Any]]:
     """Retrieves the active paper blueprint for a subject, or None if not set."""
-    if not os.path.exists(VAULT_DB_PATH):
+    if not _db_exists_or_pg(VAULT_DB_PATH):
         return None
-    conn = sqlite3.connect(VAULT_DB_PATH, timeout=15.0)
+    conn = _db_connect_sqlite(VAULT_DB_PATH)
     try:
         cursor = conn.cursor()
         cursor.execute("""
@@ -1425,7 +1436,7 @@ def encrypt_and_vault_question(
     }
     payload_json = json.dumps(payload_dict, ensure_ascii=False)
 
-    conn = sqlite3.connect(VAULT_DB_PATH)
+    conn = _db_connect_sqlite(VAULT_DB_PATH)
     cursor = conn.cursor()
     created_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
     max_row = cursor.execute("SELECT COALESCE(MAX(qid), 0) FROM questions").fetchone()
@@ -1899,10 +1910,10 @@ def vault_confirmed_questions(
 def get_teacher_submissions(teacher_id: str) -> List[Dict[str, Any]]:
     """Returns the list of paper batches vaulted by this specific teacher. Isolated from other teachers."""
     init_vault_db()
-    conn = sqlite3.connect(VAULT_DB_PATH)
+    conn = _db_connect_sqlite(VAULT_DB_PATH)
     cursor = conn.cursor()
     cursor.execute("""
-        SELECT subject, author_id, author_name, department, COUNT(*) as count, SUM(marks) as total_marks, MIN(created_at) as submitted_at
+        SELECT subject, author_id, MAX(author_name) AS author_name, MAX(department) AS department, COUNT(*) as count, SUM(marks) as total_marks, MIN(created_at) as submitted_at
         FROM encrypted_questions
         WHERE author_id = ?
         GROUP BY subject, author_id
@@ -1933,16 +1944,16 @@ def get_all_faculty_submissions() -> List[Dict[str, Any]]:
     Used exclusively by the Controller of Examinations (COE) to audit who submitted what.
     """
     init_vault_db()
-    conn = sqlite3.connect(VAULT_DB_PATH)
+    conn = _db_connect_sqlite(VAULT_DB_PATH)
     cursor = conn.cursor()
     cursor.execute("PRAGMA table_info(encrypted_questions)")
     cols = [r[1] for r in cursor.fetchall()]
     has_year = "class_year" in cols
     has_sem = "semester" in cols
     
-    select_cols = "subject, author_id, author_name, department, "
-    select_cols += "class_year, " if has_year else "'BE' as class_year, "
-    select_cols += "semester, " if has_sem else "'Semester VII' as semester, "
+    select_cols = "subject, author_id, MAX(author_name) AS author_name, department, "
+    select_cols += "MAX(class_year) AS class_year, " if has_year else "'BE' as class_year, "
+    select_cols += "MAX(semester) AS semester, " if has_sem else "'Semester VII' as semester, "
     select_cols += "COUNT(*) as count, SUM(marks) as total_marks, MIN(created_at) as submitted_at"
 
     cursor.execute(f"""

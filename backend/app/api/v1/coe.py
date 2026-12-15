@@ -33,7 +33,7 @@ import job_spec as _job_spec_mod
 import pattern_schema as _pattern_schema
 import security_config as _sec_cfg
 from backend.app.core import runtime as rt
-from backend.app.core.database import check_database_readiness, connect_sqlite
+from backend.app.core.database import check_database_readiness, connect_sqlite, database_exists_or_postgres
 from backend.app.workers.job_queue import get_background_task_status
 
 logger = rt.logger
@@ -261,8 +261,8 @@ def fetch_paper(request: PaperFetchRequest, _rbac: Any = Depends(require_coe_or_
 
         # Prefer Supabase when configured & populated; otherwise query local vault.db
         quota_rows = _sb_rows_to_tuples(request.subject, strict_subject=True)
-        if not quota_rows and os.path.exists(rt.VAULT_DB_PATH):
-            conn = sqlite3.connect(rt.VAULT_DB_PATH)
+        if not quota_rows and database_exists_or_postgres(rt.VAULT_DB_PATH):
+            conn = connect_sqlite(rt.VAULT_DB_PATH)
             cursor = conn.cursor()
             subj_norm = request.subject.strip().lower()
             q_sql = """
@@ -344,8 +344,8 @@ def fetch_paper(request: PaperFetchRequest, _rbac: Any = Depends(require_coe_or_
         active_diff = f"Quota (E:{quota['easy']}/M:{quota['medium']}/H:{quota['hard']})"
     else:
         rows: List[Tuple] = []
-        if os.path.exists(rt.VAULT_DB_PATH):
-            conn = sqlite3.connect(rt.VAULT_DB_PATH)
+        if database_exists_or_postgres(rt.VAULT_DB_PATH):
+            conn = connect_sqlite(rt.VAULT_DB_PATH)
             cursor = conn.cursor()
 
             # Dynamic fallback: find matching subject in vault (case-insensitive)
@@ -577,9 +577,9 @@ def vault_stats(_rbac: Any = Depends(require_coe_or_teacher)):
     total = 0
     subjects: List[str] = []
 
-    if os.path.exists(rt.VAULT_DB_PATH):
+    if database_exists_or_postgres(rt.VAULT_DB_PATH):
         try:
-            conn = sqlite3.connect(rt.VAULT_DB_PATH)
+            conn = connect_sqlite(rt.VAULT_DB_PATH)
             cursor = conn.cursor()
 
             cursor.execute("PRAGMA table_info(encrypted_questions)")
@@ -962,9 +962,9 @@ def get_vault_topics(
             logger.warning("Supabase topics query failed: %s", e)
 
     # 2. Local SQLite vault.db
-    if os.path.exists(rt.VAULT_DB_PATH):
+    if database_exists_or_postgres(rt.VAULT_DB_PATH):
         try:
-            conn = sqlite3.connect(rt.VAULT_DB_PATH)
+            conn = connect_sqlite(rt.VAULT_DB_PATH)
             cur = conn.cursor()
             cur.execute("SELECT DISTINCT topic FROM encrypted_questions WHERE topic IS NOT NULL AND TRIM(topic) != ''")
             for r in cur.fetchall():

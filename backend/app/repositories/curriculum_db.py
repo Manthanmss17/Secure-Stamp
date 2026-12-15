@@ -33,7 +33,7 @@ import job_spec as _job_spec_mod
 import pattern_schema as _pattern_schema
 import security_config as _sec_cfg
 from backend.app.core import runtime as rt
-from backend.app.core.database import check_database_readiness, connect_sqlite
+from backend.app.core.database import DB_INTEGRITY_ERRORS, check_database_readiness, connect_sqlite
 from backend.app.workers.job_queue import get_background_task_status
 
 logger = rt.logger
@@ -72,7 +72,7 @@ def _db_list_departments() -> List[Dict[str, Any]]:
             res = sb.table("departments").select("*").order("dept_code").execute()
             rows = [dict(r) for r in (res.data or [])]
             if rows:
-                conn = sqlite3.connect(rt.VAULT_DB_PATH)
+                conn = connect_sqlite(rt.VAULT_DB_PATH)
                 try:
                     for r in rows:
                         conn.execute(
@@ -87,7 +87,7 @@ def _db_list_departments() -> List[Dict[str, Any]]:
             if _is_missing_table_error(e):
                 rt._RBAC_SUPABASE_TABLES_MISSING["departments"] = True
 
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
         return [
@@ -107,7 +107,7 @@ def _db_upsert_department(dept_code: str, dept_name: str, is_active: bool = True
         "is_active": bool(is_active),
         "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         conn.execute(
             "INSERT OR REPLACE INTO departments (dept_code, dept_name, is_active, created_at) VALUES (?, ?, ?, ?)",
@@ -130,7 +130,7 @@ def _db_upsert_department(dept_code: str, dept_name: str, is_active: bool = True
 def _db_delete_department(dept_code: str) -> bool:
     _ensure_rbac_sqlite_tables()
     code = dept_code.strip().upper()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         cur = conn.execute("DELETE FROM departments WHERE dept_code = ?", (code,))
         conn.commit()
@@ -165,7 +165,7 @@ def _db_list_subject_assignments(username: Optional[str] = None) -> List[Dict[st
             if _is_missing_table_error(e):
                 rt._RBAC_SUPABASE_TABLES_MISSING["teacher_subject_assignments"] = True
 
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
         if uname:
@@ -198,7 +198,7 @@ def _db_create_subject_assignment(
         "is_active": True,
         "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         conn.execute(
             """
@@ -225,7 +225,7 @@ def _db_create_subject_assignment(
 def _db_delete_subject_assignment(assignment_id: str) -> bool:
     _ensure_rbac_sqlite_tables()
     aid = assignment_id.strip()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         cur = conn.execute("DELETE FROM teacher_subject_assignments WHERE id = ?", (aid,))
         conn.commit()
@@ -275,7 +275,7 @@ def _db_list_catalog_subjects(
                 rt._RBAC_SUPABASE_TABLES_MISSING["department_subjects"] = True
 
     if rows is None:
-        conn = sqlite3.connect(rt.VAULT_DB_PATH)
+        conn = connect_sqlite(rt.VAULT_DB_PATH)
         conn.row_factory = sqlite3.Row
         try:
             cur = conn.execute("SELECT * FROM department_subjects")
@@ -340,7 +340,7 @@ def _db_create_catalog_subject(
         "is_active": True,
         "created_at": now_iso,
     }
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         conn.execute(
             """
@@ -351,7 +351,7 @@ def _db_create_catalog_subject(
             (sid, dc, yl, sem, scode, sname, now_iso),
         )
         conn.commit()
-    except sqlite3.IntegrityError:
+    except DB_INTEGRITY_ERRORS:
         raise HTTPException(status_code=409, detail=f"Subject '{sname}' already exists in {dc} ({sem}).")
     finally:
         conn.close()
@@ -371,7 +371,7 @@ def _db_create_catalog_subject(
 def _db_delete_catalog_subject(subject_id: str) -> bool:
     _ensure_rbac_sqlite_tables()
     sid = subject_id.strip()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         cur = conn.execute("DELETE FROM department_subjects WHERE id = ?", (sid,))
         conn.commit()
@@ -477,7 +477,7 @@ def _db_get_system_control(control_key: str, default: str = "false") -> Dict[str
             rows = res.data or []
             if rows:
                 r = dict(rows[0])
-                conn = sqlite3.connect(rt.VAULT_DB_PATH)
+                conn = connect_sqlite(rt.VAULT_DB_PATH)
                 try:
                     conn.execute(
                         "INSERT OR REPLACE INTO system_controls (control_key, control_value, updated_by, updated_at) VALUES (?, ?, ?, ?)",
@@ -491,7 +491,7 @@ def _db_get_system_control(control_key: str, default: str = "false") -> Dict[str
             if _is_missing_table_error(e):
                 rt._RBAC_SUPABASE_TABLES_MISSING["system_controls"] = True
 
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
         r = conn.execute("SELECT * FROM system_controls WHERE control_key = ?", (key,)).fetchone()
@@ -507,7 +507,7 @@ def _db_set_system_control(control_key: str, control_value: str, updated_by: str
     key = control_key.strip().upper()
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     row = {"control_key": key, "control_value": str(control_value), "updated_by": updated_by, "updated_at": now_iso}
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         conn.execute(
             "INSERT OR REPLACE INTO system_controls (control_key, control_value, updated_by, updated_at) VALUES (?, ?, ?, ?)",

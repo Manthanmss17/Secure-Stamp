@@ -33,7 +33,7 @@ import job_spec as _job_spec_mod
 import pattern_schema as _pattern_schema
 import security_config as _sec_cfg
 from backend.app.core import runtime as rt
-from backend.app.core.database import check_database_readiness, connect_sqlite
+from backend.app.core.database import DB_INTEGRITY_ERRORS, check_database_readiness, connect_sqlite
 from backend.app.workers.job_queue import get_background_task_status
 
 logger = rt.logger
@@ -85,7 +85,7 @@ def _attach_job_blueprint_fallback(job_dict: Dict[str, Any]) -> Dict[str, Any]:
     bp_found: Optional[Dict[str, Any]] = None
     _ensure_rbac_sqlite_tables()
     if jid:
-        conn = sqlite3.connect(rt.VAULT_DB_PATH)
+        conn = connect_sqlite(rt.VAULT_DB_PATH)
         conn.row_factory = sqlite3.Row
         try:
             r = conn.execute("SELECT blueprint_json, pattern_id FROM print_jobs WHERE job_id = ? LIMIT 1", (jid,)).fetchone()
@@ -239,9 +239,11 @@ def _cache_job_locally(job_record: Dict[str, Any]) -> None:
     nbf_val = str(job_record.get("not_before") or "").strip() or None
     exp_val = str(job_record.get("exp") or "").strip() or None
     idem_key = str(job_record.get("idempotency_key") or "").strip() or None
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         jid = job_record["job_id"]
+        prev_cc_row = conn.execute("SELECT copies_confirmed FROM print_jobs WHERE job_id = ?", (jid,)).fetchone()
+        eff_copies_conf = max(copies_conf, int(prev_cc_row[0] or 0)) if prev_cc_row else copies_conf
         conn.execute(
             """
             INSERT OR REPLACE INTO print_jobs (
@@ -264,7 +266,7 @@ def _cache_job_locally(job_record: Dict[str, Any]) -> None:
                 COALESCE(?, (SELECT selected_qids_lock FROM print_jobs WHERE job_id = ?)),
                 COALESCE(?, (SELECT selected_qids_lock_digest FROM print_jobs WHERE job_id = ?)),
                 COALESCE(?, (SELECT locked_batch_id FROM print_jobs WHERE job_id = ?)),
-                MAX(?, COALESCE((SELECT copies_confirmed FROM print_jobs WHERE job_id = ?), 0)),
+                ?,
                 COALESCE(?, (SELECT idempotency_key FROM print_jobs WHERE job_id = ?))
             )
             """,
@@ -292,7 +294,7 @@ def _cache_job_locally(job_record: Dict[str, Any]) -> None:
                 lock_json_str, jid,
                 lock_digest, jid,
                 locked_bid, jid,
-                copies_conf, jid,
+                eff_copies_conf,
                 idem_key, jid,
             ),
         )
@@ -369,7 +371,7 @@ def _cache_blueprint_locally(rec: Dict[str, Any]) -> None:
     _ensure_rbac_sqlite_tables()
     bp_json = rec.get("blueprint_json")
     bp_str = json.dumps(bp_json) if isinstance(bp_json, dict) else str(bp_json or "{}")
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         conn.execute(
             """
@@ -484,7 +486,7 @@ def _db_list_presets() -> List[Dict[str, Any]]:
 
     if not got_cloud:
         _ensure_rbac_sqlite_tables()
-        conn = sqlite3.connect(rt.VAULT_DB_PATH)
+        conn = connect_sqlite(rt.VAULT_DB_PATH)
         conn.row_factory = sqlite3.Row
         try:
             cur = conn.execute("SELECT * FROM paper_blueprints ORDER BY updated_at DESC")
@@ -518,7 +520,7 @@ def _db_get_subject_blueprint(subject: str) -> Optional[Dict[str, Any]]:
             _record_supabase_err("paper_blueprints", e)
 
     _ensure_rbac_sqlite_tables()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
         cur = conn.execute("SELECT * FROM paper_blueprints WHERE pattern_id = ? LIMIT 1", (slug_id,))
@@ -557,7 +559,7 @@ def _db_get_pattern_by_id(pattern_id: str) -> Optional[Dict[str, Any]]:
             _record_supabase_err("paper_blueprints", e)
 
     _ensure_rbac_sqlite_tables()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
         r = conn.execute("SELECT * FROM paper_blueprints WHERE pattern_id = ? LIMIT 1", (pid,)).fetchone()
@@ -641,7 +643,7 @@ def _db_delete_custom_preset(pattern_id: str) -> bool:
             _record_supabase_err("paper_blueprints", e)
 
     _ensure_rbac_sqlite_tables()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         cur = conn.execute("DELETE FROM paper_blueprints WHERE pattern_id = ?", (pid,))
         conn.commit()
@@ -676,7 +678,7 @@ def _db_list_operator_jobs(username: str) -> List[Dict[str, Any]]:
         rt._CLOUD_SYNC_STATE["storage_backend"] = "local_sqlite"
 
     _ensure_rbac_sqlite_tables()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
         cur = conn.execute(
@@ -710,14 +712,17 @@ def _db_get_print_job(job_id: str) -> Optional[Dict[str, Any]]:
         rt._CLOUD_SYNC_STATE["storage_backend"] = "local_sqlite"
 
     _ensure_rbac_sqlite_tables()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     conn.row_factory = sqlite3.Row
+    raw_row: Optional[Dict[str, Any]] = None
     try:
         cur = conn.execute("SELECT * FROM print_jobs WHERE job_id = ? LIMIT 1", (job_id,))
         r = cur.fetchone()
-        return _deserialize_print_job(dict(r)) if r else None
+        if r:
+            raw_row = dict(r)
     finally:
         conn.close()
+    return _deserialize_print_job(raw_row) if raw_row else None
 
 
 def _db_lock_job_for_printing(
@@ -750,7 +755,7 @@ def _db_lock_job_for_printing(
     job_obj["locked_batch_id"] = str(locked_batch_id)
     new_sig = _job_spec_mod.compute_job_hmac(job_obj, signing_key)
 
-    conn = sqlite3.connect(rt.VAULT_DB_PATH, isolation_level=None)
+    conn = connect_sqlite(rt.VAULT_DB_PATH, isolation_level=None)
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -778,7 +783,7 @@ def _db_lock_job_for_printing(
                 """,
                 (lock_str, lock_digest, str(locked_batch_id), clean_idem, new_sig, job_id),
             )
-        except sqlite3.IntegrityError:
+        except DB_INTEGRITY_ERRORS:
             conn.execute("ROLLBACK")
             raise HTTPException(status_code=409, detail=f"Duplicate idempotency_key or already locked job '{job_id}'.")
         if cur.rowcount != 1:
@@ -818,7 +823,7 @@ def _db_lock_job_for_printing(
 
 def _db_update_copies_confirmed(job_id: str, copies_confirmed: int) -> None:
     _ensure_rbac_sqlite_tables()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         conn.execute(
             "UPDATE print_jobs SET copies_confirmed = ? WHERE job_id = ?",
@@ -856,7 +861,7 @@ def _db_mark_print_job_completed(job_id: str, completed_at: str, copies_confirme
                 _record_supabase_err("print_jobs", e)
 
     _ensure_rbac_sqlite_tables()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH, isolation_level=None)
+    conn = connect_sqlite(rt.VAULT_DB_PATH, isolation_level=None)
     try:
         conn.execute("BEGIN IMMEDIATE")
         if copies_confirmed is not None:
@@ -891,7 +896,7 @@ def _db_list_all_print_jobs() -> List[Dict[str, Any]]:
         rt._CLOUD_SYNC_STATE["storage_backend"] = "local_sqlite"
 
     _ensure_rbac_sqlite_tables()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
         cur = conn.execute("SELECT * FROM print_jobs ORDER BY created_at DESC")
@@ -913,7 +918,7 @@ def _db_update_print_job_assignment(job_id: str, assigned_operator: str, signatu
             _record_supabase_err("print_jobs", e)
 
     _ensure_rbac_sqlite_tables()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         conn.execute(
             "UPDATE print_jobs SET assigned_operator = ?, signature = ? WHERE job_id = ?",
@@ -957,7 +962,7 @@ def sync_local_state_to_supabase(force_probe: bool = False) -> Dict[str, Any]:
         }
 
     _ensure_rbac_sqlite_tables()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
         local_ops = [dict(r) for r in conn.execute("SELECT * FROM print_operators").fetchall()]

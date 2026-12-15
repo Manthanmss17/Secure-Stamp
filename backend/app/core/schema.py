@@ -11,7 +11,8 @@ import uuid
 import pattern_schema as _pattern_schema
 import security_config as _sec_cfg
 from backend.app.core import runtime as rt
-from backend.app.core.database import connect_sqlite
+import threading
+from backend.app.core.database import connect_sqlite, get_postgres_pool
 
 logger = rt.logger
 
@@ -106,11 +107,33 @@ _SEMESTER_ALIASES = {
 }
 
 
+_SCHEMA_INIT_LOCK = threading.Lock()
+_PG_SCHEMA_INIT_DSNS: set[str] = set()
+
+
 def _ensure_rbac_sqlite_tables() -> None:
+    pool = get_postgres_pool()
+    if pool is not None:
+        dsn = (os.environ.get("DATABASE_URL") or "").strip()
+        if dsn in _PG_SCHEMA_INIT_DSNS:
+            return
+        with _SCHEMA_INIT_LOCK:
+            if dsn in _PG_SCHEMA_INIT_DSNS:
+                return
+            _ensure_rbac_sqlite_tables_unlocked(is_postgres=True)
+            _PG_SCHEMA_INIT_DSNS.add(dsn)
+        return
+    with _SCHEMA_INIT_LOCK:
+        _ensure_rbac_sqlite_tables_unlocked(is_postgres=False)
+
+
+def _ensure_rbac_sqlite_tables_unlocked(*, is_postgres: bool = False) -> None:
     from backend.app.core.auth import hash_operator_password
 
     conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
+        if is_postgres:
+            conn.execute("SELECT pg_advisory_xact_lock(73910411)")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS print_operators (

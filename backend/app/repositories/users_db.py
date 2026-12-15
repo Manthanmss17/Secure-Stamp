@@ -33,7 +33,7 @@ import job_spec as _job_spec_mod
 import pattern_schema as _pattern_schema
 import security_config as _sec_cfg
 from backend.app.core import runtime as rt
-from backend.app.core.database import check_database_readiness, connect_sqlite
+from backend.app.core.database import DB_INTEGRITY_ERRORS, check_database_readiness, connect_sqlite
 from backend.app.workers.job_queue import get_background_task_status
 
 logger = rt.logger
@@ -133,14 +133,15 @@ def _get_cloud_sync_status(refresh: bool = False) -> Dict[str, Any]:
 
 def _cache_operator_locally(row: Dict[str, Any]) -> None:
     _ensure_rbac_sqlite_tables()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     uname = str(row["username"]).strip().lower()
     try:
         prev_row = conn.execute(
-            "SELECT COALESCE(security_violations, 0) FROM print_operators WHERE username = ?",
+            "SELECT COALESCE(security_violations, 0), id FROM print_operators WHERE username = ?",
             (uname,),
         ).fetchone()
         prev_viols = int(prev_row[0] or 0) if prev_row else 0
+        existing_op_id = str(prev_row[1] or "") if prev_row and prev_row[1] else ""
         viols = int(row["security_violations"]) if row.get("security_violations") is not None else prev_viols
         kdf_meta_raw = row.get("kdf_meta")
         if isinstance(kdf_meta_raw, dict):
@@ -160,7 +161,7 @@ def _cache_operator_locally(row: Dict[str, Any]) -> None:
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                str(row.get("id") or f"OP-{uuid.uuid4().hex[:8].upper()}"),
+                str(row.get("id") or existing_op_id or f"OP-{uuid.uuid4().hex[:8].upper()}"),
                 uname,
                 str(row.get("full_name") or row["username"]),
                 str(row.get("password_hash") or ""),
@@ -202,7 +203,7 @@ def _db_get_operator(username: str) -> Optional[Dict[str, Any]]:
             rt._CLOUD_SYNC_STATE["sync_error"] = "SUPABASE_URL / SUPABASE_KEY not configured"
 
     _ensure_rbac_sqlite_tables()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
         cur = conn.execute(
@@ -290,7 +291,7 @@ def _db_create_operator(
         rt._CLOUD_SYNC_STATE["storage_backend"] = "local_sqlite"
 
     _ensure_rbac_sqlite_tables()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         conn.execute(
             """
@@ -301,7 +302,7 @@ def _db_create_operator(
             (op_id, uname, record["full_name"], password_hash, encrypted_sk, kdf_salt, kdf_nonce, kdf_meta_str, 1, created_at),
         )
         conn.commit()
-    except sqlite3.IntegrityError:
+    except DB_INTEGRITY_ERRORS:
         raise HTTPException(status_code=409, detail=f"Operator username '{uname}' already exists.")
     finally:
         conn.close()
@@ -311,7 +312,7 @@ def _db_create_operator(
 def _db_list_operators() -> List[Dict[str, Any]]:
     local_viols: Dict[str, int] = {}
     _ensure_rbac_sqlite_tables()
-    conn_v = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn_v = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         for u_row in conn_v.execute("SELECT username, COALESCE(security_violations, 0) FROM print_operators").fetchall():
             local_viols[str(u_row[0]).strip().lower()] = int(u_row[1] or 0)
@@ -346,7 +347,7 @@ def _db_list_operators() -> List[Dict[str, Any]]:
         rt._CLOUD_SYNC_STATE["storage_backend"] = "local_sqlite"
 
     _ensure_rbac_sqlite_tables()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
         cur = conn.execute("SELECT id, username, full_name, active, COALESCE(security_violations, 0) AS security_violations, created_at FROM print_operators ORDER BY created_at DESC")
@@ -481,7 +482,7 @@ def _db_reactivate_operator(username: str) -> bool:
                     _record_supabase_err("print_operators", e)
 
         _ensure_rbac_sqlite_tables()
-        conn = sqlite3.connect(rt.VAULT_DB_PATH)
+        conn = connect_sqlite(rt.VAULT_DB_PATH)
         try:
             cur = conn.execute(
                 "UPDATE print_operators SET active = 1, security_violations = 0 WHERE username = ?",
@@ -519,7 +520,7 @@ def _db_deactivate_operator(username: str) -> bool:
             pass
 
     _ensure_rbac_sqlite_tables()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         cur = conn.execute("UPDATE print_operators SET active = 0 WHERE username = ?", (uname,))
         conn.execute("UPDATE institute_users SET is_active = 0 WHERE username = ?", (uname,))
@@ -531,7 +532,7 @@ def _db_deactivate_operator(username: str) -> bool:
 
 def _cache_institute_user_locally(row: Dict[str, Any]) -> None:
     _ensure_rbac_sqlite_tables()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         conn.execute(
             """
@@ -584,7 +585,7 @@ def _db_get_institute_user(username: str) -> Optional[Dict[str, Any]]:
                 logger.warning("Supabase sync institute_users warning: %s", e)
 
     _ensure_rbac_sqlite_tables()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
         r = conn.execute("SELECT * FROM institute_users WHERE username = ?", (uname,)).fetchone()
@@ -622,7 +623,7 @@ def _db_list_institute_users() -> List[Dict[str, Any]]:
         }
 
     # Load from SQLite first, then overlay Supabase if available
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
         for r in conn.execute("SELECT * FROM institute_users ORDER BY created_at DESC").fetchall():
@@ -680,7 +681,7 @@ def _db_rehash_user_password(
     if not uname or not raw_password:
         return None
     new_hash = hash_operator_password(raw_password)
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         if update_operator:
             conn.execute("UPDATE print_operators SET password_hash = ? WHERE username = ?", (new_hash, uname))
@@ -809,7 +810,7 @@ def _db_enroll_station_pubkey(
         "approved_at": now_iso if eff_status == "ACTIVE" else None,
         "revoked_at": None,
     }
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         conn.execute(
             """
@@ -872,7 +873,7 @@ def _db_approve_station(station_id: str, approver_username: str, expected_finger
     if not actual_fp or not hmac.compare_digest(actual_fp, exp_fp):
         raise HTTPException(status_code=400, detail="Out-of-band SHA-256 key fingerprint confirmation mismatch.")
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
         conn.execute(
@@ -904,7 +905,7 @@ def _issue_station_challenge(station_id: str, operator_username: str, ttl_second
         raise HTTPException(status_code=403, detail="Station is assigned to a different Print Operator.")
     nonce = secrets.token_hex(24)
     exp_ts = time.time() + ttl_seconds
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         conn.execute(
             "INSERT INTO station_challenges (nonce, station_id, operator_username, expires_at, consumed) VALUES (?, ?, ?, ?, 0)",
@@ -940,7 +941,7 @@ def _verify_station_assertion(assertion_raw: str, operator_username: str) -> str
     if not auth_pub_b64:
         raise HTTPException(status_code=403, detail="Station has no Ed25519 device identity public key enrolled.")
 
-    conn = sqlite3.connect(rt.VAULT_DB_PATH, isolation_level=None)
+    conn = connect_sqlite(rt.VAULT_DB_PATH, isolation_level=None)
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -989,7 +990,7 @@ def _db_list_stations(active_only: bool = True) -> List[Dict[str, Any]]:
         except Exception as e:
             logger.debug("print_stations Supabase query note: %s", e)
 
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
         sql = "SELECT * FROM print_stations" + (" WHERE status = 'ACTIVE'" if active_only else "")
@@ -1017,7 +1018,7 @@ def _db_revoke_station(station_id: str, actor: str) -> Optional[Dict[str, Any]]:
     _ensure_rbac_sqlite_tables()
     sid = (station_id or "").strip().lower()
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
         cur = conn.execute(

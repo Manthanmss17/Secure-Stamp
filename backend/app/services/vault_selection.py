@@ -33,7 +33,7 @@ import job_spec as _job_spec_mod
 import pattern_schema as _pattern_schema
 import security_config as _sec_cfg
 from backend.app.core import runtime as rt
-from backend.app.core.database import check_database_readiness, connect_sqlite
+from backend.app.core.database import check_database_readiness, connect_sqlite, database_exists_or_postgres
 from backend.app.workers.job_queue import get_background_task_status
 
 logger = rt.logger
@@ -223,9 +223,9 @@ def get_vault_topic_difficulty_inventory() -> Tuple[Dict[str, Dict[str, int]], s
         except Exception as e:
             logger.warning("Supabase inventory query failed: %s", e)
 
-    if os.path.exists(rt.VAULT_DB_PATH):
+    if database_exists_or_postgres(rt.VAULT_DB_PATH):
         try:
-            conn = sqlite3.connect(rt.VAULT_DB_PATH)
+            conn = connect_sqlite(rt.VAULT_DB_PATH)
             cur = conn.cursor()
             cur.execute("SELECT topic, subject, difficulty FROM encrypted_questions")
             for top, subj, diff in cur.fetchall():
@@ -349,8 +349,8 @@ def _fetch_vault_ciphertext_rows_in_ram() -> List[Dict[str, Any]]:
         except Exception as e:
             logger.warning("Supabase vault fetch error: %s", e)
 
-    if os.path.exists(rt.VAULT_DB_PATH):
-        conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    if database_exists_or_postgres(rt.VAULT_DB_PATH):
+        conn = connect_sqlite(rt.VAULT_DB_PATH)
         conn.row_factory = sqlite3.Row
         try:
             q_cols = {r[1] for r in conn.execute("PRAGMA table_info(questions)").fetchall()}
@@ -630,8 +630,8 @@ def _blind_vault_counts_summary() -> Dict[str, Any]:
     total_questions = 0
     seen_qids: set = set()
 
-    if os.path.exists(rt.VAULT_DB_PATH):
-        conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    if database_exists_or_postgres(rt.VAULT_DB_PATH):
+        conn = connect_sqlite(rt.VAULT_DB_PATH)
         try:
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             if "encrypted_questions" in tables:

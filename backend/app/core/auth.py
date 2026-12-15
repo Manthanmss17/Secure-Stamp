@@ -33,7 +33,7 @@ import job_spec as _job_spec_mod
 import pattern_schema as _pattern_schema
 import security_config as _sec_cfg
 from backend.app.core import runtime as rt
-from backend.app.core.database import check_database_readiness, connect_sqlite
+from backend.app.core.database import DB_OPERATIONAL_ERRORS, check_database_readiness, connect_sqlite
 from backend.app.workers.job_queue import get_background_task_status
 
 logger = rt.logger
@@ -377,7 +377,7 @@ def _check_login_rate_limit(request: Optional[Request], username: str) -> None:
     uname = (username or "").strip().lower() or "_blank"
     now_ts = time.time()
     keys = [f"user:{uname}", f"ip_user:{client_ip}|{uname}"]
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         max_wait = 0
         for key in keys:
@@ -406,7 +406,7 @@ def _record_login_failure(request: Optional[Request], username: str) -> None:
     uname = (username or "").strip().lower() or "_blank"
     now_ts = time.time()
     keys = [f"user:{uname}", f"ip_user:{client_ip}|{uname}"]
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         for key in keys:
             row = conn.execute(
@@ -440,7 +440,7 @@ def _clear_login_failures(request: Optional[Request], username: str) -> None:
     client_ip = _resolve_client_ip(request) or "unknown"
     uname = (username or "").strip().lower() or "_blank"
     keys = (f"user:{uname}", f"ip_user:{client_ip}|{uname}")
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         conn.execute(
             "DELETE FROM auth_login_attempts WHERE attempt_key IN (?, ?)",
@@ -484,7 +484,7 @@ def _is_jti_revoked_or_consumed(jti: str, family_id: Optional[str] = None) -> bo
     clean_jti = (jti or "").strip()
     if not clean_jti:
         return False
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         r1 = conn.execute(
             "SELECT 1 FROM revoked_session_jtis WHERE jti = ?",
@@ -500,7 +500,7 @@ def _is_jti_revoked_or_consumed(jti: str, family_id: Optional[str] = None) -> bo
             if r2 is not None:
                 return True
         return False
-    except sqlite3.OperationalError:
+    except DB_OPERATIONAL_ERRORS:
         return False
     finally:
         conn.close()
@@ -511,7 +511,7 @@ def _record_consumed_refresh_jti(jti: str, username: str, family_id: str) -> Non
     if not clean_jti:
         return
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         conn.execute(
             "INSERT OR IGNORE INTO revoked_session_jtis (jti, username, family_id, revoked_at) VALUES (?, ?, ?, ?)",
@@ -526,7 +526,7 @@ def _revoke_refresh_family_on_reuse(username: str, family_id: str) -> None:
     uname = (username or "").strip().lower()
     fid = (family_id or "").strip()
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    conn = sqlite3.connect(rt.VAULT_DB_PATH)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         if fid:
             conn.execute(
