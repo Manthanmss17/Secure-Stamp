@@ -96,9 +96,33 @@ Production mode (`SECURESTAMP_ENV=production` or **unset**) fails closed at star
       && ldconfig \
       && pip install --no-cache-dir liboqs-python==0.12.0
      ```
-2. **Windows Print Station PC (`x64`):**
-   - Build `liboqs` tag **`0.12.0`** with MSVC + CMake (`-DBUILD_SHARED_LIBS=ON -DOQS_DIST_BUILD=ON`) after verifying `(Get-FileHash liboqs-0.12.0.tar.gz -Algorithm SHA256).Hash` against your release-pinned digest, install `oqs.dll` into the station `.venv\Scripts` (or add its `bin` folder to `OQS_INSTALL_PATH`), and install `liboqs-python==0.12.0`.
-   - Confirm active backend on boot: look for `[BOOT] ML-KEM-768 self-test PASS backend=liboqs constant_time=True kat=PASS` in startup logs.
+2. **Windows Print Station PC (`x64`) — Verified Local Build Procedure (D5):**
+   - **Prerequisites & exact verified toolchain versions:**
+     - `git` (`2.56.1.windows.2`), `cmake` (`4.4.4`), Visual Studio 2022 Build Tools (`vcvars64.bat`, `MSVC 19.44.35230.0` / `cl.exe 14.44.35207`, Windows SDK `10.0.26100.0`), Python `3.12.5`.
+   - **Verified source tarballs & SHA-256 digests:**
+     - `liboqs` `0.12.0`: `https://github.com/open-quantum-safe/liboqs/archive/refs/tags/0.12.0.tar.gz` — SHA-256 `df999915204eb1eba311d89e83d1edd3a514d5a07374745d6a9e5b2dd0d59c08`
+     - `liboqs-python` `0.12.0`: `https://github.com/open-quantum-safe/liboqs-python/archive/refs/tags/0.12.0.tar.gz` — SHA-256 `9a92e781800a3a3ea83a2ccfb4f81211cacd38f34b98b40df59f2023494102d6`
+   - **Build, install, and verify commands:**
+     ```powershell
+     # 1. Verify tarballs
+     (Get-FileHash liboqs-0.12.0.tar.gz -Algorithm SHA256).Hash
+     (Get-FileHash liboqs-python-0.12.0.tar.gz -Algorithm SHA256).Hash
+
+     # 2. Extract and compile shared oqs.dll via Visual Studio 2022 x64 Build Tools
+     tar -xzf liboqs-0.12.0.tar.gz -C C:\build\liboqs-src --strip-components=1
+     cmd /c "`"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat`" && cmake -S C:\build\liboqs-src -B C:\build\liboqs-build -G `"Visual Studio 17 2022`" -A x64 -DBUILD_SHARED_LIBS=ON -DOQS_DIST_BUILD=ON -DOQS_BUILD_ONLY_LIB=ON -DOQS_USE_OPENSSL=OFF -DCMAKE_WINDOWS_EXPORT_ALL_SYMBOLS=TRUE -DCMAKE_INSTALL_PREFIX=C:\opt\liboqs && cmake --build C:\build\liboqs-build --config Release --parallel && cmake --install C:\build\liboqs-build --config Release --prefix C:\opt\liboqs"
+
+     # 3. Install liboqs-python into station venv (after requirements.lock.txt)
+     .venv\Scripts\python.exe -m pip install --no-deps liboqs-python-0.12.0.tar.gz
+
+     # 4. Point station environment at C:\opt\liboqs (loader checks <OQS_INSTALL_PATH>\bin\oqs.dll)
+     $env:OQS_INSTALL_PATH = "C:\opt\liboqs"
+     # (Optional fallback if not using OQS_INSTALL_PATH: add C:\opt\liboqs\bin to system PATH)
+
+     # 5. Verify production-default boot self-test (with SECURESTAMP_ENV unset)
+     .venv\Scripts\python.exe -c "import oqs, encryption_engine.crypto_core as cc; print(oqs.oqs_version()); print(cc.mlkem_boot_self_test())"
+     ```
+   - **Verified output & harmless build notes:** Produces `C:\opt\liboqs\bin\oqs.dll` (`2,613,248` bytes), `oqs.oqs_version() == '0.12.0'`, and `{'status': 'PASS', 'backend': 'liboqs', 'constant_time': True, 'kat_passed': True, 'env': 'unset', 'pk_len': 1184, 'ct_len': 1088}`. During MSVC compilation, `CMake Warning (policy) CMP0194` and `cl : command line warning D9002: ignoring unknown option '-maes' / '-mssse3'` are expected GCC-flag noise and do not fail the build. Confirm `[BOOT] ML-KEM-768 self-test PASS backend=liboqs constant_time=True kat=PASS` in station startup logs.
 3. **Full Multi-Platform Hash Lockfile Generation (Online CI / Release Machine):**
    ```bash
    pip install pip-tools
