@@ -13,7 +13,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 logger = logging.getLogger("securestamp.server")
 
-VAULT_DB_PATH: str = "./vault.db"
+VAULT_DB_PATH: str = (os.environ.get("VAULT_DB_PATH") or "").strip() or "./vault.db"
 
 _RBAC_SUPABASE_TABLES_MISSING: Dict[str, bool] = {
     "print_operators": False,

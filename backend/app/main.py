@@ -28,8 +28,20 @@ from backend.app.repositories.academic_db import sync_local_state_to_supabase
 logger = logging.getLogger("securestamp.server")
 
 
+def _ensure_boot_log_stream() -> None:
+    for log_name in ("securestamp", "encryption_engine"):
+        lg = logging.getLogger(log_name)
+        if not lg.handlers:
+            handler = logging.StreamHandler()
+            handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] [%(name)s] %(message)s"))
+            lg.addHandler(handler)
+        if lg.level == logging.NOTSET or lg.level > logging.INFO:
+            lg.setLevel(logging.INFO)
+
+
 @asynccontextmanager
 async def _app_lifespan(_app: FastAPI):
+    _ensure_boot_log_stream()
     _sec_cfg.validate_boot_secrets()
     try:
         from encryption_engine import crypto_core as _cc

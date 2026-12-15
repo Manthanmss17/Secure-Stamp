@@ -30,7 +30,7 @@ except ImportError:
 
 logger = logging.getLogger("securestamp.audit_log")
 
-DEFAULT_AUDIT_LOG_PATH = "./local_audit_log.jsonl"
+DEFAULT_AUDIT_LOG_PATH = (os.environ.get("DEFAULT_AUDIT_LOG_PATH") or "").strip() or "./local_audit_log.jsonl"
 GENESIS_HASH = "0" * 64
 _APPEND_THREAD_LOCK = threading.RLock()
 
