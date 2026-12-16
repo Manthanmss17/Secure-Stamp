@@ -38,7 +38,9 @@
 
 ---
 
-## 3. Pilot-to-Production Account Cutover Rule
+## 3. Pilot-to-Production Account Cutover & Host Separation Rule
+
+- **Subdomain / Host Split Decision (One-PC Pilot):** Owner approved **skipping separate `admin.` / `coe.` subdomains for the one-PC pilot** (single host). Before any multi-host live university exam deployment, deploy `admin.` and `coe.` on separate hosts/subdomains with distinct TLS + CSP/origin rules.
 
 Before moving from non-exam pilot rehearsals (`pilot-coe`, `pilot-approver-1`, `pilot-approver-2`, `pilot-*`) to **any real examination paper**:
 1. Run `python scripts/list_accounts_report.py --fail-on-pilot` (and check `GET /api/v1/institute-admin/accounts-report`).
