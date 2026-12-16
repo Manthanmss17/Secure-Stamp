@@ -11,7 +11,9 @@ SecureStamp (`secure-stamp2`) separates cloud-deployable orchestration & forensi
 |  1. Authoring & Governance Frontend (Vite + React, VITE_TARGET=web)   |
 |     - Lazy-loaded Teacher / COE / Institute Admin portals             |
 |     - HttpOnly; SameSite=Strict session cookies + X-CSRF-Token        |
-|     - Print Operator UI compiled/gated OUT of web builds              |
+|     - Print Operator UI & station hardware calls compiled OUT of web   |
+|       builds (__ENABLE_DESKTOP_OPERATOR__=false); server-side station  |
+|       identity (require_operator + X-Station-Assertion) enforces       |
 +-----------------------------------+-----------------------------------+
                                     | HTTPS (Strict CORS + CSP + HSTS)
                                     v

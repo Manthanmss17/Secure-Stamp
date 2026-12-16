@@ -389,77 +389,89 @@ export const api = {
     }
     return res.json();
   },
-  getOperatorPrinters: async (token = null) => {
-    const tok = token || getOperatorToken();
-    const res = await fetch(`${STATION_BASE}/api/v1/operator/printers`, {
-      headers: {
-        'Authorization': `Bearer ${tok}`
+  getOperatorPrinters: __ENABLE_DESKTOP_OPERATOR__
+    ? async (token = null) => {
+        const tok = token || getOperatorToken();
+        const res = await fetch(`${STATION_BASE}/api/v1/operator/printers`, {
+          headers: {
+            'Authorization': `Bearer ${tok}`
+          }
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          throw new Error(err.detail || 'Failed to load available Windows printers');
+        }
+        return res.json();
       }
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(err.detail || 'Failed to load available Windows printers');
-    }
-    return res.json();
-  },
-  executeOperatorPrint: async (
-    jobId,
-    password,
-    printerName = null,
-    token = null,
-    enableTextWatermark = false,
-    previewOnly = false,
-    readinessAttestation = null,
-    printSettings = null,
-    asyncStream = false,
-  ) => {
-    const tok = token || getOperatorToken();
-    const res = await fetch(`${STATION_BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/print`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${tok}`
+    : async () => {
+        throw new Error('Station hardware APIs are excluded from web builds.');
       },
-      body: JSON.stringify({
+  executeOperatorPrint: __ENABLE_DESKTOP_OPERATOR__
+    ? async (
+        jobId,
         password,
-        printer_name: printerName || null,
-        enable_text_watermark: Boolean(enableTextWatermark),
-        preview_only: Boolean(previewOnly),
-        readiness_attestation: readinessAttestation || null,
-        print_settings: printSettings || null,
-        async_stream: Boolean(asyncStream),
-      })
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(err.detail || 'Silent print execution failed');
-    }
-    return res.json();
-  },
-  getOperatorReadiness: async (
-    printerName = null,
-    requiredSheets = 1,
-    expectedPaperSize = 'A4',
-    autoCleanRam = false,
-    token = null,
-  ) => {
-    const tok = token || getOperatorToken();
-    const params = new URLSearchParams();
-    if (printerName) params.set('printer_name', printerName);
-    params.set('required_sheets', String(Math.max(1, Number(requiredSheets) || 1)));
-    params.set('expected_paper_size', String(expectedPaperSize || 'A4'));
-    params.set('auto_clean_ram', autoCleanRam ? 'true' : 'false');
-    const res = await fetch(`${STATION_BASE}/api/v1/operator/readiness?${params.toString()}`, {
-      headers: {
-        ...(tok ? { 'Authorization': `Bearer ${tok}` } : {})
+        printerName = null,
+        token = null,
+        enableTextWatermark = false,
+        previewOnly = false,
+        readinessAttestation = null,
+        printSettings = null,
+        asyncStream = false,
+      ) => {
+        const tok = token || getOperatorToken();
+        const res = await fetch(`${STATION_BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/print`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${tok}`
+          },
+          body: JSON.stringify({
+            password,
+            printer_name: printerName || null,
+            enable_text_watermark: Boolean(enableTextWatermark),
+            preview_only: Boolean(previewOnly),
+            readiness_attestation: readinessAttestation || null,
+            print_settings: printSettings || null,
+            async_stream: Boolean(asyncStream),
+          })
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          throw new Error(err.detail || 'Silent print execution failed');
+        }
+        return res.json();
       }
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(err.detail || 'Failed checking workstation & printer readiness');
-    }
-    return res.json();
-  },
+    : async () => {
+        throw new Error('Station hardware APIs are excluded from web builds.');
+      },
+  getOperatorReadiness: __ENABLE_DESKTOP_OPERATOR__
+    ? async (
+        printerName = null,
+        requiredSheets = 1,
+        expectedPaperSize = 'A4',
+        autoCleanRam = false,
+        token = null,
+      ) => {
+        const tok = token || getOperatorToken();
+        const params = new URLSearchParams();
+        if (printerName) params.set('printer_name', printerName);
+        params.set('required_sheets', String(Math.max(1, Number(requiredSheets) || 1)));
+        params.set('expected_paper_size', String(expectedPaperSize || 'A4'));
+        params.set('auto_clean_ram', autoCleanRam ? 'true' : 'false');
+        const res = await fetch(`${STATION_BASE}/api/v1/operator/readiness?${params.toString()}`, {
+          headers: {
+            ...(tok ? { 'Authorization': `Bearer ${tok}` } : {})
+          }
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          throw new Error(err.detail || 'Failed checking workstation & printer readiness');
+        }
+        return res.json();
+      }
+    : async () => {
+        throw new Error('Station hardware APIs are excluded from web builds.');
+      },
   getOperatorJobProgress: async (jobId, token = null) => {
     const tok = token || getOperatorToken();
     const res = await fetch(`${BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/progress`, {
@@ -471,80 +483,100 @@ export const api = {
     }
     return res.json();
   },
-  abortOperatorPrintJob: async (jobId, token = null) => {
-    const tok = token || getOperatorToken();
-    const res = await fetch(`${STATION_BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/abort`, {
-      method: 'POST',
-      headers: { ...(tok ? { 'Authorization': `Bearer ${tok}` } : {}) }
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(err.detail || 'Failed aborting print job');
-    }
-    return res.json();
-  },
-  resumeOperatorPrintJob: async (jobId, payload, token = null) => {
-    const tok = token || getOperatorToken();
-    const res = await fetch(`${STATION_BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/resume`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(tok ? { 'Authorization': `Bearer ${tok}` } : {})
-      },
-      body: JSON.stringify(payload || {})
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(err.detail || 'Failed resuming interrupted print batch');
-    }
-    return res.json();
-  },
-  reprintJammedCopy: async (jobId, payload, token = null) => {
-    const tok = token || getOperatorToken();
-    const res = await fetch(`${STATION_BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/reprint-jammed`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(tok ? { 'Authorization': `Bearer ${tok}` } : {})
-      },
-      body: JSON.stringify(payload || {})
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(err.detail || 'Failed reprinting jammed copy');
-    }
-    return res.json();
-  },
-  flushPrinterDram: async (printerName = null, token = null) => {
-    const tok = token || getOperatorToken();
-    const res = await fetch(`${STATION_BASE}/api/v1/operator/printers/flush-dram`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(tok ? { 'Authorization': `Bearer ${tok}` } : {})
-      },
-      body: JSON.stringify({ printer_name: printerName || null })
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(err.detail || 'Failed flushing printer DRAM');
-    }
-    return res.json();
-  },
-  freeOperatorRam: async (token = null) => {
-    const tok = token || getOperatorToken();
-    const res = await fetch(`${STATION_BASE}/api/v1/operator/free-ram`, {
-      method: 'POST',
-      headers: {
-        ...(tok ? { 'Authorization': `Bearer ${tok}` } : {})
+  abortOperatorPrintJob: __ENABLE_DESKTOP_OPERATOR__
+    ? async (jobId, token = null) => {
+        const tok = token || getOperatorToken();
+        const res = await fetch(`${STATION_BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/abort`, {
+          method: 'POST',
+          headers: { ...(tok ? { 'Authorization': `Bearer ${tok}` } : {}) }
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          throw new Error(err.detail || 'Failed aborting print job');
+        }
+        return res.json();
       }
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(err.detail || 'Failed stopping background applications');
-    }
-    return res.json();
-  },
+    : async () => {
+        throw new Error('Station hardware APIs are excluded from web builds.');
+      },
+  resumeOperatorPrintJob: __ENABLE_DESKTOP_OPERATOR__
+    ? async (jobId, payload, token = null) => {
+        const tok = token || getOperatorToken();
+        const res = await fetch(`${STATION_BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/resume`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(tok ? { 'Authorization': `Bearer ${tok}` } : {})
+          },
+          body: JSON.stringify(payload || {})
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          throw new Error(err.detail || 'Failed resuming interrupted print batch');
+        }
+        return res.json();
+      }
+    : async () => {
+        throw new Error('Station hardware APIs are excluded from web builds.');
+      },
+  reprintJammedCopy: __ENABLE_DESKTOP_OPERATOR__
+    ? async (jobId, payload, token = null) => {
+        const tok = token || getOperatorToken();
+        const res = await fetch(`${STATION_BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/reprint-jammed`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(tok ? { 'Authorization': `Bearer ${tok}` } : {})
+          },
+          body: JSON.stringify(payload || {})
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          throw new Error(err.detail || 'Failed reprinting jammed copy');
+        }
+        return res.json();
+      }
+    : async () => {
+        throw new Error('Station hardware APIs are excluded from web builds.');
+      },
+  flushPrinterDram: __ENABLE_DESKTOP_OPERATOR__
+    ? async (printerName = null, token = null) => {
+        const tok = token || getOperatorToken();
+        const res = await fetch(`${STATION_BASE}/api/v1/operator/printers/flush-dram`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(tok ? { 'Authorization': `Bearer ${tok}` } : {})
+          },
+          body: JSON.stringify({ printer_name: printerName || null })
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          throw new Error(err.detail || 'Failed flushing printer DRAM');
+        }
+        return res.json();
+      }
+    : async () => {
+        throw new Error('Station hardware APIs are excluded from web builds.');
+      },
+  freeOperatorRam: __ENABLE_DESKTOP_OPERATOR__
+    ? async (token = null) => {
+        const tok = token || getOperatorToken();
+        const res = await fetch(`${STATION_BASE}/api/v1/operator/free-ram`, {
+          method: 'POST',
+          headers: {
+            ...(tok ? { 'Authorization': `Bearer ${tok}` } : {})
+          }
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          throw new Error(err.detail || 'Failed stopping background applications');
+        }
+        return res.json();
+      }
+    : async () => {
+        throw new Error('Station hardware APIs are excluded from web builds.');
+      },
   logOperatorSecurityViolation: async (violationType, jobId = '', detail = '', token = null) => {
     const tok = token || getOperatorToken();
     const res = await fetch(`${BASE}/api/v1/operator/security-violation`, {
@@ -565,22 +597,26 @@ export const api = {
     }
     return res.json();
   },
-  preflightOperatorJob: async (jobId, password, token = null) => {
-    const auth = token || getOperatorToken();
-    const res = await fetch(`${STATION_BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/preflight`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(auth ? { Authorization: `Bearer ${auth}` } : {})
+  preflightOperatorJob: __ENABLE_DESKTOP_OPERATOR__
+    ? async (jobId, password, token = null) => {
+        const auth = token || getOperatorToken();
+        const res = await fetch(`${STATION_BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/preflight`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(auth ? { Authorization: `Bearer ${auth}` } : {})
+          },
+          body: JSON.stringify({ password })
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({ detail: res.statusText }));
+          throw new Error(err.detail || 'Page estimation preflight failed');
+        }
+        return res.json();
+      }
+    : async () => {
+        throw new Error('Station hardware APIs are excluded from web builds.');
       },
-      body: JSON.stringify({ password })
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(err.detail || 'Page estimation preflight failed');
-    }
-    return res.json();
-  },
   listAllPrintJobs: async (adminPassword = '') => {
     const res = await fetch(`${BASE}/admin/print-jobs`, {
       headers: coeAuthHeaders(adminPassword),

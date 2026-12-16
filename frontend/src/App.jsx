@@ -221,7 +221,7 @@ export default function App() {
     );
   }
 
-  if (currentUser.role === 'operator') {
+  if (__ENABLE_DESKTOP_OPERATOR__ && currentUser.role === 'operator') {
     return (
       <div style={{ maxWidth: 1180, margin: '0 auto', padding: '20px' }}>
         <Toaster
