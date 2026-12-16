@@ -404,6 +404,8 @@ def connect_sqlite(
 def get_postgres_pool() -> Optional[Any]:
     """
     Lazily initialize a psycopg_pool.ConnectionPool when DATABASE_URL is set.
+    Enforces bounded connect/pool/reconnect timeouts and TCP keepalives so a
+    Postgres network partition fails closed quickly rather than hanging 30-60s.
     Returns None in offline/SQLite-only mode.
     """
     global _PG_POOL, _PG_POOL_DSN
@@ -417,9 +419,22 @@ def get_postgres_pool() -> Optional[Any]:
             _PG_POOL = None
             _PG_POOL_DSN = ""
         return None
-    if _PG_POOL is not None and _PG_POOL_DSN == dsn:
+
+    min_sz = max(1, int(os.environ.get("PG_POOL_MIN_SIZE", "2")))
+    max_sz = max(min_sz, int(os.environ.get("PG_POOL_MAX_SIZE", "20")))
+    connect_timeout = max(1, int(os.environ.get("PG_CONNECT_TIMEOUT", "3")))
+    pool_timeout = max(0.5, float(os.environ.get("PG_POOL_TIMEOUT", "3.0")))
+    reconnect_timeout = max(1.0, float(os.environ.get("PG_RECONNECT_TIMEOUT", "10.0")))
+    keepalives = max(0, int(os.environ.get("PG_KEEPALIVES", "1")))
+    keepalives_idle = max(1, int(os.environ.get("PG_KEEPALIVES_IDLE", "5")))
+    keepalives_interval = max(1, int(os.environ.get("PG_KEEPALIVES_INTERVAL", "2")))
+    keepalives_count = max(1, int(os.environ.get("PG_KEEPALIVES_COUNT", "2")))
+    statement_timeout_ms = max(500, int(os.environ.get("PG_STATEMENT_TIMEOUT_MS", "5000")))
+
+    cfg_key = f"{dsn}|{min_sz}|{max_sz}|{connect_timeout}|{pool_timeout}|{reconnect_timeout}|{keepalives_idle}"
+    if _PG_POOL is not None and _PG_POOL_DSN == cfg_key:
         return _PG_POOL
-    if _PG_POOL is not None and _PG_POOL_DSN != dsn:
+    if _PG_POOL is not None and _PG_POOL_DSN != cfg_key:
         try:
             _PG_POOL.close()
         except Exception:
@@ -429,10 +444,25 @@ def get_postgres_pool() -> Optional[Any]:
     try:
         from psycopg_pool import ConnectionPool  # type: ignore
 
-        min_sz = max(1, int(os.environ.get("PG_POOL_MIN_SIZE", "2")))
-        max_sz = max(min_sz, int(os.environ.get("PG_POOL_MAX_SIZE", "20")))
-        _PG_POOL = ConnectionPool(conninfo=dsn, min_size=min_sz, max_size=max_sz, open=True)
-        _PG_POOL_DSN = dsn
+        pool_kwargs = {
+            "connect_timeout": connect_timeout,
+            "keepalives": keepalives,
+            "keepalives_idle": keepalives_idle,
+            "keepalives_interval": keepalives_interval,
+            "keepalives_count": keepalives_count,
+            "options": f"-c statement_timeout={statement_timeout_ms}",
+        }
+        _PG_POOL = ConnectionPool(
+            conninfo=dsn,
+            min_size=min_sz,
+            max_size=max_sz,
+            timeout=pool_timeout,
+            reconnect_timeout=reconnect_timeout,
+            kwargs=pool_kwargs,
+            check=ConnectionPool.check_connection,
+            open=True,
+        )
+        _PG_POOL_DSN = cfg_key
         return _PG_POOL
     except ImportError:
         logger.warning("DATABASE_URL is configured but psycopg_pool is not installed; using Supabase/SQLite adapter.")
@@ -450,10 +480,11 @@ def database_exists_or_postgres(sqlite_path: str) -> bool:
 
 
 def check_database_readiness(sqlite_path: str) -> bool:
-    """Verify primary SQLite WAL or Postgres pool responds cleanly."""
+    """Verify primary SQLite WAL or Postgres pool responds within bounded timeout."""
     pool = get_postgres_pool()
     if pool is not None:
-        with pool.connection() as conn:
+        readiness_timeout = max(0.5, float(os.environ.get("PG_READINESS_TIMEOUT", "3.0")))
+        with pool.connection(timeout=readiness_timeout) as conn:
             conn.execute("SELECT 1")
         return True
     conn = connect_sqlite(sqlite_path)

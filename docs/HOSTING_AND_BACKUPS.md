@@ -60,3 +60,18 @@ Backup cadence & off-site storage location: **`[OWNER DECISION NEEDED]`** (recom
     --passphrase-env BACKUP_PASSPHRASE
   ```
   Drill passes only when `restore_vault_check.py` exits `0` with `"ok": true` and exact `table_counts` + `audit_head` match.
+
+---
+
+## 6. Exam-Start Concurrent Login Sizing & PostgreSQL Timeout Hardening
+
+- **Measured Argon2id Concurrency Baseline (F9 Load Run, 2 vCPUs):**
+  - Hashing uses OWASP-aligned **Argon2id** (`m = 65536 KiB` = `64 MiB`, `t = 3` iterations, `p = 1` thread per verification — stored in `backend/app/repositories/users_db.py`). **Never weaken `m` or `t` to chase latency.**
+  - Under `10` simultaneous logins on the `2`-vCPU Compose container, observed **`p95 = 3147.58 ms` (~3.1 s)** with `0` errors (steady-state authenticated API traffic ran at `p95 = 1061.63 ms` across 40 concurrent threads).
+- **Production Sizing Guidance (Without Weakening Password Hashing):**
+  - **Memory headroom:** Each active Argon2id verification allocates `64 MiB` transient RAM. Size container memory >= `(expected_concurrent_logins * 64 MiB) + (workers * 192 MiB) + 512 MiB` safety margin (e.g., `1.5 GiB` minimum for 10 simultaneous logins; `2–4 GiB` for 20–40 simultaneous logins).
+  - **CPU & Uvicorn worker count:** Because `p = 1`, throughput scales linearly with dedicated vCPUs up to Postgres pool limits. Use `uvicorn --workers = min(vCPUs, 4)` (or scale replicas horizontally behind Nginx/cloud LB) when serving `>= 25` exam operators arriving simultaneously.
+  - **Nginx Rate Limit Coordination (`deploy/nginx.conf`):** `auth_zone` enforces `10r/m` (`burst=5`) **per source IP**. If all campus stations sit behind one NAT IP during exam morning roll-call, stagger logins cleanly or ensure stations present distinct Campus VLAN IPs to Nginx (`TRUSTED_PROXY_IPS` configured via CIDR).
+- **PostgreSQL Partition Fail-Closed Timeouts (`backend/app/core/database.py`):**
+  - Default `psycopg_pool` waits (`30s` pool timeout + `300s` reconnect) previously caused `/api/v1/health/ready` to hang `40–60 s` on a network partition.
+  - Hardened defaults: `PG_CONNECT_TIMEOUT=3`, `PG_POOL_TIMEOUT=3.0`, `PG_READINESS_TIMEOUT=3.0`, `PG_RECONNECT_TIMEOUT=10.0`, `PG_KEEPALIVES=1`, `PG_KEEPALIVES_IDLE=5`, `PG_KEEPALIVES_INTERVAL=2`, `PG_KEEPALIVES_COUNT=2`, and `PG_STATEMENT_TIMEOUT_MS=5000`, forcing `/api/v1/health/ready` to fail closed (`503`) within ~`1.5–4 s` when Postgres becomes unreachable.
