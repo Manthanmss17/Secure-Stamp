@@ -155,3 +155,134 @@ Executed offline against `backend.app.main:app` & `station_agent.edge_main` (`ph
 | 5. Staging Supabase RLS (`probe_staging_rls.py`) & live Postgres integration test verified | **NO-GO (Human)** | Staging project required (`HUMAN_TODO.md` §4). |
 | 6. Physical USB/network printer, spooler audit, BitLocker & power-cut WAL rehearsal | **NO-GO (Human)** | Physical exam-cell hardware required (`HUMAN_TODO.md` §5). |
 | 7. Windows code-signed Tauri installer (`cargo tauri build`) & auto-update rollback test | **NO-GO (Human)** | Rust/Minisign/EV cert required (`HUMAN_TODO.md` §6). |
+
+---
+
+## 6. Independent Fresh-Model Re-Verification Addendum (`1951c90` + Extra Scope)
+
+- **Re-Verified Commit:** `1951c90` (`pre-pilot` + `docs/REVERIFY_PROMPT.md` extra-scope update)
+- **Mode:** Offline loopback-only (`tests/offline_guard.py`; real `.env`, `./keys/`, `./vault.db`, `docs/SCAN_REPORT_PART2.md` untouched)
+- **Live Services Not Run Here:** No Docker daemon, no live PostgreSQL 16 instance (`DATABASE_URL` unset -> 5 live PG tests skipped), and no staging Supabase project (`scripts/probe_staging_rls.py --i-confirm-staging` requires human staging credentials).
+
+### 6.1 Verification Results Summary
+
+| Item | Result | Observed Evidence |
+|---|---|---|
+| **1. Boundary & Fail-Closed Env Audit (`T1`–`T5`)** | **PASS** | `edge_node/` absent (`False`); AST scan of all `.py` files under `backend/` found `0` imports of `station_agent` or `edge_node`; `backend.app.main:app` OpenAPI (`90` paths) contains `0` hardware routes (`/printers`, `/print`, `/flush-dram`, `/stop-apps`); `server.py` (`199` lines) is a facade with `0` route definitions. `SECURESTAMP_ENV` unset, `""`, `"PROD"`, `"production"`, `"staging"` all set `is_production_mode()=True`, refuse boot without `liboqs` (`FATAL (B1.1)`), and force `_is_test_paper_preview_enabled()=False`. |
+| **2. Route-Auth Gate & Independent 20-Attack Red-Team** | **PASS** | `scripts/verify_route_auth.py`: `[AUTH CI OK] 135 routes (cloud=125, station=10)`. Independent scratch matrix across all `135` routes (`unauth`, `alg=none`, `expired`, and cross-role `TEACHER`/`PRINT_OPERATOR`/`INSTITUTE_ADMIN` probes) returned `0` unexpected `2xx`/`5xx` responses. Independent 20-attack harness passed **`20/20`** (`#01`–`#20`). |
+| **3. Offline Full Test Suite & `out/` Check** | **PASS** | `python -m unittest discover -s tests`: `Ran 119 tests in 111.857s — OK (skipped=5)` (the 5 skips are `TestLivePostgresConcurrency` when `DATABASE_URL` is unset). `out/` file count remained `128 -> 128` (`0` PDFs created). |
+| **4. Frontend Lint, Builds & Secret Grep** | **PASS (with note)** | `npx oxlint src`: `0 errors`, `80 warnings` (`37` files). `VITE_API_URL=https://api.example.test VITE_TARGET=web npm run build` and `VITE_TARGET=desktop npm run build` both exited `0`. Grep of `dist/` for `localhost:8000`, `supabase.co`, `service_role`, `1234` returned only hex alphabet `"0123456789abcdef"` in `TeacherPortal-*.js` (`0` credential leaks). Note: `web` build still emits `PrintOperatorPortal-*.js` (`26.65 kB`), gated at runtime. |
+| **5. Dependency & Lockfile Integrity** | **PASS** | `requirements.txt`: `25/25` pinned (`==`). `requirements.lock.txt`: `72/72` packages carry `--hash=sha256:`. `frontend/package-lock.json`: `72/72` entries carry `integrity`. |
+| **6. Extra Scope Code Scrutiny** | **ISSUES FOUND** | See §6.3 below (Dockerfile missing `scripts/`, `/tmp/securestamp` dir creation missing for `--read-only --tmpfs /tmp`, Postgres audit verification `limit=1000` & `/audit-logs/verify` path check, D6 Supabase schema drift & 4-char admin user create, Compose `worker` sleep stub & Nginx login regex). |
+
+### 6.2 Mutation Probes (`17` Killed in Isolated `%TEMP%` Copy)
+
+All probes ran in an isolated `%TEMP%` copy of `D:\secure-stamp2` (working repo never mutated):
+
+| Probe ID | Target File & Mutated Control | Test Executed | Outcome & Observed Failure |
+|---|---|---|---|
+| **S1** | `security_config.py`: allow `""` in `is_non_production_env()` | `tests.security.test_t1_fail_closed_env_and_purge` | **KILLED** (`rc=1`, `AssertionError: 'Secure' not found in 'ss_session=...'`) |
+| **S2** | `backend/app/api/v1/coe.py`: remove `require_coe_or_teacher` on `/api/v1/vault-stats` | `scripts/verify_route_auth.py` | **KILLED** (`rc=1`, `[AUTH CI FAIL] Found 1 unguarded routes: cloud:GET /api/v1/vault-stats`) |
+| **S3** | `backend/app/api/v1/coe.py`: downgrade `/api/v1/save-blueprint` to `require_coe_or_teacher` | `tests.security.test_auth_routes_and_idor` | **KILLED** (`rc=1`, `AssertionError: 200 != 403`) |
+| **S4** | `backend/app/api/v1/teacher.py`: bypass `TEACHER` `eff_teacher_id` isolation | `tests.security.test_auth_routes_and_idor` | **KILLED** (`rc=1`, `FAILED (failures=1): + teacher_a`) |
+| **S5** | `backend/app/core/middleware.py`: return `str(exc)` in `global_exception_handler` | `tests.security.test_secrets_and_cors` | **KILLED** (`rc=1`, `FAILED (failures=1): + Internal server error.`) |
+| **S7** | `backend/app/core/auth.py`: trust `X-Forwarded-For` unconditionally | `tests.security.test_auth_hardening_wave1c` | **KILLED** (`rc=1`, `AssertionError: HTTPException not raised`) |
+| **S9** | `backend/app/core/auth.py`: disable `_check_login_rate_limit` `429` raise | `tests.security.test_auth_hardening_wave1c` | **KILLED** (`rc=1`, `AssertionError: 200 != 429`) |
+| **F-04** | `forensics/attribution_engine.py`: skip `pdf_hash_match is False` downgrade | `tests.security.test_forensic_thresholds_and_defaults` | **KILLED** (`rc=1`, `FAILED (failures=1): + PROBABLE_MATCH`) |
+| **A-01** | `audit_log.py`: `return True` when `.head.json` missing | `tests.security.test_phase_d2_high_medium_gaps` | **KILLED** (`rc=1`, `AssertionError: ValueError not raised`) |
+| **U5** | `backend/app/repositories/jobs_blueprints_db.py`: remove `pending` check + `WHERE status = 'pending'` | `tests.security.test_wave3a_job_and_audit_integrity` | **KILLED** (`rc=1`, `AssertionError: HTTPException not raised`) |
+| **D1(B)** | `encryption_engine/crypto_core.py`: bypass `allow_legacy_v1` block | `tests.security.test_phase_d1_critical_gaps` | **KILLED** (`rc=1`, `cryptography.exceptions.InvalidTag` on AAD v2 record) |
+| **EXTRA-PG-1** | `backend/app/core/database.py`: stop translating `?` -> `%s` outside literals | `tests.integration.test_postgres_compatibility` | **KILLED** (`rc=1`, `FAILED (failures=1, skipped=5)`) |
+| **EXTRA-PG-2** | `backend/app/core/database.py`: emit `ON CONFLICT DO NOTHING` instead of `DO UPDATE` | `tests.integration.test_postgres_compatibility` | **KILLED** (`rc=1`, `AssertionError: 'ON CONFLICT (control_key) DO UPDATE SET' not found`) |
+| **EXTRA-D6-1** | `backend/app/core/auth.py`: bypass `_assert_password_change_satisfied` | `tests.security.test_d6_auth_bootstrap_and_redteam` | **KILLED** (`rc=1`, `AssertionError: 200 != 403`) |
+| **EXTRA-D6-2** | `backend/app/core/schema.py`: remove `existing_coe_count == 0` single-shot guard | `tests.security.test_d6_auth_bootstrap_and_redteam` | **KILLED** (`rc=1`, `sqlite3.IntegrityError: UNIQUE constraint failed`) |
+| **EXTRA-DOCKER** | `deploy/Dockerfile`: change `USER 10001:10001` to `USER root` | `tests.security.test_s4_container_readiness` | **KILLED** (`rc=1`, `AssertionError: Regex didn't match: '(?m)^USER\\s+10001:10001\\s*$'`) |
+| **EXTRA-NGINX-COMPOSE** | `deploy/docker-compose.yml`: change `internal: true` to `internal: false` | `tests.security.test_s4_container_readiness` | **KILLED** (`rc=1`, `AssertionError: 'internal: true' not found`) |
+
+### 6.3 Claims Wrong / Overstated & Extra-Scope Findings
+
+1. **`GET /api/v1/institute-admin/accounts-report` crashes in Docker container (`deploy/Dockerfile`):** `backend/app/api/v1/institute_admin.py:295` imports `from scripts.list_accounts_report import is_default_bootstrap_name`, but `deploy/Dockerfile:64-70` does **not** `COPY scripts/ ./scripts/` into `/app` -> HTTP 500 `ModuleNotFoundError` in container deployments.
+2. **Standalone `--read-only --tmpfs /tmp` fails with Dockerfile default paths (`deploy/Dockerfile`, `CONTAINER_SCAN_REPORT.md`):** `deploy/Dockerfile:48-49,72` sets `VAULT_DB_PATH=/tmp/securestamp/vault.db` and `DEFAULT_AUDIT_LOG_PATH=/tmp/securestamp/audit_log.jsonl`, creating `/tmp/securestamp` at build time. Mounting an empty `--tmpfs /tmp` shadows `/tmp/securestamp/`, and `backend/app/core/database.py:393` does not `os.makedirs` the parent directory (Compose happens to mask this by overriding `VAULT_DB_PATH=/tmp/vault.db`).
+3. **PostgreSQL audit verification false-fails past 1,000 rows & on `/audit-logs/verify`:**
+   - `backend/app/api/v1/institute_admin.py:742` calls `verify_cloud_audit_logs()` with default `limit=1000` (`audit_log.py:598-645`), comparing `anchor["last_seq"] != len(rows)` — guaranteeing false `"truncation/fork detected"` once `audit_logs` exceeds `1,000` rows (`10,000` in `audit_log.py:140,504`).
+   - `institute_admin.py:741` passes `log_path=_al.DEFAULT_AUDIT_LOG_PATH` (not `None`), bypassing `if pool is not None and log_path is None:` (`audit_log.py:503`). In ephemeral `/tmp` Postgres containers or multi-worker deployments, `/tmp/audit_log.jsonl` is absent or starts mid-chain (`prev_hash != GENESIS_HASH`), failing `/audit-logs/verify` (`POSTGRES_VERIFICATION.md:73` called `verify_cloud_audit_logs()` directly, missing this).
+   - `audit_log.py:139-144` (`get_last_entry_hash`) returns `True` (bool) instead of a hash string when Postgres is active and `target_path` is absent.
+4. **D6 Supabase schema & admin user provisioning gaps:** `supabase_schema.sql` lacks `last_login`, `must_change_password`, and `is_pilot` columns; `_db_change_user_password` (`users_db.py:831-852`) and `_db_record_user_login` (`users_db.py:814-828`) do not sync to Supabase. Additionally, `POST /api/v1/institute-admin/users` (`institute_admin.py:347-348`) permits 4-character passwords without enforcing `must_change_password=1`.
+5. **Compose `worker` stub & Nginx/trusted-proxy gaps:** `deploy/docker-compose.yml:80` runs a 24h `time.sleep(86400)` placeholder instead of an active worker loop; `deploy/nginx.conf:38` (`^/api/v1/(auth|operator)/login$`) excludes `/api/v1/auth/institute-admin/login` and `/api/v1/auth/change-password` from the strict `auth_zone` (`10r/m`) rate limit; and `TRUSTED_PROXY_IPS` defaults empty while `auth.py:247,362` checks exact IPs (not CIDR ranges).
+6. **Stale documentation metrics (`AUDIT_REPORT.md`, `ARCHITECTURE.md`, `HUMAN_TODO.md`):**
+   - `AUDIT_REPORT.md:19,94` & `ARCHITECTURE.md:59` cite `131` routes (`cloud=121`); actual verified count is `135` (`cloud=125, station=10`).
+   - `AUDIT_REPORT.md:21` cites `80/80` tests; actual suite is `119` tests (`114` passed, `5` skipped without `DATABASE_URL`).
+   - `AUDIT_REPORT.md:157` & `HUMAN_TODO.md:40` cite `23` `requirements.txt` pins and `68`/`71` lockfile packages; actual counts are `25` pins and `72` lockfile packages.
+   - `ARCHITECTURE.md:60` cites `database.py (81)` and claims every `backend/` file is `<= 1,232` lines; `database.py` is `459` lines and `users_db.py` is `1,236` lines.
+   - `ARCHITECTURE.md:14` claims Print Operator UI is `"compiled/gated OUT of web builds"`; `VITE_TARGET=web` still emits `dist/assets/PrintOperatorPortal-*.js` (`26.65 kB`), gated at runtime.
+
+### 6.4 Updated Go / No-Go Verdict
+
+**REMAINS `NO-GO FOR PRODUCTION` (and `NO-GO` for container/PostgreSQL deployment until §6.3 items #1–#4 are fixed alongside open `docs/HUMAN_TODO.md` gates G1–G10, including staging Supabase RLS verification via `scripts/probe_staging_rls.py --i-confirm-staging`).**
+
+---
+
+## 7. v9 Remediation & Re-Check Verification (`F1`–`F8`)
+
+### 7.1 Live Script-Generated Repository Metrics
+
+<!-- BEGIN:report_metrics -->
+- **Generated Metrics (`scripts/report_metrics.py`):**
+  - **Routes (`verify_route_auth.py`):** `136` total (`cloud=126`, `station=10`).
+  - **Offline Test Suite (`tests/`):** `146` discovered (`134` executed offline, `12` env-gated skips: 9 Postgres `DATABASE_URL`, 2 Docker `SECURESTAMP_CONTAINER_IMAGE`, 1 Nginx `SECURESTAMP_TEST_NGINX`).
+  - **Dependencies & Lockfiles:** `requirements.txt` `25/25` pinned (`==`); `requirements.lock.txt` `72` packages / `1903` `--hash=sha256:` entries; `frontend/package-lock.json` `71/71` packages with `integrity`.
+  - **Largest Runtime Modules (LOC):** `station_agent/paper_builder.py` (2508), `ingestion.py` (1988), `forensics/geometric_extractor.py` (1849), `station_agent/printer_health.py` (1589), `fingerprinting/fingerprint_registry.py` (1527).
+  - **Largest `backend/` Modules (LOC):** max `backend/app/repositories/users_db.py` (`1290` lines); top 5: `backend/app/repositories/users_db.py` (1290), `backend/app/repositories/jobs_blueprints_db.py` (1237), `backend/app/core/auth.py` (1076), `backend/app/api/v1/coe.py` (1015), `backend/app/api/v1/institute_admin.py` (867).
+<!-- END:report_metrics -->
+
+### 7.2 Before / After Defect Closure Matrix (`F1`–`F8`)
+
+| ID | Original Claim | What Was Wrong | Fix & Commit | Regression Test | Mutation Result |
+|---|---|---|---|---|---|
+| **F1** | Container image serves all Institute Admin routes | `institute_admin.py` imported `scripts.list_accounts_report`, which `deploy/Dockerfile` omitted -> HTTP 500 `ModuleNotFoundError` | `116bfef`: Extracted shared logic into `backend/app/services/accounts_inventory.py`; CLI delegates; zero `scripts` imports under `backend/` | `tests.security.test_f1_accounts_report_isolation` (incl. live container `/accounts-report` call) | **KILLED** (`F1-NO-SCRIPTS-IMPORT`, `rc=1`) |
+| **F2** | Container boots with `--read-only --tmpfs /tmp` cleanly | `Dockerfile` used `/tmp/securestamp/` created at build time; `--tmpfs /tmp` hid it and `connect_sqlite` did not create parent dirs | `8e31bb7`: Runtime `os.makedirs(parent, exist_ok=True)` in `database.py` & fallback SQLite; `Dockerfile` defaults `/tmp/vault.db`, `/tmp/audit_log.jsonl` | `tests.security.test_f2_readonly_tmpfs_paths` (incl. plain `docker run --read-only --tmpfs /tmp --cap-drop ALL`) | **KILLED** (`F2-SQLITE-MKDIR`, `rc=1`) |
+| **F3** | Postgres `audit_logs` chain & `/audit-logs/verify` verified | `verify_cloud_audit_logs(limit=1000)` false-failed >1,000 rows; `/audit-logs/verify` passed local path; `get_last_entry_hash()` returned `True` | `0bffde0`: Paginated `(seq, id)` cursor + true DB `COUNT(*)/MAX(seq)` comparison; string tail hash; Postgres-authoritative verify when pool active | `tests.integration.test_f3_postgres_audit_chain` (1,505+ rows, tamper/truncate/reorder, 2-worker Postgres, empty file) | **KILLED** (`F3-LAST-HASH-TYPE`, `F3-EMPTY-FAILOPEN`, `rc=1`) |
+| **F4** | D6 account security, password rotation & Supabase parity complete | `supabase_schema.sql` missed D6 columns; login/password change desynced; admin user creation allowed 4-char passwords without `must_change_password` | `19b7857`: Shared `validate_account_password()` (>=12 chars, deny-list/pattern check) on create/reset/change; admin-created/reset forced `must_change_password=1`; D6 schema + sync aligned with authoritative API DB in `ARCHITECTURE.md` | `tests.security.test_f4_d6_account_gaps` (incl. 403 enforcement across operator & station routes) | **KILLED** (`F4-PW-POLICY-LEN`, `EXTRA-D6-1`, `EXTRA-D6-2`, `rc=1`) |
+| **F5** | Nginx auth rate-limit, trusted proxy & Compose production-ready | `auth_zone` regex missed `institute-admin/login`, `change-password`, `refresh`, `station-*`; `TRUSTED_PROXY_IPS` only matched exact strings; Compose `worker` slept 24h | `6539b5a`: Expanded `nginx.conf` `auth_zone` regex; `ipaddress` CIDR IPv4/IPv6 matching fail-closed when unset; removed `worker` stub service; clarified in-process worker pool | `tests.security.test_f5_proxy_ratelimit_compose` (incl. live `nginx:1.27-alpine` `429` burst) | **KILLED** (`F5-CIDR-MATCH`, `S7`, `EXTRA-NGINX-COMPOSE`, `rc=1`) |
+| **F6** | Print Operator UI compiled out of `VITE_TARGET=web` builds | `PrintOperatorPortal-*.js` (~26 kB) still emitted in `web` bundle, gated only at runtime | `8d38726`: Compile-time `__ENABLE_DESKTOP_OPERATOR__` tree-shaken drop in `vite.config.js`, `lazyPortals.js`, `App.jsx`, `client.js` + `REQUIRE_STATION_IDENTITY` server boundary | `tests.security.test_f6_web_build_excludes_operator` (`web` vs `desktop` `dist/` audit) | **KILLED** (`F6-WEB-BUILD-EXCL`, `rc=1`) |
+| **F7** | Mutation probes validate core & new controls | Prior re-check left `S8`, `F-01`, `J-01`, and `U9` un-killed or pattern-mismatched | `69f293b`: Added `tests.security.test_f7_mutation_hardening` covering fresh-JTI `token_version`, raw ASGI `raw_path` + all 42 parameterized routes (`.`, `..`, `%2e%2e`, abs paths), Ed25519-signed `pattern_hash` mismatch, and `probe_authenticode_signed=None/True` OS path spoofing + 7 new F1–F6 probes | `tests.security.test_f7_mutation_hardening` (30/30 isolated `%TEMP%` mutation suite) | **30/30 KILLED, 0 SURVIVED** (see §7.3) |
+| **F8** | Reports match live routes, tests, pins, lockfiles & LOC | Docs still cited stale `131` routes, `80/80` tests, `<= 1,232` lines, and old line counts | Added `scripts/report_metrics.py --check`, `test_f8_doc_metrics_sync.py`, CI drift gate, and synchronized `AUDIT_REPORT.md`, `ARCHITECTURE.md`, `VERIFICATION_REPORT.md` | `tests.unit.test_f8_doc_metrics_sync` & `python scripts/report_metrics.py --check` | CI & unittest fail on any drift |
+
+### 7.3 Complete F7 Mutation Probe Outcome Table (`30/30` Killed in Isolated `%TEMP%` Copy)
+
+| Probe ID | File & Mutated Line / Control | Test Executed | Final Outcome |
+|---|---|---|---|
+| **S1** | `security_config.py`: allow `""` in `is_non_production_env()` | `tests.security.test_t1_fail_closed_env_and_purge` | **KILLED** (`rc=1`, `FAILED (failures=11)`) |
+| **S2** | `backend/app/api/v1/coe.py`: remove `require_coe_or_teacher` on `/api/v1/vault-stats` | `scripts/verify_route_auth.py` | **KILLED** (`rc=1`, `cloud:GET /api/v1/vault-stats (deps=[])`) |
+| **S3** | `backend/app/api/v1/coe.py`: downgrade `save_blueprint_endpoint` to `require_coe_or_teacher` | `tests.security.test_auth_routes_and_idor` | **KILLED** (`rc=1`, `FAILED (failures=1)`) |
+| **S4** | `backend/app/api/v1/teacher.py`: bypass `TEACHER` `eff_teacher_id` isolation | `tests.security.test_auth_routes_and_idor` | **KILLED** (`rc=1`, `FAILED (failures=1)`) |
+| **S5** | `backend/app/core/middleware.py`: return `str(exc)` in `global_exception_handler` | `tests.security.test_secrets_and_cors` | **KILLED** (`rc=1`, `FAILED (failures=1)`) |
+| **S7** | `backend/app/core/auth.py`: bypass `_is_ip_in_trusted_proxies(...)` check | `tests.security.test_auth_hardening_wave1c` | **KILLED** (`rc=1`, `FAILED (failures=1)`) |
+| **S8** | `backend/app/core/auth.py`: disable `claim_ver != expected_ver` & `expected_op_ver` | `tests.security.test_f7_mutation_hardening` | **KILLED** (`rc=1`, `FAILED (failures=1)`) |
+| **S9** | `backend/app/core/auth.py`: disable `_check_login_rate_limit` `429` raise | `tests.security.test_auth_hardening_wave1c` | **KILLED** (`rc=1`, `FAILED (failures=1)`) |
+| **F-01-MW** | `backend/app/core/middleware.py`: disable `raw_path` dot-segment check (`tail in ...`) | `tests.security.test_f7_mutation_hardening` | **KILLED** (`rc=1`, `FAILED (failures=1)`) |
+| **F-01-ID** | `backend/app/api/v1/fingerprints_forensics.py`: disable `_INVESTIGATION_ID_RE.fullmatch` | `tests.security.test_f7_mutation_hardening` | **KILLED** (`rc=1`, `FAILED (failures=1, errors=1)`) |
+| **F-04** | `forensics/attribution_engine.py`: skip `pdf_hash_match is False` downgrade | `tests.security.test_forensic_thresholds_and_defaults` | **KILLED** (`rc=1`, `FAILED (failures=1)`) |
+| **J-01-SPEC** | `job_spec.py`: disable `pattern_hash` `hmac.compare_digest` in `verify_job_hmac` | `tests.security.test_f7_mutation_hardening` | **KILLED** (`rc=1`, `FAILED (failures=1)`) |
+| **J-01-VERIFY** | `station_agent/job_verify.py`: disable `pattern_hash` `hmac.compare_digest` check | `tests.security.test_f7_mutation_hardening` | **KILLED** (`rc=1`, `FAILED (failures=1)`) |
+| **A-01** | `audit_log.py`: `return True` when `.head.json` missing | `tests.security.test_phase_d2_high_medium_gaps` | **KILLED** (`rc=1`, `FAILED (failures=1)`) |
+| **U5** | `backend/app/repositories/jobs_blueprints_db.py`: drop `pending` guard + `WHERE` predicate | `tests.security.test_wave3a_job_and_audit_integrity` | **KILLED** (`rc=1`, `FAILED (failures=1)`) |
+| **U9** | `station_agent/printer_health.py`: `_is_trusted_windows_system_path` returns `True` | `tests.security.test_f7_mutation_hardening` | **KILLED** (`rc=1`, `FAILED (failures=1)`) |
+| **D1(B)** | `encryption_engine/crypto_core.py`: bypass `allow_legacy_v1` block | `tests.security.test_phase_d1_critical_gaps` | **KILLED** (`rc=1`, `FAILED (errors=1)`) |
+| **EXTRA-PG-1** | `backend/app/core/database.py`: stop translating `?` -> `%s` outside literals | `tests.integration.test_postgres_compatibility` | **KILLED** (`rc=1`, `FAILED (failures=1, skipped=5)`) |
+| **EXTRA-PG-2** | `backend/app/core/database.py`: emit `ON CONFLICT DO NOTHING` on `INSERT OR REPLACE` | `tests.integration.test_postgres_compatibility` | **KILLED** (`rc=1`, `FAILED (failures=1, skipped=5)`) |
+| **EXTRA-D6-1** | `backend/app/core/auth.py`: bypass `_assert_password_change_satisfied` | `tests.security.test_d6_auth_bootstrap_and_redteam` | **KILLED** (`rc=1`, `FAILED (failures=1)`) |
+| **EXTRA-D6-2** | `backend/app/core/schema.py`: remove `existing_coe_count == 0` bootstrap guard | `tests.security.test_d6_auth_bootstrap_and_redteam` | **KILLED** (`rc=1`, `FAILED (errors=4)`) |
+| **EXTRA-DOCKER** | `deploy/Dockerfile`: change `USER 10001:10001` to `USER root` | `tests.security.test_s4_container_readiness` | **KILLED** (`rc=1`, `FAILED (failures=1)`) |
+| **EXTRA-NGINX-COMPOSE** | `deploy/docker-compose.yml`: change `internal: true` to `internal: false` | `tests.security.test_s4_container_readiness` | **KILLED** (`rc=1`, `FAILED (failures=1)`) |
+| **F1-NO-SCRIPTS-IMPORT** | `backend/app/api/v1/institute_admin.py`: import from `scripts.list_accounts_report` | `tests.security.test_f1_accounts_report_isolation` | **KILLED** (`rc=1`, `FAILED (failures=2, skipped=1)`) |
+| **F2-SQLITE-MKDIR** | `backend/app/core/database.py`: disable runtime `os.makedirs(parent)` | `tests.security.test_f2_readonly_tmpfs_paths` | **KILLED** (`rc=1`, `FAILED (errors=1, skipped=1)`) |
+| **F3-LAST-HASH-TYPE** | `audit_log.py`: `get_last_entry_hash()` returns `True` bool instead of hash string | `tests.integration.test_f3_postgres_audit_chain` | **KILLED** (`rc=1`, `FAILED (failures=1, skipped=4)`) |
+| **F3-EMPTY-FAILOPEN** | `audit_log.py`: return `True` when audit file is empty | `tests.integration.test_f3_postgres_audit_chain` | **KILLED** (`rc=1`, `FAILED (failures=1, skipped=4)`) |
+| **F4-PW-POLICY-LEN** | `backend/app/core/auth.py`: weaken `validate_account_password` `< 12` to `< 4` | `tests.security.test_f4_d6_account_gaps` | **KILLED** (`rc=1`, `FAILED (failures=1)`) |
+| **F5-CIDR-MATCH** | `backend/app/core/auth.py`: replace `addr in net` with exact network address check | `tests.security.test_f5_proxy_ratelimit_compose` | **KILLED** (`rc=1`, `FAILED (failures=1, skipped=1)`) |
+| **F6-WEB-BUILD-EXCL** | `frontend/vite.config.js`: hardcode `__ENABLE_DESKTOP_OPERATOR__: true` | `tests.security.test_f6_web_build_excludes_operator` | **KILLED** (`rc=1`, `FAILED (failures=1)`) |
+
+### 7.4 F8 Verdict
+
+- **`NO-GO FOR PRODUCTION`** remains unchanged pending Task `F9` full real-stack/PostgreSQL/Trivy/clean-clone re-verification and open human prerequisites in `docs/HUMAN_TODO.md` (including staging Supabase RLS verification via `scripts/probe_staging_rls.py --i-confirm-staging`).

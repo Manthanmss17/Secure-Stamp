@@ -22,10 +22,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install --require-hashes -r requirements.lock.txt
           pip install ruff bandit pip-audit semgrep
-      - name: Route Authorization Gate & RLS Verification
+      - name: Route Authorization Gate, RLS & Metrics Sync Verification
         run: |
           python scripts/verify_route_auth.py
           python scripts/verify_rls_schema.py
+          python scripts/report_metrics.py --check
       - name: Full Offline Test Suite (Unit, Integration, Security, E2E)
         run: python -m unittest discover -s tests -v
       - name: Station Agent Self-Test

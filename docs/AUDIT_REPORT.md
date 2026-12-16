@@ -16,11 +16,19 @@
   - **D3 = Yes:** Migrated to server-issued `HttpOnly; SameSite=Strict` cookies + CSRF token (`ss_csrf_token`), `/api/v1/auth/me`, token revocation (`token_version`), and strict `service_role`-only RLS across all 18 `public.*` Supabase tables.
   - **D4 = Yes:** Executed Section 7 dead-file cleanup, archived Phase-0 planning docs into `docs/archive/`, and synchronized Section 8 documentation.
 - **Automated Verification Gates:**
-  - Route authorization gate (`scripts/verify_route_auth.py`): **131/131** routes verified with explicit auth/role dependencies (`cloud=121`, `station=10`).
+  - Route authorization gate (`scripts/verify_route_auth.py`): **136/136** routes verified with explicit auth/role dependencies (`cloud=126`, `station=10`).
   - Supabase RLS schema gate (`scripts/verify_rls_schema.py`): **18/18** `public.*` tables verified with `ENABLE ROW LEVEL SECURITY` + `service_role` policy.
-  - Offline security, E2E, and chaos suite (`python -m unittest discover -s tests`): **80/80** passing offline (`tests/offline_guard.py` blocks outbound sockets, redirects `VAULT_DB_PATH`/`ingestion.VAULT_DB_PATH`/audit/forensics to `tmp_path`, forces `ALLOW_TEST_PAPER_PREVIEW=0` by default).
-  - Independent adversarial harness (`phase_c_redteam.py`): **20/20** scenarios rejected/contained safely across both cloud and station apps.
-  - Frontend builds & lint (`frontend/`): `VITE_TARGET=web` and `VITE_TARGET=desktop` production builds exit 0; `oxlint` reports `0` errors (`80` non-security compiler/hook/style warnings down from `114`, zero `[INEFFECTIVE_DYNAMIC_IMPORT]` warnings).
+  - Offline security, E2E, and chaos suite (`python -m unittest discover -s tests`): **146** discovered (**134** executed offline, **12** env-gated skips for live Postgres `DATABASE_URL` / live Docker / live Nginx when unset; `tests/offline_guard.py` blocks outbound sockets, redirects `VAULT_DB_PATH`/`ingestion.VAULT_DB_PATH`/audit/forensics to `tmp_path`, forces `ALLOW_TEST_PAPER_PREVIEW=0` by default).
+  - Independent adversarial harness (`phase_c_redteam.py` / `reverify_auth_and_redteam.py`): **20/20** scenarios rejected/contained safely across both cloud and station apps.
+  - Frontend builds & lint (`frontend/`): `VITE_TARGET=web` and `VITE_TARGET=desktop` production builds exit 0 (`PrintOperatorPortal` and `LivePrintConsole` compiled out of `web` build via `__ENABLE_DESKTOP_OPERATOR__`); `oxlint` reports `0` errors (`80` non-security compiler/hook/style warnings down from `114`, zero `[INEFFECTIVE_DYNAMIC_IMPORT]` warnings).
+<!-- BEGIN:report_metrics -->
+- **Generated Metrics (`scripts/report_metrics.py`):**
+  - **Routes (`verify_route_auth.py`):** `136` total (`cloud=126`, `station=10`).
+  - **Offline Test Suite (`tests/`):** `146` discovered (`134` executed offline, `12` env-gated skips: 9 Postgres `DATABASE_URL`, 2 Docker `SECURESTAMP_CONTAINER_IMAGE`, 1 Nginx `SECURESTAMP_TEST_NGINX`).
+  - **Dependencies & Lockfiles:** `requirements.txt` `25/25` pinned (`==`); `requirements.lock.txt` `72` packages / `1903` `--hash=sha256:` entries; `frontend/package-lock.json` `71/71` packages with `integrity`.
+  - **Largest Runtime Modules (LOC):** `station_agent/paper_builder.py` (2508), `ingestion.py` (1988), `forensics/geometric_extractor.py` (1849), `station_agent/printer_health.py` (1589), `fingerprinting/fingerprint_registry.py` (1527).
+  - **Largest `backend/` Modules (LOC):** max `backend/app/repositories/users_db.py` (`1290` lines); top 5: `backend/app/repositories/users_db.py` (1290), `backend/app/repositories/jobs_blueprints_db.py` (1237), `backend/app/core/auth.py` (1076), `backend/app/api/v1/coe.py` (1015), `backend/app/api/v1/institute_admin.py` (867).
+<!-- END:report_metrics -->
 
 ---
 
@@ -91,7 +99,7 @@
 | :--- | :--- | :--- | :--- |
 | **S-M1** | **CONFIRMED** | **FIXED (`1839f09`)** | Strikes (`operator_violation_state`), live progress (`print_job_progress`), and consumed previews (`consumed_test_previews`) persisted in DB across restarts. |
 | **S-M2, F-06** | **CONFIRMED** | **FIXED (`73fd707`, `1839f09`)** | Removed `SUPABASE_ANON_KEY` fallback in `server.py` & `fingerprint_registry.py`; cloud config mismatches fail loudly and log role (never keys). |
-| **S-M3** | **CONFIRMED** | **FIXED (`bfbe6c9`, `ed20b10`)** | Split monolith `server.py` (now `199`-line facade) into `backend/app/` (`121` cloud routes, non-importable from `station_agent` — AST-verified) and `station_agent/api.py` (`10` hardware/GDI printing routes); removed `edge_node/` duplicates. |
+| **S-M3** | **CONFIRMED** | **FIXED (`bfbe6c9`, `ed20b10`)** | Split monolith `server.py` (now `199`-line facade) into `backend/app/` (`126` cloud routes across `v1` + legacy aliases, non-importable from `station_agent` — AST-verified) and `station_agent/api.py` (`10` hardware/GDI printing routes); removed `edge_node/` duplicates. |
 | **S12** | **CONFIRMED** | **FIXED (`1839f09`, `bba3f2a`)** | Fail-closed env defaults disable test PDF preview in production or when `SECURESTAMP_ENV` is unset/typoed. |
 | **S13** | **CONFIRMED** | **FIXED (`f9c0fb3`, `738efc6`)** | Zero `except: pass` or bare `print()` warnings remain in auth, crypto, signing, audit, print, or API routes (`test_t3_s13_and_u9.py` AST-enforced); remaining best-effort handlers outside critical paths are enumerated in Section 4.1 below. |
 | **J-02, J-03** | **CONFIRMED** | **FIXED (`93519c1`)** | Added >=32-byte key enforcement, Ed25519 signing, `not_before`/`exp`/`provisioned_by` claims, and prevented stringifying section dicts into `topics`. |
