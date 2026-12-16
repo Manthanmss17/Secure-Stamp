@@ -691,8 +691,27 @@ def get_institute_audit_logs(
 
 @router.get("/api/v1/institute-admin/audit-logs/verify")
 def verify_institute_audit_chain(_admin: Dict[str, Any] = Depends(require_institute_admin)):
-    """Executes fail-closed local + cloud audit chain & HMAC verification."""
+    """Executes fail-closed audit chain & HMAC verification (PostgreSQL authoritative when active, else local JSONL)."""
     import audit_log as _al
+
+    if _al._get_pg_pool() is not None:
+        cloud_res = _al.verify_cloud_audit_logs()
+        pg_total = int(cloud_res.get("total_entries") or 0)
+        if not cloud_res.get("valid"):
+            return {
+                "valid": False,
+                "total_entries": pg_total,
+                "broken_index": cloud_res.get("broken_index") or 1,
+                "detail": str(cloud_res.get("detail") or "PostgreSQL audit chain verification failed."),
+                "cloud_verification": cloud_res,
+            }
+        return {
+            "valid": True,
+            "total_entries": pg_total,
+            "broken_index": None,
+            "detail": f"Chain Verified ({pg_total} Entries, 0 Tampered)",
+            "cloud_verification": cloud_res,
+        }
 
     log_path = _al.DEFAULT_AUDIT_LOG_PATH
     total_entries = 0

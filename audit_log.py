@@ -137,11 +137,10 @@ def get_last_entry_hash(log_path: Optional[str] = None) -> str:
     target_path = log_path or DEFAULT_AUDIT_LOG_PATH
     pool = _get_pg_pool()
     if pool is not None and log_path is None:
-        pg_res = verify_cloud_audit_logs(limit=10000)
+        pg_res = verify_cloud_audit_logs()
         if not pg_res.get("valid"):
             raise ValueError(str(pg_res.get("detail") or "PostgreSQL audit log verification failed."))
-        if not os.path.exists(target_path):
-            return True
+        return str(pg_res.get("last_entry_hash") or GENESIS_HASH)
 
     if not os.path.exists(target_path):
         return GENESIS_HASH
@@ -500,12 +499,11 @@ def verify_audit_log(
     """
     target_path = log_path or DEFAULT_AUDIT_LOG_PATH
     pool = _get_pg_pool()
-    if pool is not None and log_path is None:
-        pg_res = verify_cloud_audit_logs(limit=10000)
+    if pool is not None and (log_path is None or os.path.abspath(target_path) == os.path.abspath(DEFAULT_AUDIT_LOG_PATH)):
+        pg_res = verify_cloud_audit_logs()
         if not pg_res.get("valid"):
             raise ValueError(str(pg_res.get("detail") or "PostgreSQL audit log verification failed."))
-        if not os.path.exists(target_path):
-            return True
+        return True
 
     if not os.path.exists(target_path):
         if fail_on_missing:
@@ -588,64 +586,132 @@ def verify_audit_log(
 def verify_cloud_audit_logs(limit: int = 1000) -> Dict[str, Any]:
     """
     Verify hash-chain links and keyed entry HMACs across PostgreSQL or Supabase ``public.audit_logs``.
-    Returns dict with ``checked``, ``valid``, ``broken_index``, and ``detail``.
+    Paginates the full PostgreSQL chain and validates ``AUDIT_CHAIN_HEAD`` against true DB count/max(seq).
     """
     pool = _get_pg_pool()
     if pool is not None:
         key = _get_audit_hmac_key()
+        page_size = max(250, min(5000, int(limit or 1000)))
         with pool.connection() as pg_conn:
             _ensure_pg_audit_tables(pg_conn)
-            rows = pg_conn.execute(
-                "SELECT seq, event_type, details, entry_hash, prev_hash, entry_hmac, created_at FROM audit_logs ORDER BY seq ASC, id ASC LIMIT %s",
-                (int(limit),),
-            ).fetchall()
+            stats_row = pg_conn.execute(
+                "SELECT COUNT(*), COALESCE(MAX(seq), 0) FROM audit_logs"
+            ).fetchone()
+            total_count = int(stats_row[0] or 0) if stats_row else 0
+            max_seq = int(stats_row[1] or 0) if stats_row else 0
             head_row = pg_conn.execute(
                 "SELECT control_value FROM system_controls WHERE control_key = 'AUDIT_CHAIN_HEAD' LIMIT 1"
             ).fetchone()
-        if not rows:
-            return {"checked": True, "valid": True, "total_entries": 0, "broken_index": None, "detail": "Postgres audit_logs empty"}
-        expected_prev = GENESIS_HASH
-        for idx, r in enumerate(rows, start=1):
-            seq_val, ev_type, det_raw, e_hash, p_hash, e_hmac, ts_val = r
-            if int(seq_val) != idx or not hmac.compare_digest(str(p_hash or ""), expected_prev):
+
+            if total_count == 0:
+                if head_row and head_row[0]:
+                    try:
+                        anchor = json.loads(head_row[0])
+                        if int(anchor.get("last_seq") or 0) > 0:
+                            return {
+                                "checked": True,
+                                "valid": False,
+                                "total_entries": 0,
+                                "broken_index": 1,
+                                "detail": "Postgres AUDIT_CHAIN_HEAD truncation detected: audit_logs empty.",
+                            }
+                    except Exception as exc:
+                        return {"checked": True, "valid": False, "total_entries": 0, "broken_index": 1, "detail": f"Postgres AUDIT_CHAIN_HEAD invalid: {exc}"}
+                return {
+                    "checked": True,
+                    "valid": True,
+                    "total_entries": 0,
+                    "broken_index": None,
+                    "last_entry_hash": GENESIS_HASH,
+                    "detail": "Postgres audit_logs empty",
+                }
+
+            if total_count != max_seq:
                 return {
                     "checked": True,
                     "valid": False,
-                    "total_entries": len(rows),
-                    "broken_index": idx,
-                    "detail": f"Postgres audit chain broken at seq {idx}: prev_hash/seq mismatch.",
+                    "total_entries": total_count,
+                    "broken_index": min(total_count + 1, max_seq or 1),
+                    "detail": f"Postgres audit chain gap/duplicate detected: count={total_count}, max_seq={max_seq}.",
                 }
-            det = json.loads(det_raw) if isinstance(det_raw, str) else (det_raw or {})
-            core = {"seq": int(seq_val), "timestamp": str(ts_val), "event": str(ev_type), "details": det}
-            if not hmac.compare_digest(_compute_entry_hash(expected_prev, core), str(e_hash or "")):
-                return {
-                    "checked": True,
-                    "valid": False,
-                    "total_entries": len(rows),
-                    "broken_index": idx,
-                    "detail": f"Postgres audit tampered at seq {idx}: entry_hash mismatch.",
-                }
-            exp_hmac = _compute_entry_hmac({**core, "prev_hash": expected_prev, "entry_hash": str(e_hash)}, key)
-            if not hmac.compare_digest(exp_hmac, str(e_hmac or "")):
-                return {
-                    "checked": True,
-                    "valid": False,
-                    "total_entries": len(rows),
-                    "broken_index": idx,
-                    "detail": f"Postgres audit tampered at seq {idx}: entry_hmac mismatch.",
-                }
-            expected_prev = str(e_hash)
+
+            expected_prev = GENESIS_HASH
+            idx = 0
+            last_seq_cursor = -1
+            last_id_cursor = -1
+            while True:
+                batch = pg_conn.execute(
+                    """
+                    SELECT id, seq, event_type, details, entry_hash, prev_hash, entry_hmac, created_at
+                    FROM audit_logs
+                    WHERE (seq, id) > (%s, %s)
+                    ORDER BY seq ASC, id ASC
+                    LIMIT %s
+                    """,
+                    (last_seq_cursor, last_id_cursor, page_size),
+                ).fetchall()
+                if not batch:
+                    break
+                for r in batch:
+                    idx += 1
+                    row_id, seq_val, ev_type, det_raw, e_hash, p_hash, e_hmac, ts_val = r
+                    last_seq_cursor = int(seq_val)
+                    last_id_cursor = int(row_id)
+                    if int(seq_val) != idx or not hmac.compare_digest(str(p_hash or ""), expected_prev):
+                        return {
+                            "checked": True,
+                            "valid": False,
+                            "total_entries": total_count,
+                            "broken_index": idx,
+                            "detail": f"Postgres audit chain broken at seq {idx}: prev_hash/seq mismatch.",
+                        }
+                    det = json.loads(det_raw) if isinstance(det_raw, str) else (det_raw or {})
+                    core = {"seq": int(seq_val), "timestamp": str(ts_val), "event": str(ev_type), "details": det}
+                    if not hmac.compare_digest(_compute_entry_hash(expected_prev, core), str(e_hash or "")):
+                        return {
+                            "checked": True,
+                            "valid": False,
+                            "total_entries": total_count,
+                            "broken_index": idx,
+                            "detail": f"Postgres audit tampered at seq {idx}: entry_hash mismatch.",
+                        }
+                    exp_hmac = _compute_entry_hmac({**core, "prev_hash": expected_prev, "entry_hash": str(e_hash)}, key)
+                    if not hmac.compare_digest(exp_hmac, str(e_hmac or "")):
+                        return {
+                            "checked": True,
+                            "valid": False,
+                            "total_entries": total_count,
+                            "broken_index": idx,
+                            "detail": f"Postgres audit tampered at seq {idx}: entry_hmac mismatch.",
+                        }
+                    expected_prev = str(e_hash)
+
+        if idx != total_count:
+            return {
+                "checked": True,
+                "valid": False,
+                "total_entries": total_count,
+                "broken_index": idx + 1,
+                "detail": f"Postgres audit chain verified {idx} of {total_count} rows.",
+            }
         if head_row and head_row[0]:
             try:
                 anchor = json.loads(head_row[0])
                 exp_head_hmac = _compute_head_hmac(int(anchor["last_seq"]), str(anchor["last_entry_hash"]), key)
                 if not hmac.compare_digest(exp_head_hmac, str(anchor.get("head_hmac") or "")):
-                    return {"checked": True, "valid": False, "total_entries": len(rows), "broken_index": len(rows), "detail": "Postgres AUDIT_CHAIN_HEAD HMAC mismatch."}
-                if int(anchor["last_seq"]) != len(rows) or not hmac.compare_digest(str(anchor["last_entry_hash"]), expected_prev):
-                    return {"checked": True, "valid": False, "total_entries": len(rows), "broken_index": len(rows), "detail": "Postgres AUDIT_CHAIN_HEAD truncation/fork detected."}
+                    return {"checked": True, "valid": False, "total_entries": total_count, "broken_index": total_count, "detail": "Postgres AUDIT_CHAIN_HEAD HMAC mismatch."}
+                if int(anchor["last_seq"]) != max_seq or int(anchor["last_seq"]) != total_count or not hmac.compare_digest(str(anchor["last_entry_hash"]), expected_prev):
+                    return {"checked": True, "valid": False, "total_entries": total_count, "broken_index": total_count, "detail": "Postgres AUDIT_CHAIN_HEAD truncation/fork detected."}
             except Exception as exc:
-                return {"checked": True, "valid": False, "total_entries": len(rows), "broken_index": len(rows), "detail": f"Postgres AUDIT_CHAIN_HEAD invalid: {exc}"}
-        return {"checked": True, "valid": True, "total_entries": len(rows), "broken_index": None, "detail": f"Postgres audit_logs verified ({len(rows)} entries)"}
+                return {"checked": True, "valid": False, "total_entries": total_count, "broken_index": total_count, "detail": f"Postgres AUDIT_CHAIN_HEAD invalid: {exc}"}
+        return {
+            "checked": True,
+            "valid": True,
+            "total_entries": total_count,
+            "broken_index": None,
+            "last_entry_hash": expected_prev,
+            "detail": f"Postgres audit_logs verified ({total_count} entries)",
+        }
 
     sb = _get_supabase_client()
     if sb is None:
