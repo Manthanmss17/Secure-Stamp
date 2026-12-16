@@ -45,8 +45,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     OQS_INSTALL_PATH="/usr/local" \
     LD_LIBRARY_PATH="/usr/local/lib" \
     SECURESTAMP_DEPLOYMENT_MODE="cloud" \
-    VAULT_DB_PATH="/tmp/securestamp/vault.db" \
-    DEFAULT_AUDIT_LOG_PATH="/tmp/securestamp/audit_log.jsonl"
+    VAULT_DB_PATH="/tmp/vault.db" \
+    DEFAULT_AUDIT_LOG_PATH="/tmp/audit_log.jsonl"
 
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get upgrade -y --no-install-recommends \
@@ -69,7 +69,6 @@ COPY server.py security_config.py audit_log.py job_spec.py pattern_schema.py ing
      ocr_preprocessor.py question_segmenter.py question_classifier.py dedup_engine.py \
      diagram_extractor.py spell_corrector.py glm_ocr.py ./
 
-RUN mkdir -p /tmp/securestamp && chown -R 10001:10001 /tmp/securestamp
 USER 10001:10001
 
 EXPOSE 8000

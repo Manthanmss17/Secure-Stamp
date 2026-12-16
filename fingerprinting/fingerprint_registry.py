@@ -27,7 +27,12 @@ except ImportError:
     _DB_OPERATIONAL_ERRORS = (sqlite3.OperationalError,)
 
     def _db_connect_sqlite(db_path: str, *, isolation_level: Optional[str] = "", row_factory: Any = None):
-        conn = sqlite3.connect(db_path, timeout=15.0, isolation_level=isolation_level)
+        clean_path = (db_path or "").strip() or "./vault.db"
+        if clean_path != ":memory:" and not clean_path.startswith("file:"):
+            parent = os.path.dirname(os.path.abspath(clean_path))
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+        conn = sqlite3.connect(clean_path, timeout=15.0, isolation_level=isolation_level)
         if row_factory is not None:
             conn.row_factory = row_factory
         return conn

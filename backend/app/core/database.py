@@ -390,7 +390,12 @@ def connect_sqlite(
     pool = get_postgres_pool()
     if pool is not None:
         return _PostgresCompatConnection(pool, row_factory=row_factory)
-    conn = sqlite3.connect(db_path, timeout=15.0, isolation_level=isolation_level)
+    clean_path = (db_path or "").strip() or "./vault.db"
+    if clean_path != ":memory:" and not clean_path.startswith("file:"):
+        parent = os.path.dirname(os.path.abspath(clean_path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+    conn = sqlite3.connect(clean_path, timeout=15.0, isolation_level=isolation_level)
     if row_factory is not None:
         conn.row_factory = row_factory
     return configure_sqlite_connection(conn)
