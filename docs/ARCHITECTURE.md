@@ -21,7 +21,7 @@ SecureStamp (`secure-stamp2`) separates cloud-deployable orchestration & forensi
 |     - Stateless auth (JWT HS256 + token_version + Argon2id accounts)  |
 |     - Authoritative API DB (PostgreSQL / SQLite vault.db) for         |
 |       accounts & auth state; Supabase is a service_role mirror (RLS)  |
-|     - Background worker queue (backend/app/workers/job_queue.py)      |
+|     - In-process worker pool (backend/app/workers/job_queue.py)       |
 |     - Ciphertext-only vault: stores NO station private keys           |
 +-----------------------------------+-----------------------------------+
                                     | Authenticated Station HTTPS + Ed25519

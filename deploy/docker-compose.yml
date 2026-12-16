@@ -73,39 +73,6 @@ services:
     networks:
       - internal
 
-  worker:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
-    command: ["python", "-c", "import time, backend.app.workers.job_queue; print('Worker ready'); time.sleep(86400)"]
-    restart: unless-stopped
-    read_only: true
-    tmpfs:
-      - /tmp:size=256m,noexec,nosuid
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    environment:
-      SECURESTAMP_ENV: production
-      DATABASE_URL: ${DATABASE_URL}
-      REDIS_URL: redis://redis:6379/0
-      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-}
-      SESSION_TOKEN_SECRET: ${SESSION_TOKEN_SECRET}
-      JOB_SIGNING_KEY: ${JOB_SIGNING_KEY}
-      AUDIT_SIGNING_KEY: ${AUDIT_SIGNING_KEY}
-      FINGERPRINT_HMAC_SECRET: ${FINGERPRINT_HMAC_SECRET}
-    deploy:
-      resources:
-        limits:
-          cpus: "2.0"
-          memory: 2048M
-    depends_on:
-      - postgres
-      - redis
-    networks:
-      - internal
-
   postgres:
     image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
     restart: unless-stopped

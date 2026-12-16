@@ -7,6 +7,7 @@ import gc
 import hashlib
 import hmac
 import io
+import ipaddress
 import json
 import logging
 import math
@@ -275,16 +276,39 @@ def decode_operator_token(token: str) -> Dict[str, Any]:
     return decode_role_token(token, expected_roles=("operator",))
 
 
-def _trusted_proxy_set() -> set[str]:
+def _trusted_proxy_networks() -> Tuple[Any, ...]:
     trusted_raw = os.environ.get("TRUSTED_PROXY_IPS", "")
-    return {ip.strip() for ip in trusted_raw.split(",") if ip.strip()}
+    nets = []
+    for item in trusted_raw.split(","):
+        clean = item.strip()
+        if not clean:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(clean, strict=False))
+        except ValueError:
+            logger.warning("Ignoring invalid TRUSTED_PROXY_IPS entry: %r", clean)
+    return tuple(nets)
+
+
+def _is_ip_in_trusted_proxies(ip_str: str, networks: Optional[Tuple[Any, ...]] = None) -> bool:
+    clean = str(ip_str or "").strip()
+    if not clean:
+        return False
+    nets = _trusted_proxy_networks() if networks is None else networks
+    if not nets:
+        return False
+    try:
+        addr = ipaddress.ip_address(clean)
+    except ValueError:
+        return False
+    return any(addr in net for net in nets)
 
 
 def _is_trusted_proxy_peer(request: Optional[Request]) -> bool:
     if request is None or request.client is None:
         return False
     peer_ip = str(request.client.host or "").strip()
-    return bool(peer_ip and peer_ip in _trusted_proxy_set())
+    return _is_ip_in_trusted_proxies(peer_ip)
 
 
 def _is_https_request(request: Optional[Request]) -> bool:
@@ -393,18 +417,17 @@ def _extract_operator_token(
 
 
 def _resolve_client_ip(request: Optional[Request]) -> str:
-    """Resolve client IP without trusting X-Forwarded-For unless peer is in TRUSTED_PROXY_IPS."""
+    """Resolve client IP without trusting X-Forwarded-For unless peer matches TRUSTED_PROXY_IPS (IP or CIDR)."""
     if request is None or request.client is None:
         return ""
     peer_ip = str(request.client.host or "").strip()
-    trusted_raw = os.environ.get("TRUSTED_PROXY_IPS", "")
-    trusted_proxies = {ip.strip() for ip in trusted_raw.split(",") if ip.strip()}
-    if peer_ip and peer_ip in trusted_proxies:
+    trusted_nets = _trusted_proxy_networks()
+    if _is_ip_in_trusted_proxies(peer_ip, trusted_nets):
         fwd = str(request.headers.get("X-Forwarded-For") or "").strip()
         if fwd:
             hops = [h.strip() for h in fwd.split(",") if h.strip()]
             for hop in reversed(hops):
-                if hop not in trusted_proxies:
+                if not _is_ip_in_trusted_proxies(hop, trusted_nets):
                     return hop
             return hops[0]
     return peer_ip
