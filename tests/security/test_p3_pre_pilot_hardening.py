@@ -73,6 +73,10 @@ def _mock_station_hw():
 
 class TestP3PrePilotHardening(unittest.TestCase):
     def setUp(self):
+        self.db_env_patch = patch.dict(os.environ, {"DATABASE_URL": ""}, clear=False)
+        self.db_env_patch.start()
+        from backend.app.core import database as _db_mod
+        _db_mod.get_postgres_pool()
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db_path = os.path.join(self.tmp.name, "vault.db")
         self.audit_path = os.path.join(self.tmp.name, "audit.jsonl")
@@ -129,6 +133,9 @@ class TestP3PrePilotHardening(unittest.TestCase):
         audit_log.DEFAULT_AUDIT_LOG_PATH = self.orig_audit
         server._create_supabase_client = self.orig_sb
         self.tmp.cleanup()
+        self.db_env_patch.stop()
+        from backend.app.core import database as _db_mod
+        _db_mod.get_postgres_pool()
 
     # ------------------------------------------------------------------
     # P3.a: Signed server timestamp & 120s clock-skew tolerance

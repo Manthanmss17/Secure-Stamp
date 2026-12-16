@@ -82,3 +82,38 @@ Executed `run_http_load.py` over TCP HTTP against the 3-worker `uvicorn` contain
   - Matched exact counts across all **`28`** tables (including `audit_logs: 130`, `department_subjects: 50`, `departments: 5`, `institute_users: 5`, `print_jobs: 4`, `print_stations: 2`, `questions: 1`, `system_controls: 2`).
   - Verified restored `AUDIT_CHAIN_HEAD` HMAC (`3ac0268d6cd7fd3f4ce28f11787618cd844c373f2d4d2e804ce06324749fbe33`, `last_seq: 130`) matched pre-backup chain head verbatim.
   - **Operational note:** Backup/restore tooling host `pg_dump`/`pg_restore` must match the PostgreSQL server major version (`16`); `pg_dump` v17 injects `SET transaction_timeout = 0;` which Postgres 16 rejects.
+
+---
+
+## 7. Prompt v9 (`F9`) Live Re-Verification Addendum (`2026-12-16`)
+
+Re-verified on `pre-pilot` after F1–F8 fixes against live `postgres:16-alpine`, `redis:7-alpine`, `nginx:1.27-alpine`, and 3-worker `securestamp-api:v9`:
+
+### 7.1 Live PostgreSQL 16 Full Test Suite (`0` Postgres Skips)
+
+- **Focused Postgres + F3 Suite (`17/17 OK` in `19.252s`):** `tests.integration.test_postgres_compatibility` (11 tests incl. all 5 live-Postgres concurrency tests) and `tests.integration.test_f3_postgres_audit_chain` (6 tests incl. `1,505`-row Postgres chain verification, `str` head hash check, delete/truncate/reorder/edit tamper detection, 2-process concurrent append without chain fork, and empty local file `/audit-logs/verify`) all passed.
+- **Full Repository Suite (`DATABASE_URL` Set):** `python -m unittest discover -s tests` ran **`146`** tests (`174.981s`, **`OK (skipped=3)`**): **0 Postgres skips** (`all 9 live PostgreSQL tests executed and passed`); the 3 skips are exclusively env-gated host Docker/Nginx opt-ins (`SECURESTAMP_CONTAINER_IMAGE`, `SECURESTAMP_TEST_NGINX`), each verified separately in Stages 3a and F5.
+
+### 7.2 Three-Minute Multi-Worker HTTP Load Comparison vs. Earlier `D4` Baseline
+
+Executed directly against `http://api:8000` (3-worker `uvicorn`, `liboqs 0.12.0`, PostgreSQL 16 + Redis 7, `60` Teacher + `15` Print Operator w/ live `station-challenge` + Ed25519 assertion + `2` COE/Admin workers) for **`180.38 s`**:
+
+| Metric | Earlier D4 (`5m` Load) | F9 Re-Check (`3m` Load) | Comparison |
+|---|---:|---:|---|
+| Requests / Throughput | `30,178` req (`100.24 RPS`) | `22,032` req (**`122.14 RPS`**) | **+21.8% RPS** |
+| HTTP 200 / Error Rate | `30,178` (`0.0%` errors) | `22,032` (**`0.0%` errors**) | Unchanged (`0` 5xx/errors) |
+| Latency `mean` | `677.03 ms` | **`627.03 ms`** | -7.4% |
+| Latency `p50` | `467.02 ms` | **`573.98 ms`** | Within SLA (`<= 2000 ms` p95 budget) |
+| Latency `p95` | `1941.22 ms` | **`1059.81 ms`** | **-45.4% faster `p95`** |
+| Latency `p99` | `3365.78 ms` | **`1797.21 ms`** | **-46.6% faster `p99`** |
+| Serial Argon2id Login | `p50=220.30 / p95=256.41 ms` | `p50=229.85 / p95=300.49 ms` | Comparable (`<= 500 ms` SLA) |
+| 10-Thread Concurrent Login | `p50=3745.38 / p95=4328.57 ms` | `p50=2987.04 / p95=3147.58 ms` | **-27.3% faster `p95`** |
+
+By role (`p95`): Teacher `808.19 ms`, Operator `1864.43 ms`, Admin `831.70 ms`.
+
+### 7.3 Chaos & Canary Plaintext Verification
+
+1. **D1(B) Canary Sweep (`CANARY_F9_PLAINTEXT_83B19D04`):** Encrypted `qid=99991` under `STA-F9-01` ML-KEM-768 recipient envelope and scanned all `21` Postgres `public.*` tables -> **`0` matches**; post-chaos sweep of all container logs, `api:/tmp`, and `postgres:/var/lib/postgresql/data` -> **`0` matches**.
+2. **`SIGKILL` API Mid-Operation:** Locked `JOB-F9-CHAOS-01` (`PRINTING_IN_PROGRESS`) -> `docker kill -s SIGKILL ss_f9_test-api-1` (`State: exited|137|0` — note Docker `unless-stopped` does not auto-restart an explicit `docker kill` invocation; restarted with `docker start`, recovered to `/api/v1/health/ready == 200`, `JOB-F9-CHAOS-01` remained `PRINTING_IN_PROGRESS`, `/audit-logs/verify` returned `valid=True`).
+3. **Postgres Restart & Network Partition:** `docker restart ss_f9_test-postgres-1` recovered cleanly (`/health/ready == 200`). `docker network disconnect ss_f9_test_internal ss_f9_test-postgres-1` failed-closed `/health/ready` with **`503`** (note: existing pooled TCP sockets wait up to ~40–60s TCP/pool timeout before raising `503`), and `docker network connect` recovered to **`200`**.
+4. **Teardown:** Throwaway `ss_f9_test` stack, volumes (`down -v`), temporary certs/env, and test image removed completely. Note: Stage 3d re-ran load/chaos and relied on D4's existing `pg_dump`/`pg_restore` verification (no backup schema changes occurred in F1–F8).

@@ -57,3 +57,19 @@
 ## 4. CI Update Summary
 
 Updated [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) `container-supply-chain` Trivy step to include `ignore-unfixed: "true"` alongside `severity: HIGH,CRITICAL` and `exit-code: "1"`, ensuring CI blocks immediately on any fixable OS or Python CVE while preventing unactionable upstream Debian Trixie noise.
+
+---
+
+## 5. Prompt v9 (`F9`) Re-Verification Addendum (`2026-12-16`)
+
+- **Rebuilt Image (`securestamp-api:v9`):** Compiled pinned `liboqs 0.12.0` + `liboqs-python 0.12.0` and installed `requirements.lock.txt` with `--require-hashes` on `Docker Engine 29.10.1` (`Docker Desktop 4.102.0`).
+- **Stage 3a — Plain `docker run --read-only --tmpfs /tmp` (No Compose Override):**
+  - Executed both `tests.security.test_f1_accounts_report_isolation` and `tests.security.test_f2_readonly_tmpfs_paths` against `securestamp-api:v9` (`7/7 OK`, 0 skips).
+  - Booted standalone container with `--read-only --tmpfs /tmp:size=128m,noexec,nosuid --cap-drop ALL --security-opt no-new-privileges:true --pids-limit 256` and **`SECURESTAMP_ENV` unset** (production default):
+    - `id`: `uid=10001(securestamp) gid=10001(securestamp) groups=10001(securestamp)`.
+    - Verified startup log emitted `[BOOT] ML-KEM-768 self-test PASS backend=liboqs constant_time=True`.
+    - Authenticated `institute_admin`, completed forced first-login `POST /api/v1/auth/change-password`, created department `CSE`, called `GET /api/v1/institute-admin/accounts-report` (`200 OK`, `accounts=1`), and called `GET /api/v1/institute-admin/audit-logs/verify` (`200 OK`, `valid=True`).
+- **Stage 3b — Trivy & CycloneDX SBOM (`ghcr.io/aquasecurity/trivy:latest` `0.77.0`):**
+  - `trivy image --no-progress --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 securestamp-api:v9` exited **`0`** (`0` fixable HIGH/CRITICAL vulnerabilities across Debian `13.8` (`186` packages), `python-pkg` layers, and secrets; regenerated full JSON & CycloneDX SBOM reports cleanly).
+- **Stage 3c–3d — Compose Production Check & Cleanup:**
+  - Verified `ss_f9_test-api-1` in Compose stack (`ro=(true 10001:10001)`), HTTPS proxy (`HSTS` + Nginx `429` burst `[401, 401, 401, 429, 429, 429, 429, 429]` on `/api/v1/auth/change-password`), and tore down all throwaway containers, volumes, cache, and `securestamp-api:v9` image cleanly afterward (`0` remaining).

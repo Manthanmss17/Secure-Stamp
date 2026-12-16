@@ -283,6 +283,35 @@ All probes ran in an isolated `%TEMP%` copy of `D:\secure-stamp2` (working repo 
 | **F5-CIDR-MATCH** | `backend/app/core/auth.py`: replace `addr in net` with exact network address check | `tests.security.test_f5_proxy_ratelimit_compose` | **KILLED** (`rc=1`, `FAILED (failures=1, skipped=1)`) |
 | **F6-WEB-BUILD-EXCL** | `frontend/vite.config.js`: hardcode `__ENABLE_DESKTOP_OPERATOR__: true` | `tests.security.test_f6_web_build_excludes_operator` | **KILLED** (`rc=1`, `FAILED (failures=1)`) |
 
-### 7.4 F8 Verdict
+### 7.4 F8 / F9 Verdict
 
-- **`NO-GO FOR PRODUCTION`** remains unchanged pending Task `F9` full real-stack/PostgreSQL/Trivy/clean-clone re-verification and open human prerequisites in `docs/HUMAN_TODO.md` (including staging Supabase RLS verification via `scripts/probe_staging_rls.py --i-confirm-staging`).
+- **`NO-GO FOR PRODUCTION`** remains unchanged pending human pre-pilot gates in `docs/HUMAN_TODO.md`:
+  1. Staging Supabase live RLS probe (`scripts/probe_staging_rls.py --i-confirm-staging` against a separate Supabase project with signups disabled).
+  2. Real-environment secret/key rotation, `scripts/rotate_and_migrate_d1b.py` legacy vault migration, and owner/admin role governance appointments (`PILOT_READINESS.md` / `HUMAN_TODO.md` Steps 1–2).
+  3. Target Windows print-station `oqs.dll` build validation (`RUNBOOK.md` §7), physical USB/network printer + spooler + BitLocker + power-cut WAL rehearsals, and code-signed Tauri installer (`HUMAN_TODO.md` Steps 5–6).
+
+---
+
+## 8. `F9` Real-Stack, Live PostgreSQL, Load/Chaos & Clean-Clone Verification (`2026-12-16`)
+
+Executed on `Docker Engine 29.10.1` (`Docker Desktop 4.102.0`, `MemTotal=6216536064`, `4` vCPUs, `C:` `34.37–34.44 GB` free) with throwaway secrets/certs only:
+
+1. **Container Build, Plain `--read-only --tmpfs /tmp` & Trivy (`Stages 3a–3b`, [`CONTAINER_SCAN_REPORT.md`](CONTAINER_SCAN_REPORT.md)):**
+   - Built `securestamp-api:v9` (`liboqs 0.12.0` + `liboqs-python 0.12.0` + hashed `requirements.lock.txt`).
+   - `tests.security.test_f1_accounts_report_isolation` & `test_f2_readonly_tmpfs_paths`: `7/7 OK` against `securestamp-api:v9`.
+   - Plain `docker run --read-only --tmpfs /tmp:size=128m,noexec,nosuid --cap-drop ALL --security-opt no-new-privileges:true` with `SECURESTAMP_ENV` unset: `id`=`uid=10001(securestamp)`, `[BOOT] ML-KEM-768 self-test PASS backend=liboqs constant_time=True`, `/api/v1/institute-admin/accounts-report` (`200 OK`), `/api/v1/institute-admin/audit-logs/verify` (`200 OK`, `valid=True`).
+   - `trivy 0.77.0 --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 securestamp-api:v9`: exit **`0`** (`0` fixable HIGH/CRITICAL CVEs, `0` secrets) + CycloneDX SBOM generated.
+2. **Compose Production Stack, HTTPS Proxy & Live PostgreSQL 16 Suite (`Stage 3c`, [`POSTGRES_VERIFICATION.md`](POSTGRES_VERIFICATION.md)):**
+   - Compose `ss_f9_test` (`proxy`, 3-worker `api` with `ro=true 10001:10001`, `postgres:16-alpine`, `redis:7-alpine`): HTTPS `/accounts-report` (`200`), `/audit-logs/verify` (`200`, `valid=True`), HSTS header present, Nginx `/api/v1/auth/change-password` burst `429` (`[401, 401, 401, 429, 429, 429, 429, 429]`).
+   - Full `unittest discover -s tests` with live `DATABASE_URL` set: **`Ran 146 tests in 174.981s — OK (skipped=3)`** (`0` Postgres skips; all 9 live PostgreSQL compatibility + F3 >1,500-row audit tests ran & passed; remaining 3 skips are opt-in Docker/Nginx env vars).
+3. **3-Minute Multi-Worker HTTP Load & Chaos Suite (`Stage 3d`):**
+   - `22,032` requests in `180.38s` (`122.14 RPS`, `0.0%` error rate): `mean = 627.03 ms`, `p50 = 573.98 ms`, `p95 = 1059.81 ms`, `p99 = 1797.21 ms` (vs. earlier D4 `p50=467.02 ms`, `p95=1941.22 ms`, `p99=3365.78 ms`).
+   - Canary plaintext sweep across `21` Postgres tables, logs, `/tmp`, and `pgdata`: `0` hits; `JOB-F9-CHAOS-01` lock persisted across `SIGKILL` + restart (`audit_valid=True`); Postgres restart (`200`) & network partition fail-closed (`503`) -> reconnect (`200`) verified.
+4. **Clean `git clone` Verification (`Stage 3e`):**
+   - Fresh `git clone --branch pre-pilot` in `%TEMP%`: clean venv `pip install --require-hashes -r requirements.lock.txt`, `cd frontend && npm ci`, `VITE_TARGET=web` build (zero `PrintOperatorPortal`/`LivePrintConsole` chunks) + `VITE_TARGET=desktop` build (`PrintOperatorPortal` present), `verify_route_auth.py` (`136/136`), `verify_rls_schema.py` (`18/18`), `report_metrics.py --check` (`OK`), and `unittest discover -s tests` (`146` run, `OK (skipped=12)`) all passed.
+5. **Cleanup:** Torn down all throwaway Compose stacks (`down -v`), containers, temporary directories/certs, builder cache, and `securestamp-api:v9` image.
+
+### 8.1 Not Verified Locally (Explicit Gaps)
+
+- **Live Staging Supabase RLS (`scripts/probe_staging_rls.py --i-confirm-staging`):** Requires an external staging Supabase project with email signup disabled and staging credentials (`docs/HUMAN_TODO.md` §4).
+- **Physical Station Hardware, Windows Code Signing & Secrets Rotation:** Requires physical exam-cell printer/spooler/BitLocker hardware and owner-held production keys (`docs/HUMAN_TODO.md` Steps 1–2, 5–6).

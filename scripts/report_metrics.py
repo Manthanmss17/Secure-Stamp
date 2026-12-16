@@ -82,43 +82,42 @@ def _count_discovered_and_gated_skips() -> Tuple[int, int, Dict[str, int]]:
         "live_nginx_SECURESTAMP_TEST_NGINX": 0,
     }
 
-    # Inspect class/method decorators and method AST for env-gated skip conditions
-    seen_files: Dict[str, ast.Module] = {}
+    # Inspect class/method skip decorators & method AST for env-gated skips (independent of caller env)
+    seen_files: Dict[str, Tuple[str, ast.Module]] = {}
     for tc in cases:
         cls = tc.__class__
         method_name = getattr(tc, "_testMethodName", "")
-        method = getattr(cls, method_name, None)
-        if getattr(cls, "__unittest_skip__", False) or (method and getattr(method, "__unittest_skip__", False)):
-            reason = str(
-                getattr(method, "__unittest_skip_why__", "") or getattr(cls, "__unittest_skip_why__", "")
-            ).lower()
-            if "database_url" in reason or "postgres" in reason:
-                skip_breakdown["live_postgres_DATABASE_URL"] += 1
-            elif "nginx" in reason:
-                skip_breakdown["live_nginx_SECURESTAMP_TEST_NGINX"] += 1
-            else:
-                skip_breakdown["live_container_SECURESTAMP_CONTAINER_IMAGE"] += 1
-            continue
-
         mod = sys.modules.get(cls.__module__)
         mod_file = getattr(mod, "__file__", None)
         if not mod_file or not method_name:
             continue
         if mod_file not in seen_files:
-            seen_files[mod_file] = ast.parse(Path(mod_file).read_text(encoding="utf-8"), filename=mod_file)
-        tree = seen_files[mod_file]
+            raw_src = Path(mod_file).read_text(encoding="utf-8")
+            seen_files[mod_file] = (raw_src, ast.parse(raw_src, filename=mod_file))
+        raw_src, tree = seen_files[mod_file]
         for node in ast.walk(tree):
             if isinstance(node, ast.ClassDef) and node.name == cls.__name__:
+                cls_decs = "\n".join(ast.get_source_segment(raw_src, d) or "" for d in node.decorator_list)
+                if "skipUnless" in cls_decs or "skipIf" in cls_decs:
+                    if "DATABASE_URL" in cls_decs:
+                        skip_breakdown["live_postgres_DATABASE_URL"] += 1
+                    elif "SECURESTAMP_TEST_NGINX" in cls_decs:
+                        skip_breakdown["live_nginx_SECURESTAMP_TEST_NGINX"] += 1
+                    elif "SECURESTAMP_CONTAINER_IMAGE" in cls_decs:
+                        skip_breakdown["live_container_SECURESTAMP_CONTAINER_IMAGE"] += 1
+                    break
                 for fn in node.body:
                     if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name == method_name:
-                        src_seg = ast.get_source_segment(Path(mod_file).read_text(encoding="utf-8"), fn) or ""
-                        if "self.skipTest" in src_seg:
+                        fn_decs = "\n".join(ast.get_source_segment(raw_src, d) or "" for d in fn.decorator_list)
+                        src_seg = (ast.get_source_segment(raw_src, fn) or "") + "\n" + fn_decs
+                        if "self.skipTest" in src_seg or "skipUnless" in fn_decs or "skipIf" in fn_decs:
                             if "SECURESTAMP_CONTAINER_IMAGE" in src_seg:
                                 skip_breakdown["live_container_SECURESTAMP_CONTAINER_IMAGE"] += 1
                             elif "SECURESTAMP_TEST_NGINX" in src_seg:
                                 skip_breakdown["live_nginx_SECURESTAMP_TEST_NGINX"] += 1
                             elif "DATABASE_URL" in src_seg:
                                 skip_breakdown["live_postgres_DATABASE_URL"] += 1
+                        break
 
     skips_total = sum(skip_breakdown.values())
     return total, skips_total, skip_breakdown

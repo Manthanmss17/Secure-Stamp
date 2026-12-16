@@ -13,6 +13,7 @@ import tempfile
 import threading
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from tests.offline_guard import TEST_SECRETS, enforce_offline_env, isolated_storage_context
 
@@ -199,42 +200,43 @@ class TestWave3aJobAndAuditIntegrity(unittest.TestCase):
 
         orig_get_sb = audit_log._get_supabase_client
         try:
-            audit_log._get_supabase_client = lambda: SimpleNamespace(table=lambda _name: _FakeQuery(rows_all))
-            self.assertTrue(audit_log.has_seed_commitment("seed-1249", log_path="__nonexistent__.jsonl"))
-            self.assertFalse(audit_log.has_seed_commitment("seed-missing", log_path="__nonexistent__.jsonl"))
+            with patch.object(audit_log, "_get_pg_pool", return_value=None):
+                audit_log._get_supabase_client = lambda: SimpleNamespace(table=lambda _name: _FakeQuery(rows_all))
+                self.assertTrue(audit_log.has_seed_commitment("seed-1249", log_path="__nonexistent__.jsonl"))
+                self.assertFalse(audit_log.has_seed_commitment("seed-missing", log_path="__nonexistent__.jsonl"))
 
-            # Cloud tamper detection
-            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
-                p = os.path.join(tmpdir, "cloud.jsonl")
-                e1 = audit_log.append_audit_event("E1", {"a": 1}, log_path=p)
-                e2 = audit_log.append_audit_event("E2", {"a": 2}, log_path=p)
-                cloud_rows = [
-                    {
-                        "id": 1,
-                        "seq": e1["seq"],
-                        "event_type": e1["event"],
-                        "details": {**e1["details"], "_seq": e1["seq"], "_entry_hmac": e1["entry_hmac"], "_audit_timestamp": e1["timestamp"]},
-                        "entry_hash": e1["entry_hash"],
-                        "prev_hash": e1["prev_hash"],
-                        "entry_hmac": e1["entry_hmac"],
-                        "created_at": e1["timestamp"],
-                    },
-                    {
-                        "id": 2,
-                        "seq": e2["seq"],
-                        "event_type": e2["event"],
-                        "details": {"a": 999, "_seq": e2["seq"], "_entry_hmac": e2["entry_hmac"], "_audit_timestamp": e2["timestamp"]},
-                        "entry_hash": e2["entry_hash"],
-                        "prev_hash": e2["prev_hash"],
-                        "entry_hmac": e2["entry_hmac"],
-                        "created_at": e2["timestamp"],
-                    },
-                ]
-                audit_log._get_supabase_client = lambda: SimpleNamespace(table=lambda _name: _FakeQuery(cloud_rows))
-                res = audit_log.verify_cloud_audit_logs()
-                self.assertTrue(res["checked"])
-                self.assertFalse(res["valid"])
-                self.assertEqual(res["broken_index"], 2)
+                # Cloud tamper detection
+                with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+                    p = os.path.join(tmpdir, "cloud.jsonl")
+                    e1 = audit_log.append_audit_event("E1", {"a": 1}, log_path=p)
+                    e2 = audit_log.append_audit_event("E2", {"a": 2}, log_path=p)
+                    cloud_rows = [
+                        {
+                            "id": 1,
+                            "seq": e1["seq"],
+                            "event_type": e1["event"],
+                            "details": {**e1["details"], "_seq": e1["seq"], "_entry_hmac": e1["entry_hmac"], "_audit_timestamp": e1["timestamp"]},
+                            "entry_hash": e1["entry_hash"],
+                            "prev_hash": e1["prev_hash"],
+                            "entry_hmac": e1["entry_hmac"],
+                            "created_at": e1["timestamp"],
+                        },
+                        {
+                            "id": 2,
+                            "seq": e2["seq"],
+                            "event_type": e2["event"],
+                            "details": {"a": 999, "_seq": e2["seq"], "_entry_hmac": e2["entry_hmac"], "_audit_timestamp": e2["timestamp"]},
+                            "entry_hash": e2["entry_hash"],
+                            "prev_hash": e2["prev_hash"],
+                            "entry_hmac": e2["entry_hmac"],
+                            "created_at": e2["timestamp"],
+                        },
+                    ]
+                    audit_log._get_supabase_client = lambda: SimpleNamespace(table=lambda _name: _FakeQuery(cloud_rows))
+                    res = audit_log.verify_cloud_audit_logs()
+                    self.assertTrue(res["checked"])
+                    self.assertFalse(res["valid"])
+                    self.assertEqual(res["broken_index"], 2)
         finally:
             audit_log._get_supabase_client = orig_get_sb
 

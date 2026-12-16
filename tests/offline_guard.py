@@ -70,10 +70,14 @@ def isolated_storage_context():
     import audit_log
     import ingestion as ing
     import server
+    from backend.app.core import database as _db_mod
     from fingerprinting import fingerprint_registry
     from forensics import upload_handler
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        orig_dsn = os.environ.get("DATABASE_URL")
+        os.environ["DATABASE_URL"] = ""
+        _db_mod.get_postgres_pool()
         orig = {
             "srv_db": server.VAULT_DB_PATH,
             "ing_db": ing.VAULT_DB_PATH,
@@ -98,6 +102,11 @@ def isolated_storage_context():
         try:
             yield tmpdir
         finally:
+            if orig_dsn is None:
+                os.environ.pop("DATABASE_URL", None)
+            else:
+                os.environ["DATABASE_URL"] = orig_dsn
+            _db_mod.get_postgres_pool()
             server.VAULT_DB_PATH = orig["srv_db"]
             ing.VAULT_DB_PATH = orig["ing_db"]
             audit_log.DEFAULT_AUDIT_LOG_PATH = orig["audit"]

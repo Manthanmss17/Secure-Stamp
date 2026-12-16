@@ -33,6 +33,10 @@ from station_agent import printer_health, secret_loader  # noqa: E402
 
 class TestS5P3FollowUps(unittest.TestCase):
     def setUp(self):
+        self.db_env_patch = patch.dict(os.environ, {"DATABASE_URL": ""}, clear=False)
+        self.db_env_patch.start()
+        from backend.app.core import database as _db_mod
+        _db_mod.get_postgres_pool()
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db_path = os.path.join(self.tmp.name, "vault.db")
         self.audit_path = os.path.join(self.tmp.name, "audit.jsonl")
@@ -62,6 +66,9 @@ class TestS5P3FollowUps(unittest.TestCase):
         audit_log.DEFAULT_AUDIT_LOG_PATH = self.orig_audit
         server._create_supabase_client = self.orig_sb
         self.tmp.cleanup()
+        self.db_env_patch.stop()
+        from backend.app.core import database as _db_mod
+        _db_mod.get_postgres_pool()
 
     def test_s5_1_server_timestamp_nonce_persists_across_restart_and_workers(self):
         payload = job_spec.sign_server_timestamp("nonce-persist-s5-1", signing_key=self.signing_key)
