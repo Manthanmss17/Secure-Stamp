@@ -291,46 +291,9 @@ def list_governance_users(_admin: Dict[str, Any] = Depends(require_institute_adm
 @router.get("/api/v1/institute-admin/accounts-report")
 def accounts_inventory_report(_admin: Dict[str, Any] = Depends(require_institute_admin)):
     """Read-only governance report flagging any remaining pilot or bootstrap-default accounts."""
-    from backend.app.repositories.users_db import detect_pilot_reasons
-    from scripts.list_accounts_report import is_default_bootstrap_name
+    from backend.app.services.accounts_inventory import summarize_accounts_report
 
-    users = _db_list_institute_users()
-    rows = []
-    pilot_count = 0
-    bootstrap_default_count = 0
-    for u in users:
-        uname = str(u.get("username") or "").strip().lower()
-        reasons = detect_pilot_reasons(
-            uname,
-            full_name=str(u.get("full_name") or ""),
-            department_code=str(u.get("department_code") or ""),
-            created_by=str(u.get("created_by") or ""),
-            db_is_pilot=bool(u.get("is_pilot", False)),
-        )
-        pilot_flag = bool(reasons)
-        boot_flag = is_default_bootstrap_name(uname)
-        if pilot_flag:
-            pilot_count += 1
-        if boot_flag:
-            bootstrap_default_count += 1
-        rows.append({
-            "username": uname,
-            "role": u.get("role"),
-            "is_active": bool(u.get("is_active", True)),
-            "must_change_password": bool(u.get("must_change_password", False)),
-            "created_at": u.get("created_at"),
-            "last_login": u.get("last_login"),
-            "is_pilot": pilot_flag,
-            "pilot_reasons": reasons,
-            "is_bootstrap_default_name": boot_flag,
-        })
-    return {
-        "status": "SUCCESS",
-        "total": len(rows),
-        "pilot_count": pilot_count,
-        "bootstrap_default_count": bootstrap_default_count,
-        "accounts": rows,
-    }
+    return summarize_accounts_report(_db_list_institute_users())
 
 
 @router.post("/api/v1/institute-admin/users")
