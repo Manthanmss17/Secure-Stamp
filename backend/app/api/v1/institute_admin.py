@@ -87,6 +87,7 @@ from backend.app.repositories.users_db import (
     _db_change_user_password,
     _db_create_operator,
     _db_deactivate_operator,
+    _db_delete_pilot_account,
     _db_enroll_station_pubkey,
     _db_get_institute_user,
     _db_get_station_by_id,
@@ -428,6 +429,39 @@ def update_governance_user(
     except Exception as audit_exc:
         logger.warning("Audit append failed in institute_admin governance action: %s", audit_exc)
     return {"status": "SUCCESS", "user": saved}
+
+
+@router.delete("/api/v1/institute-admin/users/{username}")
+def delete_pilot_governance_user(
+    username: str,
+    admin_actor: Dict[str, Any] = Depends(require_institute_admin),
+):
+    """Institute-Admin-only route: Delete a throwaway PILOT-* user via the supported repository path."""
+    import audit_log as _al
+
+    raw = (username or "").strip()
+    if raw in (".", "..") or "/" in raw or "\\" in raw or not re.fullmatch(r"[A-Za-z0-9._-]{2,80}", raw):
+        raise HTTPException(status_code=400, detail="Invalid username identifier.")
+    uname = raw.lower()
+    try:
+        res = _db_delete_pilot_account(uname)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    if not res.get("found"):
+        raise HTTPException(status_code=404, detail=f"User '{uname}' not found.")
+    try:
+        _al.append_audit_event(
+            "PILOT_USER_DELETED",
+            {
+                "actor": admin_actor["username"],
+                "target_user": uname,
+                "role": res.get("role", ""),
+                "pilot_reasons": res.get("pilot_reasons", []),
+            },
+        )
+    except Exception as audit_exc:
+        logger.warning("Audit append failed in delete_pilot_governance_user: %s", audit_exc)
+    return {"status": "SUCCESS", **res}
 
 
 @router.post("/api/v1/institute-admin/users/{username}/force-logout")

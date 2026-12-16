@@ -628,6 +628,64 @@ def _db_deactivate_operator(username: str) -> bool:
         conn.close()
 
 
+def _db_delete_pilot_account(username: str) -> Dict[str, Any]:
+    """Delete a PILOT-* account from institute_users, print_operators, and optional Supabase mirror.
+
+    Strictly rejects deleting non-pilot accounts to prevent accidental production deletion.
+    """
+    uname = (username or "").strip().lower()
+    if not uname:
+        return {"deleted": False, "found": False, "username": ""}
+
+    existing = _db_get_institute_user(uname)
+    op_row = _db_get_operator(uname)
+    if existing is None and op_row is None:
+        return {"deleted": False, "found": False, "username": uname}
+
+    reasons = detect_pilot_reasons(
+        uname,
+        full_name=str((existing or op_row or {}).get("full_name") or ""),
+        department_code=str((existing or {}).get("department_code") or ""),
+        created_by=str((existing or {}).get("created_by") or ""),
+        db_is_pilot=bool((existing or {}).get("is_pilot") or (op_row or {}).get("is_pilot")),
+    )
+    if not reasons:
+        raise PermissionError(f"Refusing to delete non-pilot account '{uname}'.")
+
+    _ensure_rbac_sqlite_tables()
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
+    deleted_rows = 0
+    try:
+        cur_u = conn.execute("DELETE FROM institute_users WHERE username = ?", (uname,))
+        cur_op = conn.execute("DELETE FROM print_operators WHERE username = ?", (uname,))
+        conn.commit()
+        deleted_rows = (cur_u.rowcount or 0) + (cur_op.rowcount or 0)
+    finally:
+        conn.close()
+
+    sb = _create_supabase_client()
+    if sb is not None:
+        if not rt._RBAC_SUPABASE_TABLES_MISSING.get("institute_users", False):
+            try:
+                sb.table("institute_users").delete().eq("username", uname).execute()
+            except Exception as exc:
+                _record_supabase_err("institute_users", exc)
+        if not rt._RBAC_SUPABASE_TABLES_MISSING.get("print_operators", False):
+            try:
+                sb.table("print_operators").delete().eq("username", uname).execute()
+            except Exception as exc:
+                _record_supabase_err("print_operators", exc)
+
+    return {
+        "deleted": True,
+        "found": True,
+        "username": uname,
+        "role": _canonical_role((existing or {}).get("role") or ("PRINT_OPERATOR" if op_row else "")),
+        "pilot_reasons": reasons,
+        "local_rows_removed": deleted_rows,
+    }
+
+
 def _cache_institute_user_locally(row: Dict[str, Any]) -> None:
     _ensure_rbac_sqlite_tables()
     conn = connect_sqlite(rt.VAULT_DB_PATH)
