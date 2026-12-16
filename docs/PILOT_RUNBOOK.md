@@ -204,8 +204,19 @@ Liveness check: `Invoke-WebRequest http://127.0.0.1:8001/api/v1/operator/printer
 1. Generate the 3 synthetic non-exam pilot papers (unique `CANARY_PILOT_<hex>` tokens embedded in each):
 
 ```powershell
-.\.venv\Scripts\python.exe scripts\make_pilot_papers.py --out-dir pilot_runtime\papers
+.\.venv\Scripts\python.exe scripts\make_pilot_papers.py --out-dir pilot_runtime\papers --verify-ocr
 ```
+
+#### Expected Dummy Paper Counts & Observed OCR Extraction
+
+| File | Format | Expected Questions | Expected Marks | Observed Host Extraction (`--verify-ocr`) | Status |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| `pilot_paper_01_vector.pdf` | Vector PDF | 4 | 20 | 4 / 4 | **MATCH** |
+| `pilot_paper_02_structured.docx` | DOCX | 4 | 20 | 4 / 4 | **MATCH** |
+| `pilot_paper_03_scanned.pdf` | Image-only PDF (200 DPI raster) | 4 | 20 | 0 / 4 | **MISMATCH** on host Windows venv (`cv2`/EasyOCR absent -> `'NoneType' object has no attribute 'frombuffer'`) |
+| **Total Expected Vault Count** | All 3 files | **12** | **60** | **8** on host Windows; use vector PDF + DOCX (or API container with Tesseract) | Documented |
+
+> Note: Per prompt constraints, `question_segmenter.py` is left unmodified; upload vector PDF + DOCX (8 questions) if running extraction on a Windows host missing vision OCR dependencies.
 
 2. **Teacher (`pilot-teacher-1`):** Upload/segment the dummy papers in the Teacher Portal or `POST /api/v1/confirm-vault` with the `Pilot Cryptography` subject.
 3. **COE (`pilot-coe`):** Save the matching pattern blueprint (`POST /api/v1/save-blueprint`, `is_system_preset: false`) and create the print job (`POST /api/v1/admin/print-jobs`, `assigned_operator: "pilot-operator-1"`).
