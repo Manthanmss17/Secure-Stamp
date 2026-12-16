@@ -68,8 +68,16 @@ CREATE TABLE IF NOT EXISTS public.print_operators (
     kdf_meta JSONB,
     active BOOLEAN DEFAULT TRUE,
     security_violations INTEGER NOT NULL DEFAULT 0,
+    token_version INTEGER NOT NULL DEFAULT 1,
+    must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
+    is_pilot BOOLEAN NOT NULL DEFAULT FALSE,
+    last_login TIMESTAMPTZ,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
+ALTER TABLE public.print_operators ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE public.print_operators ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE public.print_operators ADD COLUMN IF NOT EXISTS is_pilot BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE public.print_operators ADD COLUMN IF NOT EXISTS last_login TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS public.print_jobs (
     job_id TEXT PRIMARY KEY,
@@ -371,9 +379,15 @@ CREATE TABLE IF NOT EXISTS public.institute_users (
     access_valid_from TIMESTAMPTZ,
     access_valid_until TIMESTAMPTZ,
     token_version INTEGER NOT NULL DEFAULT 1,
+    must_change_password BOOLEAN NOT NULL DEFAULT FALSE,
+    is_pilot BOOLEAN NOT NULL DEFAULT FALSE,
+    last_login TIMESTAMPTZ,
     created_by TEXT DEFAULT 'SYSTEM',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE public.institute_users ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE public.institute_users ADD COLUMN IF NOT EXISTS is_pilot BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE public.institute_users ADD COLUMN IF NOT EXISTS last_login TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS public.departments (
     dept_code TEXT PRIMARY KEY,

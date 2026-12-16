@@ -82,6 +82,7 @@ from backend.app.core.auth import (
     require_operator,
     require_operator_auth_only,
     require_station_approver,
+    validate_account_password,
     verify_admin_localhost,
     verify_operator_password,
 )
@@ -362,20 +363,7 @@ def change_authenticated_password(
         raise HTTPException(status_code=401, detail="Invalid credentials.")
     _clear_login_failures(request, f"pwchange:{uname}")
 
-    cleaned_new = (req.new_password or "").strip()
-    if len(cleaned_new) < 12:
-        raise HTTPException(status_code=400, detail="New password must be at least 12 non-whitespace characters.")
-    if uname and uname in req.new_password.lower():
-        raise HTTPException(status_code=400, detail="New password must not contain or equal your username.")
-    if "pilot" in req.new_password.lower():
-        raise HTTPException(status_code=400, detail="New password must not contain reserved 'pilot' patterns.")
-    if (
-        _sec_cfg.is_weak_or_placeholder(req.new_password)
-        or cleaned_new.lower() in {"123456789012", "password1234", "qwerty123456"}
-    ):
-        raise HTTPException(status_code=400, detail="New password must not use a known default or placeholder value.")
-    if req.new_password == req.current_password:
-        raise HTTPException(status_code=400, detail="New password must differ from current password.")
+    validate_account_password(req.new_password, username=uname, current_password=req.current_password)
 
     new_hash = hash_operator_password(req.new_password)
     new_ver = _db_change_user_password(uname, new_hash)

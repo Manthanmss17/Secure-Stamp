@@ -59,6 +59,46 @@ def _get_session_token_secret() -> str:
     return _sec_cfg.get_session_token_secret()
 
 
+_PASSWORD_DENYLIST = frozenset({
+    "123456789012",
+    "password1234",
+    "password@123",
+    "password@1234",
+    "password@123456",
+    "qwerty123456",
+    "admin1234567",
+    "welcome12345",
+    "letmein12345",
+    "securestamp1",
+})
+_PASSWORD_BANNED_BASES = frozenset({"password", "qwerty", "admin", "letmein", "welcome", "changeme", "securestamp"})
+
+
+def validate_account_password(
+    password: str,
+    *,
+    username: str = "",
+    current_password: Optional[str] = None,
+) -> str:
+    """Shared strong password policy enforced across user creation, admin reset, and password change."""
+    raw = str(password or "")
+    cleaned = raw.strip()
+    if len(cleaned) < 12:
+        raise HTTPException(status_code=400, detail="Password must be at least 12 non-whitespace characters.")
+    uname = (username or "").strip().lower()
+    if uname and uname in raw.lower():
+        raise HTTPException(status_code=400, detail="Password must not contain or equal your username.")
+    if "pilot" in raw.lower():
+        raise HTTPException(status_code=400, detail="Password must not contain reserved 'pilot' patterns.")
+    low = cleaned.lower()
+    base = re.sub(r"[^a-z]", "", low)
+    if _sec_cfg.is_weak_or_placeholder(raw) or low in _PASSWORD_DENYLIST or base in _PASSWORD_BANNED_BASES:
+        raise HTTPException(status_code=400, detail="Password must not use a known default, deny-listed, or placeholder value.")
+    if current_password is not None and raw == current_password:
+        raise HTTPException(status_code=400, detail="New password must differ from current password.")
+    return raw
+
+
 def hash_operator_password(password: str) -> str:
     """Create salted Argon2id password hash with encoded parameters."""
     from cryptography.hazmat.primitives.kdf.argon2 import Argon2id

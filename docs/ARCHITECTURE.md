@@ -19,7 +19,8 @@ SecureStamp (`secure-stamp2`) separates cloud-deployable orchestration & forensi
 |  2. Cloud Backend API (backend/app/main.py -> FastAPI / uvicorn)      |
 |     - Unified /api/v1/* endpoints (+ deprecated root aliases)         |
 |     - Stateless auth (JWT HS256 + token_version + Argon2id accounts)  |
-|     - Postgres / Supabase service_role-only RLS (18 public tables)    |
+|     - Authoritative API DB (PostgreSQL / SQLite vault.db) for         |
+|       accounts & auth state; Supabase is a service_role mirror (RLS)  |
 |     - Background worker queue (backend/app/workers/job_queue.py)      |
 |     - Ciphertext-only vault: stores NO station private keys           |
 +-----------------------------------+-----------------------------------+
@@ -42,6 +43,8 @@ SecureStamp (`secure-stamp2`) separates cloud-deployable orchestration & forensi
 ---
 
 ## 2. Cryptographic Model — D1(B) Multi-Recipient Station Envelope
+
+- **Authoritative Account Store:** The Cloud API's primary database (`DATABASE_URL` PostgreSQL in multi-worker/cloud deployments, or SQLite `vault.db` in single-node mode) is authoritative for accounts (`institute_users`, `print_operators`), password hashes, `must_change_password`, `last_login`, `is_pilot`, and `token_version`. When Supabase is configured, `public.institute_users` and `public.print_operators` act strictly as a synchronized `service_role`-only mirror with RLS enabled.
 
 - **Per-Station ML-KEM-768 Keys:** Each authorized print station generates its own ML-KEM-768 (`1184B` public key, `2400B` secret key) keypair locally via `encryption_engine/keygen.py` or `station_agent/`.
 - **Zero Server Custody of Station Private Keys:** Only the station **public key** (`pk`) and key metadata (`key_id`, `username`) are uploaded to the server (`station_keys` table). The station's secret key (`sk`) stays wrapped at rest under the operator password using **Argon2id** (`64 MiB`, `t=3`, `p=2`, with stored KDF parameters) and AES-256-GCM with AAD bound to `username` and `key_id`.

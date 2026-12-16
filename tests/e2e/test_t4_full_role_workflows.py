@@ -164,13 +164,30 @@ class TestT4FullRoleWorkflows(unittest.TestCase):
             self.assertEqual(r_assign.status_code, 200, r_assign.text)
 
             # ── 2. COE creates Print Operator + Station Keypair generated locally + Two-Person Approval ──
+            def _rotate_first_login(cli, login_url, uname, old_pw, new_pw, expected_role=None):
+                payload = {"username": uname, "password": old_pw}
+                if expected_role:
+                    payload["expected_role"] = expected_role
+                r_l1 = cli.post(login_url, json=payload, headers=_csrf_headers(cli))
+                self.assertEqual(r_l1.status_code, 200, r_l1.text)
+                self.assertTrue(r_l1.json().get("must_change_password"), r_l1.json())
+                r_cp = cli.post(
+                    "/api/v1/auth/change-password",
+                    json={"current_password": old_pw, "new_password": new_pw},
+                    headers=_csrf_headers(cli),
+                )
+                self.assertEqual(r_cp.status_code, 200, r_cp.text)
+                payload2 = {"username": uname, "password": new_pw}
+                if expected_role:
+                    payload2["expected_role"] = expected_role
+                r_l2 = cli.post(login_url, json=payload2, headers=_csrf_headers(cli))
+                self.assertEqual(r_l2.status_code, 200, r_l2.text)
+                self.assertFalse(r_l2.json().get("must_change_password"), r_l2.json())
+                return r_l2
+
             coe1_client = TestClient(cloud_main.app)
-            r_coe1 = coe1_client.post(
-                "/api/v1/auth/login",
-                json={"username": "coe_chief", "password": coe1_pw, "expected_role": "COE"},
-                headers=_csrf_headers(coe1_client),
-            )
-            self.assertEqual(r_coe1.status_code, 200, r_coe1.text)
+            coe1_new_pw = "CoeChief-Rotated!91"
+            _rotate_first_login(coe1_client, "/api/v1/auth/login", "coe_chief", coe1_pw, coe1_new_pw, expected_role="COE")
 
             r_op_create = coe1_client.post(
                 "/admin/operators",
@@ -180,13 +197,14 @@ class TestT4FullRoleWorkflows(unittest.TestCase):
             self.assertEqual(r_op_create.status_code, 200, r_op_create.text)
             self.assertEqual(r_op_create.json()["operator"].get("encrypted_sk", ""), "")
 
+            op_new_pw = "OpStation-Rotated!94"
             # Generate D1(B) ML-KEM-768 keypair on station + Ed25519 hardware assertion key
             keystore_path = os.path.join(tmpdir, "station_e2e_keystore.json")
             station_id = "STA-E2E-01"
             pub_rec = station_keystore.enroll_local_station_keypair(
                 keystore_path=keystore_path,
                 username="op_e2e",
-                passphrase=op_pw,
+                passphrase=op_new_pw,
                 station_id=station_id,
             )
             st_ed_priv = Ed25519PrivateKey.generate()
@@ -210,14 +228,7 @@ class TestT4FullRoleWorkflows(unittest.TestCase):
 
             # Second-person COE reviewer approves station using out-of-band SHA-256 fingerprint
             coe2_client = TestClient(cloud_main.app)
-            self.assertEqual(
-                coe2_client.post(
-                    "/api/v1/auth/login",
-                    json={"username": "coe_reviewer", "password": coe2_pw, "expected_role": "COE"},
-                    headers=_csrf_headers(coe2_client),
-                ).status_code,
-                200,
-            )
+            _rotate_first_login(coe2_client, "/api/v1/auth/login", "coe_reviewer", coe2_pw, "CoeReviewer-Rot!92", expected_role="COE")
             r_approve = coe2_client.post(
                 f"/api/v1/admin/stations/{station_id}/approve",
                 json={"fingerprint_sha256": fp_sha256},
@@ -228,12 +239,7 @@ class TestT4FullRoleWorkflows(unittest.TestCase):
 
             # ── 3. Teacher login -> Upload/Preview PDF -> Confirm to D1(B) Vault ──
             t_client = TestClient(cloud_main.app)
-            r_tlogin = t_client.post(
-                "/api/v1/auth/login",
-                json={"username": "prof_e2e", "password": teacher_pw, "expected_role": "TEACHER"},
-                headers=_csrf_headers(t_client),
-            )
-            self.assertEqual(r_tlogin.status_code, 200, r_tlogin.text)
+            _rotate_first_login(t_client, "/api/v1/auth/login", "prof_e2e", teacher_pw, "Teacher-Rotated!93", expected_role="TEACHER")
 
             exam_pdf_bytes = _make_sample_exam_pdf_bytes()
             deterministic_segments = [
@@ -354,12 +360,7 @@ class TestT4FullRoleWorkflows(unittest.TestCase):
 
             # ── 5. Operator login + Ed25519 challenge-response -> Readiness -> Preflight -> RAM Print -> DONE ──
             op_client = TestClient(cloud_main.app)
-            r_oplog = op_client.post(
-                "/api/v1/operator/login",
-                json={"username": "op_e2e", "password": op_pw},
-                headers=_csrf_headers(op_client, {"X-Client-Target": "desktop"}),
-            )
-            self.assertEqual(r_oplog.status_code, 200, r_oplog.text)
+            r_oplog = _rotate_first_login(op_client, "/api/v1/operator/login", "op_e2e", op_pw, "OpStation-Rotated!94")
             op_token = r_oplog.json()["access_token"]
 
             def _fresh_station_headers():
@@ -426,7 +427,7 @@ class TestT4FullRoleWorkflows(unittest.TestCase):
                 # Station preflight dry-run
                 r_pre = station_client.post(
                     f"/api/v1/operator/jobs/{job_id}/preflight",
-                    json={"password": op_pw, "station_id": station_id},
+                    json={"password": op_new_pw, "station_id": station_id},
                     headers=_fresh_station_headers(),
                 )
                 self.assertEqual(r_pre.status_code, 200, r_pre.text)
@@ -442,7 +443,7 @@ class TestT4FullRoleWorkflows(unittest.TestCase):
 
                 r_blocked_print = station_client.post(
                     f"/api/v1/operator/jobs/{job_id}/print",
-                    json={"password": op_pw, "printer_name": "PhysicalExamPrinter", "station_id": station_id},
+                    json={"password": op_new_pw, "printer_name": "PhysicalExamPrinter", "station_id": station_id},
                     headers=_fresh_station_headers(),
                 )
                 self.assertEqual(r_blocked_print.status_code, 423, r_blocked_print.text)
@@ -457,7 +458,7 @@ class TestT4FullRoleWorkflows(unittest.TestCase):
 
                 r_print = station_client.post(
                     f"/api/v1/operator/jobs/{job_id}/print",
-                    json={"password": op_pw, "printer_name": "PhysicalExamPrinter", "station_id": station_id},
+                    json={"password": op_new_pw, "printer_name": "PhysicalExamPrinter", "station_id": station_id},
                     headers=_fresh_station_headers(),
                 )
                 self.assertEqual(r_print.status_code, 200, r_print.text)
@@ -472,7 +473,7 @@ class TestT4FullRoleWorkflows(unittest.TestCase):
             # Confirm job is marked completed server-side (cannot reprint!)
             r_reprint_attempt = station_client.post(
                 f"/api/v1/operator/jobs/{job_id}/print",
-                json={"password": op_pw, "printer_name": "PhysicalExamPrinter", "station_id": station_id},
+                json={"password": op_new_pw, "printer_name": "PhysicalExamPrinter", "station_id": station_id},
                 headers=_fresh_station_headers(),
             )
             self.assertEqual(r_reprint_attempt.status_code, 409)
@@ -496,7 +497,7 @@ class TestT4FullRoleWorkflows(unittest.TestCase):
 
             r_ch_purge = coe1_client.post(
                 "/api/v1/forensics/purge-challenge",
-                json={"password": coe1_pw, "verification_status": ""},
+                json={"password": coe1_new_pw, "verification_status": ""},
                 headers=_csrf_headers(coe1_client, {"X-Client-Target": "desktop"}),
             )
             self.assertEqual(r_ch_purge.status_code, 200, r_ch_purge.text)
@@ -505,7 +506,7 @@ class TestT4FullRoleWorkflows(unittest.TestCase):
             r_purge = coe1_client.request(
                 "DELETE",
                 "/api/v1/forensics",
-                json={"password": coe1_pw, "confirmation_token": ch_tok},
+                json={"password": coe1_new_pw, "confirmation_token": ch_tok},
                 headers=_csrf_headers(coe1_client, {"X-Client-Target": "desktop"}),
             )
             self.assertEqual(r_purge.status_code, 200, r_purge.text)

@@ -76,6 +76,7 @@ from backend.app.core.auth import (
     require_operator,
     require_operator_auth_only,
     require_station_approver,
+    validate_account_password,
     verify_admin_localhost,
     verify_operator_password,
 )
@@ -168,13 +169,14 @@ def create_print_operator(
     uname = (req.username or "").strip().lower()
     if len(uname) < 2 or " " in uname:
         raise HTTPException(status_code=400, detail="Username must be at least 2 characters with no spaces.")
-    if not req.password or len(req.password) < 4:
-        raise HTTPException(status_code=400, detail="Password must be at least 4 characters.")
+    validate_account_password(req.password, username=uname)
 
     _assert_no_conflicting_role(uname, "PRINT_OPERATOR")
 
     pwd_hash = hash_operator_password(req.password)
-    created = _db_create_operator(uname, req.full_name, pwd_hash, wrapped_key_bundle=None)
+    created = _db_create_operator(
+        uname, req.full_name, pwd_hash, wrapped_key_bundle=None, must_change_password=True
+    )
     enrolled_station = None
     if req.mlkem_public_key_b64:
         enrolled_station = _db_enroll_station_pubkey(
@@ -191,6 +193,7 @@ def create_print_operator(
             "department_code": "PRINT_ROOM",
             "password_hash": pwd_hash,
             "is_active": True,
+            "must_change_password": True,
             "created_by": coe_actor["username"],
         })
     except Exception as audit_exc:

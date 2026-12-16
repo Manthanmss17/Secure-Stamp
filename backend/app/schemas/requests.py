@@ -278,6 +278,10 @@ class UpdateUserRequest(BaseModel):
     access_valid_until: Optional[str] = None
 
 
+class ResetUserPasswordRequest(BaseModel):
+    new_password: str
+
+
 class DepartmentCreateRequest(BaseModel):
     dept_code: str
     dept_name: str

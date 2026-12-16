@@ -308,6 +308,8 @@ def _db_create_operator(
     full_name: str,
     password_hash: str,
     wrapped_key_bundle: Optional[Dict[str, str]] = None,
+    *,
+    must_change_password: bool = False,
 ) -> Dict[str, Any]:
     uname = username.strip().lower()
     if _db_get_operator(uname) is not None:
@@ -337,6 +339,9 @@ def _db_create_operator(
         "kdf_nonce": kdf_nonce,
         "kdf_meta": kdf_meta_obj or None,
         "active": True,
+        "token_version": 1,
+        "must_change_password": bool(must_change_password),
+        "is_pilot": op_is_pilot,
         "created_at": created_at,
     }
     _SECRET_FIELDS = {"password_hash", "encrypted_sk", "kdf_salt", "kdf_nonce", "kdf_meta"}
@@ -346,7 +351,7 @@ def _db_create_operator(
         try:
             sb.table("print_operators").insert(record).execute()
             _record_supabase_ok()
-            _cache_operator_locally({**record, "is_pilot": op_is_pilot})
+            _cache_operator_locally(record)
             return {k: v for k, v in record.items() if k not in _SECRET_FIELDS}
         except Exception as e:
             if "23505" in str(e) or "duplicate key" in str(e).lower():
@@ -363,7 +368,7 @@ def _db_create_operator(
             INSERT INTO print_operators (
                 id, username, full_name, password_hash, encrypted_sk, kdf_salt, kdf_nonce, kdf_meta,
                 active, token_version, must_change_password, is_pilot, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
             """,
             (
                 op_id,
@@ -375,6 +380,7 @@ def _db_create_operator(
                 kdf_nonce,
                 kdf_meta_str,
                 1,
+                1 if must_change_password else 0,
                 1 if op_is_pilot else 0,
                 created_at,
             ),
@@ -769,7 +775,7 @@ def _db_list_institute_users() -> List[Dict[str, Any]]:
     if sb is not None and not rt._RBAC_SUPABASE_TABLES_MISSING.get("institute_users", False):
         try:
             res = sb.table("institute_users").select(
-                "user_id,username,full_name,role,department_code,is_active,access_valid_from,access_valid_until,token_version,created_by,created_at"
+                "user_id,username,full_name,role,department_code,is_active,access_valid_from,access_valid_until,token_version,created_by,created_at,last_login,must_change_password,is_pilot"
             ).order("created_at", desc=True).execute()
             for r in (res.data or []):
                 _absorb(dict(r))
@@ -812,7 +818,7 @@ def _db_list_institute_users() -> List[Dict[str, Any]]:
 
 
 def _db_record_user_login(username: str) -> str:
-    """Persist UTC ISO timestamp of verified user/operator login without overwriting password hashes."""
+    """Persist UTC ISO timestamp of verified user/operator login across authoritative DB and Supabase mirror."""
     _ensure_rbac_sqlite_tables()
     uname = (username or "").strip().lower()
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -825,31 +831,68 @@ def _db_record_user_login(username: str) -> str:
         conn.commit()
     finally:
         conn.close()
+    sb = rt.create_supabase_client()
+    if sb is not None:
+        if not rt._RBAC_SUPABASE_TABLES_MISSING.get("institute_users", False):
+            try:
+                sb.table("institute_users").update({"last_login": now_iso}).eq("username", uname).execute()
+            except Exception as exc:
+                logger.warning("Supabase last_login sync warning (institute_users): %s", exc)
+        if not rt._RBAC_SUPABASE_TABLES_MISSING.get("print_operators", False):
+            try:
+                sb.table("print_operators").update({"last_login": now_iso}).eq("username", uname).execute()
+            except Exception as exc:
+                logger.warning("Supabase last_login sync warning (print_operators): %s", exc)
     return now_iso
 
 
-def _db_change_user_password(username: str, new_password_hash: str) -> int:
-    """Rotate password hash, clear must_change_password flag, and bump token_version on both tables."""
+def _db_change_user_password(
+    username: str,
+    new_password_hash: str,
+    *,
+    must_change_password: bool = False,
+) -> int:
+    """Rotate password hash, set must_change_password flag, bump token_version, and sync Supabase mirror."""
     _ensure_rbac_sqlite_tables()
     uname = (username or "").strip().lower()
+    mcp_int = 1 if must_change_password else 0
     conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         conn.execute(
-            "UPDATE institute_users SET password_hash = ?, must_change_password = 0, token_version = COALESCE(token_version, 1) + 1 WHERE username = ?",
-            (new_password_hash, uname),
+            "UPDATE institute_users SET password_hash = ?, must_change_password = ?, token_version = COALESCE(token_version, 1) + 1 WHERE username = ?",
+            (new_password_hash, mcp_int, uname),
         )
         conn.execute(
-            "UPDATE print_operators SET password_hash = ?, must_change_password = 0, token_version = COALESCE(token_version, 1) + 1 WHERE username = ?",
-            (new_password_hash, uname),
+            "UPDATE print_operators SET password_hash = ?, must_change_password = ?, token_version = COALESCE(token_version, 1) + 1 WHERE username = ?",
+            (new_password_hash, mcp_int, uname),
         )
         iu_row = conn.execute("SELECT token_version FROM institute_users WHERE username = ?", (uname,)).fetchone()
         op_row = conn.execute("SELECT token_version FROM print_operators WHERE username = ?", (uname,)).fetchone()
         conn.commit()
         ver_iu = int(iu_row[0] or 1) if iu_row else 0
         ver_op = int(op_row[0] or 1) if op_row else 0
-        return max(ver_iu, ver_op, 1)
+        new_ver = max(ver_iu, ver_op, 1)
     finally:
         conn.close()
+
+    sb = rt.create_supabase_client()
+    if sb is not None:
+        sync_payload = {
+            "password_hash": new_password_hash,
+            "must_change_password": bool(must_change_password),
+            "token_version": new_ver,
+        }
+        if not rt._RBAC_SUPABASE_TABLES_MISSING.get("institute_users", False):
+            try:
+                sb.table("institute_users").update(sync_payload).eq("username", uname).execute()
+            except Exception as exc:
+                logger.warning("Supabase password sync warning (institute_users): %s", exc)
+        if not rt._RBAC_SUPABASE_TABLES_MISSING.get("print_operators", False):
+            try:
+                sb.table("print_operators").update(sync_payload).eq("username", uname).execute()
+            except Exception as exc:
+                logger.warning("Supabase password sync warning (print_operators): %s", exc)
+    return new_ver
 
 
 def _db_rehash_user_password(
@@ -892,6 +935,17 @@ def _db_rehash_user_password(
 def _db_upsert_institute_user(record: Dict[str, Any]) -> Dict[str, Any]:
     _ensure_rbac_sqlite_tables()
     uname = str(record["username"]).strip().lower()
+    pilot_mode_env = os.environ.get("SECURESTAMP_PILOT_MODE", "").strip().lower() in ("1", "true", "yes")
+    is_pilot_val = bool(
+        pilot_mode_env
+        or detect_pilot_reasons(
+            uname,
+            full_name=str(record.get("full_name") or uname),
+            department_code=str(record.get("department_code") or ""),
+            created_by=str(record.get("created_by") or "INSTITUTE_ADMIN"),
+            db_is_pilot=bool(record.get("is_pilot", False)),
+        )
+    )
     row = {
         "user_id": str(record.get("user_id") or f"USR-{uuid.uuid4().hex[:8].upper()}"),
         "username": uname,
@@ -903,14 +957,14 @@ def _db_upsert_institute_user(record: Dict[str, Any]) -> Dict[str, Any]:
         "access_valid_from": record.get("access_valid_from") or None,
         "access_valid_until": record.get("access_valid_until") or None,
         "token_version": int(record.get("token_version") or 1),
+        "must_change_password": bool(record.get("must_change_password", False)),
+        "is_pilot": is_pilot_val,
         "created_by": str(record.get("created_by") or "INSTITUTE_ADMIN"),
         "created_at": str(record.get("created_at") or datetime.datetime.now(datetime.timezone.utc).isoformat()),
     }
     cache_row = dict(row)
-    if "must_change_password" in record:
-        cache_row["must_change_password"] = bool(record.get("must_change_password"))
-    if "is_pilot" in record:
-        cache_row["is_pilot"] = bool(record.get("is_pilot"))
+    if "must_change_password" not in record:
+        cache_row.pop("must_change_password", None)
     _cache_institute_user_locally(cache_row)
 
     sb = _create_supabase_client()

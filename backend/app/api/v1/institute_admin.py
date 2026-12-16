@@ -76,6 +76,7 @@ from backend.app.core.auth import (
     require_operator,
     require_operator_auth_only,
     require_station_approver,
+    validate_account_password,
     verify_admin_localhost,
     verify_operator_password,
 )
@@ -83,6 +84,7 @@ from backend.app.core.schema import _ensure_rbac_sqlite_tables
 from backend.app.repositories.users_db import (
     _assert_no_conflicting_role,
     _db_approve_station,
+    _db_change_user_password,
     _db_create_operator,
     _db_deactivate_operator,
     _db_enroll_station_pubkey,
@@ -307,8 +309,7 @@ def provision_governance_user(
     uname = (req.username or "").strip().lower()
     if len(uname) < 2 or " " in uname:
         raise HTTPException(status_code=400, detail="Username must be at least 2 characters with no spaces.")
-    if not req.password or len(req.password) < 4:
-        raise HTTPException(status_code=400, detail="Password must be at least 4 characters.")
+    validate_account_password(req.password, username=uname)
 
     canon_role = _canonical_role(req.role)
     if canon_role not in ("COE", "TEACHER", "PRINT_OPERATOR"):
@@ -320,7 +321,7 @@ def provision_governance_user(
 
     pwd_hash = hash_operator_password(req.password)
     if canon_role == "PRINT_OPERATOR":
-        _db_create_operator(uname, req.full_name or uname, pwd_hash, wrapped_key_bundle=None)
+        _db_create_operator(uname, req.full_name or uname, pwd_hash, wrapped_key_bundle=None, must_change_password=True)
 
     created = _db_upsert_institute_user({
         "username": uname,
@@ -332,6 +333,7 @@ def provision_governance_user(
         "access_valid_from": req.access_valid_from or None,
         "access_valid_until": req.access_valid_until or None,
         "token_version": 1,
+        "must_change_password": True,
         "created_by": admin_actor["username"],
     })
     try:
@@ -464,6 +466,34 @@ def force_logout_governance_user(
     except Exception as audit_exc:
         logger.warning("Audit append failed in institute_admin governance action: %s", audit_exc)
     return {"status": "SUCCESS", "username": uname, "token_version": new_ver, "user": saved}
+
+
+@router.post("/api/v1/institute-admin/users/{username}/reset-password")
+def reset_governance_user_password(
+    username: str,
+    req: ResetUserPasswordRequest,
+    admin_actor: Dict[str, Any] = Depends(require_institute_admin),
+):
+    """Admin-initiated password reset: enforces shared policy, revokes active tokens, and forces first-login change."""
+    import audit_log as _al
+
+    uname = username.strip().lower()
+    existing = _db_get_institute_user(uname)
+    op_row = rt.db_get_operator(uname)
+    if existing is None and op_row is None:
+        raise HTTPException(status_code=404, detail=f"User '{uname}' not found.")
+
+    validate_account_password(req.new_password, username=uname)
+    new_hash = hash_operator_password(req.new_password)
+    new_ver = _db_change_user_password(uname, new_hash, must_change_password=True)
+    try:
+        _al.append_audit_event(
+            "USER_PASSWORD_RESET_BY_INSTITUTE_ADMIN",
+            {"actor": admin_actor["username"], "target_user": uname, "token_version": new_ver},
+        )
+    except Exception as audit_exc:
+        logger.warning("Audit append failed on admin password reset (%s): %s", uname, audit_exc)
+    return {"status": "SUCCESS", "username": uname, "token_version": new_ver, "must_change_password": True}
 
 
 @router.get("/api/v1/institute-admin/departments")
