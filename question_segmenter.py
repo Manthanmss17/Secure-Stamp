@@ -839,8 +839,9 @@ def segment_question_paper(
                     current_section_marks = hdr_m
                 continue
 
-            hdr_m = detect_marks_from_header_or_text(clean)
-            if hdr_m and any(k in clean.lower() for k in ("pool", "marks", "questions", "part", "section", "carries", "each")):
+            m_q_cand = q_start_regex.match(clean)
+            hdr_m = None if m_q_cand else detect_marks_from_header_or_text(clean)
+            if hdr_m and len(clean) <= 80 and any(k in clean.lower() for k in ("pool", "marks", "questions", "part", "section", "carries", "each")):
                 flush_current_question()
                 clean_title = clean.split('–')[0].split('-')[0].strip()
                 current_section = clean_title if len(clean_title) <= 30 else f"{hdr_m} Marks Pool"
