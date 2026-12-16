@@ -24,10 +24,30 @@ Run this prompt in a **brand-new session using a different model** than the sess
    - Write your **own** short scratch script iterating live FastAPI routes on BOTH `backend.app.main:app` AND `station_agent.api:station_app`, sending unauthenticated, wrong-role, expired, and `alg=none` requests to every non-public route (expect 401/403). Verify public routes allowlist (`/api/v1/health*`, `/api/v1/auth/login`, `/api/v1/auth/institute-admin/login`, `/api/v1/auth/refresh`, `/api/v1/auth/logout`, `/api/v1/operator/login`, OpenAPI docs if enabled).
    - Re-run all 20 adversarial scenarios from v4 Phase C (forged secrets, CSRF missing/foreign Origin, refresh reuse + family revocation, IDOR, `..`/`%2e%2e` path traversal into `DELETE /api/v1/forensics/{id}`, spoofed `X-Forwarded-For`/`X-Client-Target`/`X-Station-Assertion`, station enrollment privilege checks, signed job tampering, 20-thread single-use lock race, audit log truncation + deleted `.head.json`, upload/PDF/DOCX bombs, `GLM_OCR_ENDPOINT` SSRF, SQLi fuzz, mass assignment, malformed JSON 4xx, mid-print WAL crash recovery block, Emergency Freeze `423`, brute-force `429` despite rotating `XFF`, canary absence on disk/logs).
 
-3. **Mutation Probes (>= 15 Distinct Security IDs):**
-   - In a throwaway copy in `%TEMP%` (never mutating the working repo), temporarily re-introduce the original bug for **at least 15** distinct IDs below and confirm existing tests FAIL when broken:
-     `F-01`, `S1`, `S2`, `S3`, `S4`, `S5`, `S6`, `S7`, `S8`, `S9`, `S13`, `W-01`, `J-01`, `A-01`, `F-03`, `F-04`, `U5`, `U9`, `T1`, `D1(B)`.
-   - Record test name + failure output for each probe.
+3. **Mutation Probes (>= 20 Distinct Security & Hardening IDs):**
+   - In a throwaway copy in `%TEMP%` (never mutating the working repo), temporarily re-introduce bugs for **at least 20** distinct probes:
+     - **Baseline regression probes (>= 12):** choose across `F-01`, `S1`, `S2`, `S3`, `S4`, `S5`, `S7`, `S8`, `S9`, `J-01`, `A-01`, `F-04`, `U5`, `U9`, `D1(B)`.
+     - **F1–F9, V1–V5 & Offline-Guard probes (>= 8 required):** explicitly mutate items from the v9–v10 scope below (`accounts_inventory` import isolation, runtime `/tmp` path creation for `--read-only`, Postgres audit >1,000 pagination/hash type, `must_change_password` `403` enforcement / password policy, CIDR `TRUSTED_PROXY_IPS` matching / Nginx rate-limit regex, `VITE_TARGET=web` `PrintOperatorPortal` exclusion, `report_metrics.py --check` drift failure, `pilot_cleanup.py` non-pilot DB refusal or `DELETE /institute-admin/users/{username}` pilot-only check, `database.py` bounded Postgres partition timeout, and `tests/offline_guard.py` outbound network blocking).
+   - Every single probe must record the exact mutated line, catching test/command name, and final outcome (**`KILLED`**, **`SURVIVED`**, or **`INVALID`**).
+
+### Extra Scope Added in v9 (`F1`–`F9`) and v10 (`V1`–`V5`)
+
+Scrutinize all changes since `1951c90`:
+1. **`F1`–`F9` Security & Integrity Fixes:**
+   - `F1`: `backend/app/services/accounts_inventory.py` shared module (confirm zero `scripts` imports under `backend/`, and `/api/v1/institute-admin/accounts-report` succeeds inside `deploy/Dockerfile`).
+   - `F2`: Runtime directory creation (`database.py`, audit, station state) and plain `docker run --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges` boot without compose overrides.
+   - `F3`: PostgreSQL `verify_cloud_audit_logs()` full sequence-range / paginated chain verification (>1,000 rows), authoritative DB routing on `/audit-logs/verify`, and string return assertion on `get_last_entry_hash()`.
+   - `F4`: `supabase_schema.sql` D6 parity (`last_login`, `must_change_password`, `is_pilot`), `docs/ARCHITECTURE.md` store authority definition, unified password policy across create/reset/change, and server-side `must_change_password` `403` gating.
+   - `F5`: `deploy/nginx.conf` strict `auth_zone` coverage across all credential/challenge/enroll/approve/reset routes (`429`), IPv4/IPv6 CIDR matching in `TRUSTED_PROXY_IPS` (fail-closed when unset), and absence of `worker` sleep stub in `deploy/docker-compose.yml`.
+   - `F6`: Compile-time removal of `PrintOperatorPortal-*.js` and operator API strings from `VITE_TARGET=web` `dist/`, verified present in `VITE_TARGET=desktop`, plus server-side `X-Station-Assertion` enforcement.
+   - `F7`–`F9`: Parameterized route F-01 traversal test coverage, `scripts/report_metrics.py --check` CI enforcement, and live Postgres test run with zero Postgres skips.
+2. **Pilot Tooling (`V1`–`V5`) & `tests/offline_guard.py`:**
+   - `scripts/generate_pilot_env.py`: refuses overwrite, refuses `.env`, writes no account passwords to disk/stdout.
+   - `scripts/pilot_cleanup.py` + `DELETE /api/v1/institute-admin/users/{username}`: typed confirmation (`CLEANUP PILOT`), refuses protected `.env`/`keys/`/`vault.db`, refuses non-pilot DB without `--allow-non-pilot-db`, restricts DELETE API strictly to `PILOT-*` accounts.
+   - `scripts/pilot_residue_scan.py`: strictly read-only canary sweep reporting paths and match counts only without leaking raw file content.
+   - `scripts/pilot_preflight.py` & `scripts/make_pilot_papers.py`: host/hardware readiness reporting and dummy canary papers.
+   - `backend/app/core/database.py` (`V5`): Postgres pool timeouts (`connect_timeout`, `PG_POOL_TIMEOUT`, `PG_READINESS_TIMEOUT`, `PG_RECONNECT_TIMEOUT`) and TCP keepalives ensuring `/api/v1/health/ready` returns `503` within configured seconds on a partitioned DB.
+   - `tests/offline_guard.py`: verify outbound network blocking stays intact across offline unit runs without breaking local socket/ASGI tests.
 
 4. **Frontend, Dependency & E2E Check:**
    - Run `python -m unittest discover -s tests` (verify `tests/e2e/test_t4_full_role_workflows.py` executes end-to-end offline with zero PDFs created in `out/` or temp).
@@ -40,6 +60,6 @@ Run this prompt in a **brand-new session using a different model** than the sess
 
 Produce a concise sign-off addendum or updated `docs/VERIFICATION_REPORT.md`:
 1. Verification result per item (PASS / FAIL + exact command output).
-2. Table of all >= 15 mutation probes.
-3. Any claims in `docs/AUDIT_REPORT.md` / `docs/ARCHITECTURE.md` found inaccurate or overstated.
+2. Full table of all >= 20 mutation probes (including >= 8 on the `F1`–`F9` / `V1`–`V5` / `offline_guard` scope), showing Probe ID, Mutated Line, Catching Test, and Final Outcome (`KILLED` / `SURVIVED` / `INVALID`).
+3. Any claims in `docs/AUDIT_REPORT.md`, `docs/ARCHITECTURE.md`, `docs/PILOT_RUNBOOK.md`, or `docs/PILOT_READINESS.md` found inaccurate or overstated.
 4. Updated Go / No-Go verdict (remember online blockers in `docs/HUMAN_TODO.md` stay open until human execution; **never declare the system "secure"**).
