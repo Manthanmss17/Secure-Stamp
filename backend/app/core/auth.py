@@ -337,7 +337,7 @@ def _extract_auth_token_with_source(
     if authorization and authorization.strip().lower().startswith("bearer "):
         return authorization.strip()[7:].strip(), False
     if request is not None:
-        ck_tok = request.cookies.get(SESSION_COOKIE_NAME)
+        ck_tok = (getattr(request, "cookies", None) or {}).get(SESSION_COOKIE_NAME)
         if ck_tok and ck_tok.strip():
             return ck_tok.strip(), True
     return None, False
@@ -434,6 +434,62 @@ def _record_login_failure(request: Optional[Request], username: str) -> None:
         conn.close()
 
 
+def _check_pwchange_ip_rate_limit(request: Optional[Request]) -> None:
+    """Enforce per-IP rate limit across password-change attempts regardless of username."""
+    _ensure_rbac_sqlite_tables()
+    client_ip = _resolve_client_ip(request) or "unknown"
+    ip_key = f"ip_pwchange:{client_ip}"
+    now_ts = time.time()
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
+    try:
+        row = conn.execute(
+            "SELECT fail_count, locked_until FROM auth_login_attempts WHERE attempt_key = ?",
+            (ip_key,),
+        ).fetchone()
+        if row is not None and float(row[1] or 0.0) > now_ts:
+            wait_s = int(math.ceil(float(row[1]) - now_ts))
+            raise HTTPException(
+                status_code=429,
+                detail=f"Too many failed attempts from this IP. Retry after {wait_s} seconds.",
+                headers={"Retry-After": str(wait_s)},
+            )
+    finally:
+        conn.close()
+
+
+def _record_pwchange_ip_failure(request: Optional[Request], max_ip_attempts: int = 10) -> None:
+    """Record a failed password-change attempt keyed strictly by resolved client IP."""
+    _ensure_rbac_sqlite_tables()
+    client_ip = _resolve_client_ip(request) or "unknown"
+    ip_key = f"ip_pwchange:{client_ip}"
+    now_ts = time.time()
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
+    try:
+        row = conn.execute(
+            "SELECT fail_count FROM auth_login_attempts WHERE attempt_key = ?",
+            (ip_key,),
+        ).fetchone()
+        fails = int(row[0] or 0) + 1 if row else 1
+        locked_until = 0.0
+        if fails >= max_ip_attempts:
+            backoff = min(_LOGIN_RATE_LIMIT_MAX_BACKOFF_SECS, 5 * (2 ** (fails - max_ip_attempts)))
+            locked_until = now_ts + float(backoff)
+        conn.execute(
+            """
+            INSERT INTO auth_login_attempts (attempt_key, fail_count, locked_until, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(attempt_key) DO UPDATE SET
+                fail_count = excluded.fail_count,
+                locked_until = excluded.locked_until,
+                updated_at = excluded.updated_at
+            """,
+            (ip_key, fails, locked_until, now_ts),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _clear_login_failures(request: Optional[Request], username: str) -> None:
     """Clear login failure counters after a verified authentication."""
     _ensure_rbac_sqlite_tables()
@@ -453,7 +509,7 @@ def _clear_login_failures(request: Optional[Request], username: str) -> None:
 
 def _verify_csrf_origin_and_token(request: Request, *, used_cookie: bool) -> None:
     """Enforce Origin/Referer allowlist + double-submit X-CSRF-Token on state-changing cookie requests (B2.3)."""
-    if request.method.upper() not in ("POST", "PUT", "PATCH", "DELETE"):
+    if (getattr(request, "method", None) or "GET").upper() not in ("POST", "PUT", "PATCH", "DELETE"):
         return
     origin = (request.headers.get("Origin") or "").strip().rstrip("/")
     referer = (request.headers.get("Referer") or "").strip()
@@ -522,7 +578,7 @@ def _record_consumed_refresh_jti(jti: str, username: str, family_id: str) -> Non
         conn.close()
 
 
-def _revoke_refresh_family_on_reuse(username: str, family_id: str) -> None:
+def _revoke_refresh_family_on_reuse(username: str, family_id: str, *, bump_token_version: bool = True) -> None:
     uname = (username or "").strip().lower()
     fid = (family_id or "").strip()
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -533,10 +589,11 @@ def _revoke_refresh_family_on_reuse(username: str, family_id: str) -> None:
                 "INSERT OR IGNORE INTO revoked_refresh_families (family_id, username, revoked_at) VALUES (?, ?, ?)",
                 (fid, uname, now_iso),
             )
-        conn.execute(
-            "UPDATE institute_users SET token_version = COALESCE(token_version, 1) + 1 WHERE username = ?",
-            (uname,),
-        )
+        if bump_token_version:
+            conn.execute(
+                "UPDATE institute_users SET token_version = COALESCE(token_version, 1) + 1 WHERE username = ?",
+                (uname,),
+            )
         conn.commit()
     finally:
         conn.close()
@@ -550,6 +607,28 @@ def _revoke_refresh_family_on_reuse(username: str, family_id: str) -> None:
                 sb.table("institute_users").update({"token_version": int(u_row.get("token_version") or 1)}).eq("username", uname).execute()
             except Exception as exc:
                 logger.warning("Failed syncing revoked token_version to Supabase: %s", exc)
+
+
+_MUST_CHANGE_PASSWORD_ALLOWED_PATHS = frozenset({
+    "/api/v1/auth/change-password",
+    "/api/v1/auth/logout",
+    "/api/v1/auth/me",
+})
+
+
+def _assert_password_change_satisfied(
+    *,
+    must_change_password: bool,
+    request: Optional[Request],
+) -> None:
+    if not must_change_password:
+        return
+    req_path = (getattr(getattr(request, "url", None), "path", None) or "").rstrip("/") if request is not None else ""
+    if req_path not in _MUST_CHANGE_PASSWORD_ALLOWED_PATHS:
+        raise HTTPException(
+            status_code=403,
+            detail="Password change required before accessing this resource.",
+        )
 
 
 def _enforce_role_guard(
@@ -605,13 +684,20 @@ def _enforce_role_guard(
         u_row = _db_get_institute_user(uname)
         if u_row is not None:
             _validate_user_access_window(u_row, token_claims=claims)
-        elif "token_version" in claims and int(claims.get("token_version") if claims.get("token_version") is not None else -1) != 1:
-            raise HTTPException(status_code=401, detail="Session token version is invalid.")
+        elif "token_version" in claims:
+            expected_op_ver = int(op.get("token_version") or 1)
+            raw_claim_ver = claims.get("token_version")
+            claim_ver = int(raw_claim_ver) if raw_claim_ver is not None else -1
+            if claim_ver != expected_op_ver:
+                raise HTTPException(status_code=401, detail="Session token version is invalid.")
+        must_change = bool(op.get("must_change_password")) or bool((u_row or {}).get("must_change_password"))
+        _assert_password_change_satisfied(must_change_password=must_change, request=request)
         return {
             "username": op["username"],
             "full_name": op.get("full_name", op["username"]),
             "role": "operator" if raw_role == "operator" and "PRINT_OPERATOR" in allowed_canon and len(allowed_canon) == 1 else "PRINT_OPERATOR",
             "department_code": "PRINT_ROOM",
+            "must_change_password": must_change,
             "_claims": claims,
         }
 
@@ -625,12 +711,15 @@ def _enforce_role_guard(
             status_code=403,
             detail=reject_role_msg or f"Forbidden: Account role '{db_canon_role}' is not authorized.",
         )
+    must_change = bool(u_row.get("must_change_password"))
+    _assert_password_change_satisfied(must_change_password=must_change, request=request)
     return {
         "user_id": u_row.get("user_id"),
         "username": u_row["username"],
         "full_name": u_row.get("full_name", u_row["username"]),
         "role": db_canon_role,
         "department_code": u_row.get("department_code", ""),
+        "must_change_password": must_change,
         "_claims": claims,
     }
 
@@ -901,6 +990,7 @@ def verify_admin_localhost(
         ("COE",),
         authorization,
         x_operator_token,
+        request=request,
         allow_operator_header=False,
         missing_auth_detail="Unauthorized: Valid Controller of Examinations (COE) session token required.",
     )

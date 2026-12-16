@@ -146,6 +146,9 @@ def _ensure_rbac_sqlite_tables_unlocked(*, is_postgres: bool = False) -> None:
                 kdf_nonce TEXT NOT NULL DEFAULT '',
                 kdf_meta TEXT NOT NULL DEFAULT '',
                 active INTEGER NOT NULL DEFAULT 1,
+                token_version INTEGER NOT NULL DEFAULT 1,
+                must_change_password INTEGER NOT NULL DEFAULT 0,
+                is_pilot INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             )
             """
@@ -161,6 +164,12 @@ def _ensure_rbac_sqlite_tables_unlocked(*, is_postgres: bool = False) -> None:
             conn.execute("ALTER TABLE print_operators ADD COLUMN security_violations INTEGER NOT NULL DEFAULT 0")
         if "last_login" not in existing_cols:
             conn.execute("ALTER TABLE print_operators ADD COLUMN last_login TEXT")
+        if "token_version" not in existing_cols:
+            conn.execute("ALTER TABLE print_operators ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1")
+        if "must_change_password" not in existing_cols:
+            conn.execute("ALTER TABLE print_operators ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
+        if "is_pilot" not in existing_cols:
+            conn.execute("ALTER TABLE print_operators ADD COLUMN is_pilot INTEGER NOT NULL DEFAULT 0")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS print_jobs (
@@ -297,7 +306,8 @@ def _ensure_rbac_sqlite_tables_unlocked(*, is_postgres: bool = False) -> None:
                 created_by TEXT DEFAULT 'SYSTEM',
                 created_at TEXT NOT NULL,
                 last_login TEXT,
-                must_change_password INTEGER NOT NULL DEFAULT 0
+                must_change_password INTEGER NOT NULL DEFAULT 0,
+                is_pilot INTEGER NOT NULL DEFAULT 0
             )
             """
         )
@@ -306,6 +316,8 @@ def _ensure_rbac_sqlite_tables_unlocked(*, is_postgres: bool = False) -> None:
             conn.execute("ALTER TABLE institute_users ADD COLUMN last_login TEXT")
         if "must_change_password" not in iu_cols:
             conn.execute("ALTER TABLE institute_users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
+        if "is_pilot" not in iu_cols:
+            conn.execute("ALTER TABLE institute_users ADD COLUMN is_pilot INTEGER NOT NULL DEFAULT 0")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS departments (
@@ -512,49 +524,81 @@ def _ensure_rbac_sqlite_tables_unlocked(*, is_postgres: bool = False) -> None:
             "INSERT OR IGNORE INTO system_controls (control_key, control_value, updated_by, updated_at) VALUES (?, ?, ?, ?)",
             ("EMERGENCY_PRINT_FREEZE", "false", "SYSTEM", now_iso),
         )
-        # Bootstrap Institute Admin account ONLY if explicit strong credentials are provided
+        # Bootstrap Institute Admin account ONLY if no INSTITUTE_ADMIN exists yet AND explicit strong credentials are provided.
         ia_user = os.environ.get("INSTITUTE_ADMIN_USER", "institute_admin").strip().lower() or "institute_admin"
         ia_pwd = (os.environ.get("INSTITUTE_ADMIN_PASSWORD") or "").strip()
-        enforce_boot_change = 1 if os.environ.get("ENFORCE_BOOTSTRAP_PASSWORD_CHANGE", "").strip() == "1" else 0
-        existing_ia = conn.execute(
-            "SELECT user_id FROM institute_users WHERE username = ?",
-            (ia_user,),
+        raw_enforce = os.environ.get("ENFORCE_BOOTSTRAP_PASSWORD_CHANGE")
+        if raw_enforce is None or not raw_enforce.strip():
+            enforce_boot_change = 1 if _sec_cfg.is_production_mode() else 0
+        else:
+            enforce_boot_change = 1 if raw_enforce.strip().lower() in ("1", "true", "yes") else 0
+        pilot_mode_env = os.environ.get("SECURESTAMP_PILOT_MODE", "").strip().lower() in ("1", "true", "yes")
+        existing_ia_row = conn.execute(
+            "SELECT COUNT(*) FROM institute_users WHERE UPPER(role) = 'INSTITUTE_ADMIN'"
         ).fetchone()
-        if existing_ia is None:
-            if ia_pwd and not _sec_cfg.is_weak_or_placeholder(ia_pwd) and len(ia_pwd) >= 12:
+        existing_ia_count = int(existing_ia_row[0]) if existing_ia_row else 0
+        if existing_ia_count == 0:
+            if (
+                ia_pwd
+                and len(ia_pwd.strip()) >= 12
+                and not _sec_cfg.is_weak_or_placeholder(ia_pwd)
+                and ia_user not in ia_pwd.lower()
+            ):
+                ia_is_pilot = 1 if (pilot_mode_env or "pilot" in ia_user.lower()) else 0
                 conn.execute(
                     """
                     INSERT INTO institute_users (
                         user_id, username, full_name, role, department_code, password_hash,
                         is_active, access_valid_from, access_valid_until, token_version, created_by, created_at,
-                        must_change_password
-                    ) VALUES (?, ?, ?, 'INSTITUTE_ADMIN', 'INSTITUTE', ?, 1, NULL, NULL, 1, 'SYSTEM', ?, ?)
+                        must_change_password, is_pilot
+                    ) VALUES (?, ?, ?, 'INSTITUTE_ADMIN', 'INSTITUTE', ?, 1, NULL, NULL, 1, 'SYSTEM', ?, ?, ?)
                     """,
-                    (f"IA-{uuid.uuid4().hex[:8].upper()}", ia_user, "Institute Administrator", hash_operator_password(ia_pwd), now_iso, enforce_boot_change),
+                    (
+                        f"IA-{uuid.uuid4().hex[:8].upper()}",
+                        ia_user,
+                        "Institute Administrator",
+                        hash_operator_password(ia_pwd),
+                        now_iso,
+                        enforce_boot_change,
+                        ia_is_pilot,
+                    ),
                 )
             else:
                 logger.warning(
                     "No INSTITUTE_ADMIN user bootstrapped: set explicit INSTITUTE_ADMIN_PASSWORD (>= 12 chars) in environment."
                 )
-        # Bootstrap initial COE account ONLY if explicit strong credentials are provided
+        # Bootstrap initial COE account ONLY if no COE exists yet AND explicit strong credentials are provided.
         coe_user = os.environ.get("COE_BOOTSTRAP_USER", "coe_chief").strip().lower() or "coe_chief"
         coe_pwd = (os.environ.get("COE_BOOTSTRAP_PASSWORD") or "").strip()
         if coe_pwd:
-            existing_coe = conn.execute(
-                "SELECT user_id FROM institute_users WHERE username = ?",
-                (coe_user,),
+            existing_coe_row = conn.execute(
+                "SELECT COUNT(*) FROM institute_users WHERE UPPER(role) = 'COE'"
             ).fetchone()
-            if existing_coe is None:
-                if not _sec_cfg.is_weak_or_placeholder(coe_pwd) and len(coe_pwd) >= 12:
+            existing_coe_count = int(existing_coe_row[0]) if existing_coe_row else 0
+            if existing_coe_count == 0:
+                if (
+                    len(coe_pwd.strip()) >= 12
+                    and not _sec_cfg.is_weak_or_placeholder(coe_pwd)
+                    and coe_user not in coe_pwd.lower()
+                ):
+                    coe_is_pilot = 1 if (pilot_mode_env or "pilot" in coe_user.lower()) else 0
                     conn.execute(
                         """
                         INSERT INTO institute_users (
                             user_id, username, full_name, role, department_code, password_hash,
                             is_active, access_valid_from, access_valid_until, token_version, created_by, created_at,
-                            must_change_password
-                        ) VALUES (?, ?, ?, 'COE', 'EXAM_CELL', ?, 1, NULL, NULL, 1, 'SYSTEM', ?, ?)
+                            must_change_password, is_pilot
+                        ) VALUES (?, ?, ?, 'COE', 'EXAM_CELL', ?, 1, NULL, NULL, 1, 'SYSTEM', ?, ?, ?)
                         """,
-                        (f"COE-{uuid.uuid4().hex[:8].upper()}", coe_user, "Controller of Examinations", hash_operator_password(coe_pwd), now_iso, enforce_boot_change),
+                        (
+                            f"COE-{uuid.uuid4().hex[:8].upper()}",
+                            coe_user,
+                            "Controller of Examinations",
+                            hash_operator_password(coe_pwd),
+                            now_iso,
+                            enforce_boot_change,
+                            coe_is_pilot,
+                        ),
                     )
                 else:
                     logger.warning("Ignoring weak/placeholder COE_BOOTSTRAP_PASSWORD during bootstrap.")

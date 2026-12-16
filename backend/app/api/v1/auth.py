@@ -55,6 +55,7 @@ _SAFE_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,120}$")
 from backend.app.core.auth import (
     _canonical_role,
     _check_login_rate_limit,
+    _check_pwchange_ip_rate_limit,
     _clear_auth_cookies,
     _clear_login_failures,
     _enforce_role_guard,
@@ -63,6 +64,7 @@ from backend.app.core.auth import (
     _extract_operator_token,
     _record_consumed_refresh_jti,
     _record_login_failure,
+    _record_pwchange_ip_failure,
     _revoke_refresh_family_on_reuse,
     _set_auth_cookies,
     _validate_user_access_window,
@@ -169,6 +171,7 @@ def get_authenticated_me(actor: Dict[str, Any] = Depends(require_authenticated_a
         "full_name": actor.get("full_name", actor["username"]),
         "role": actor["role"],
         "department_code": actor.get("department_code", ""),
+        "must_change_password": bool(actor.get("must_change_password", False)),
     }
 
 
@@ -198,7 +201,8 @@ def governance_portal_login(req: InstituteAuthLoginRequest, request: Request, re
             _db_record_user_login(uname)
             if needs_password_rehash(op_hash):
                 _db_rehash_user_password(uname, req.password, update_operator=True, update_institute_user=False)
-            tok = create_operator_token(uname, op.get("full_name", uname), token_version=1)
+            op_tok_ver = int(op.get("token_version") or 1)
+            tok = create_operator_token(uname, op.get("full_name", uname), token_version=op_tok_ver)
             _set_auth_cookies(response, tok, request=request)
             return {
                 "status": "SUCCESS",
@@ -208,6 +212,7 @@ def governance_portal_login(req: InstituteAuthLoginRequest, request: Request, re
                 "username": uname,
                 "full_name": op.get("full_name", uname),
                 "department_code": "PRINT_ROOM",
+                "must_change_password": bool(op.get("must_change_password", False)),
             }
         _record_login_failure(request, uname)
         raise HTTPException(status_code=401, detail="Invalid username or password.")
@@ -265,6 +270,7 @@ def governance_portal_login(req: InstituteAuthLoginRequest, request: Request, re
         "full_name": u_row.get("full_name", uname),
         "department_code": u_row.get("department_code", ""),
         "token_version": int(u_row.get("token_version") or 1),
+        "must_change_password": bool(u_row.get("must_change_password", False)),
     }
 
 
@@ -336,25 +342,48 @@ def logout_authenticated_session(
 @router.post("/api/v1/auth/change-password")
 def change_authenticated_password(
     req: ChangePasswordRequest,
+    request: Request,
     response: Response,
     actor: Dict[str, Any] = Depends(require_authenticated_actor),
 ):
-    """Verify current password, enforce strong >=12-char replacement, rotate Argon2id hash, and bump token_version."""
+    """Verify current password, enforce strong policy, rotate Argon2id hash, and revoke active sessions/refresh families."""
     import audit_log as _al
 
     uname = str(actor.get("username") or "").strip().lower()
+    _check_login_rate_limit(request, f"pwchange:{uname}")
+    _check_pwchange_ip_rate_limit(request)
+
     u_row = _db_get_institute_user(uname)
     op_row = rt.db_get_operator(uname) if u_row is None else None
     stored_hash = (u_row or op_row or {}).get("password_hash") or ""
     if not stored_hash or not verify_operator_password(req.current_password, stored_hash):
-        raise HTTPException(status_code=401, detail="Current password is incorrect.")
-    if _sec_cfg.is_weak_or_placeholder(req.new_password) or len(req.new_password.strip()) < 12:
-        raise HTTPException(status_code=400, detail="New password must be at least 12 characters and non-placeholder.")
+        _record_login_failure(request, f"pwchange:{uname}")
+        _record_pwchange_ip_failure(request)
+        raise HTTPException(status_code=401, detail="Invalid credentials.")
+    _clear_login_failures(request, f"pwchange:{uname}")
+
+    cleaned_new = (req.new_password or "").strip()
+    if len(cleaned_new) < 12:
+        raise HTTPException(status_code=400, detail="New password must be at least 12 non-whitespace characters.")
+    if uname and uname in req.new_password.lower():
+        raise HTTPException(status_code=400, detail="New password must not contain or equal your username.")
+    if "pilot" in req.new_password.lower():
+        raise HTTPException(status_code=400, detail="New password must not contain reserved 'pilot' patterns.")
+    if (
+        _sec_cfg.is_weak_or_placeholder(req.new_password)
+        or cleaned_new.lower() in {"123456789012", "password1234", "qwerty123456"}
+    ):
+        raise HTTPException(status_code=400, detail="New password must not use a known default or placeholder value.")
     if req.new_password == req.current_password:
         raise HTTPException(status_code=400, detail="New password must differ from current password.")
 
     new_hash = hash_operator_password(req.new_password)
     new_ver = _db_change_user_password(uname, new_hash)
+    claims = actor.get("_claims") or {}
+    if claims.get("jti"):
+        _record_consumed_refresh_jti(str(claims["jti"]), uname, str(claims.get("family_id") or ""))
+    if claims.get("family_id"):
+        _revoke_refresh_family_on_reuse(uname, str(claims["family_id"]), bump_token_version=False)
     _clear_auth_cookies(response)
     try:
         _al.append_audit_event("USER_PASSWORD_CHANGED", {"actor": uname, "token_version": new_ver})
@@ -381,10 +410,11 @@ def operator_login(req: OperatorLoginRequest, request: Request, response: Respon
     _clear_login_failures(request, uname)
     _db_record_user_login(uname)
     u_row = _db_get_institute_user(uname)
-    tok_ver = 1
+    tok_ver = int(op.get("token_version") or 1)
     if u_row is not None:
         _validate_user_access_window(u_row, token_claims=None)
-        tok_ver = int(u_row.get("token_version") or 1)
+        tok_ver = max(tok_ver, int(u_row.get("token_version") or 1))
+    must_change = bool(op.get("must_change_password")) or bool((u_row or {}).get("must_change_password"))
     if needs_password_rehash(stored_hash):
         _db_rehash_user_password(
             uname,
@@ -401,5 +431,6 @@ def operator_login(req: OperatorLoginRequest, request: Request, response: Respon
         "role": "operator",
         "username": op["username"],
         "full_name": op.get("full_name", op["username"]),
+        "must_change_password": must_change,
     }
 

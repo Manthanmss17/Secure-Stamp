@@ -290,8 +290,9 @@ def list_governance_users(_admin: Dict[str, Any] = Depends(require_institute_adm
 
 @router.get("/api/v1/institute-admin/accounts-report")
 def accounts_inventory_report(_admin: Dict[str, Any] = Depends(require_institute_admin)):
-    """Read-only governance report flagging any remaining PILOT-* or bootstrap-default accounts."""
-    from scripts.list_accounts_report import is_default_bootstrap_name, is_pilot_username
+    """Read-only governance report flagging any remaining pilot or bootstrap-default accounts."""
+    from backend.app.repositories.users_db import detect_pilot_reasons
+    from scripts.list_accounts_report import is_default_bootstrap_name
 
     users = _db_list_institute_users()
     rows = []
@@ -299,7 +300,14 @@ def accounts_inventory_report(_admin: Dict[str, Any] = Depends(require_institute
     bootstrap_default_count = 0
     for u in users:
         uname = str(u.get("username") or "").strip().lower()
-        pilot_flag = is_pilot_username(uname)
+        reasons = detect_pilot_reasons(
+            uname,
+            full_name=str(u.get("full_name") or ""),
+            department_code=str(u.get("department_code") or ""),
+            created_by=str(u.get("created_by") or ""),
+            db_is_pilot=bool(u.get("is_pilot", False)),
+        )
+        pilot_flag = bool(reasons)
         boot_flag = is_default_bootstrap_name(uname)
         if pilot_flag:
             pilot_count += 1
@@ -313,6 +321,7 @@ def accounts_inventory_report(_admin: Dict[str, Any] = Depends(require_institute
             "created_at": u.get("created_at"),
             "last_login": u.get("last_login"),
             "is_pilot": pilot_flag,
+            "pilot_reasons": reasons,
             "is_bootstrap_default_name": boot_flag,
         })
     return {

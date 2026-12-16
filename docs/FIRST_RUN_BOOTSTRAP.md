@@ -13,11 +13,12 @@ All hard-coded default passwords (`"1234"`, `"admin@2026"`, seeded `.env.example
 | **Institute Admin** (`INSTITUTE_ADMIN`) | `INSTITUTE_ADMIN_USER` (`institute_admin`) | `INSTITUTE_ADMIN_PASSWORD` (>=12 chars, non-weak) | `schema.py` -> `institute_users` (`created_by='SYSTEM'`) |
 | **Controller of Examinations** (`COE`) | `COE_BOOTSTRAP_USER` (`coe_chief`) | `COE_BOOTSTRAP_PASSWORD` (>=12 chars, non-weak) | `schema.py` -> `institute_users` (`created_by='SYSTEM'`) |
 
-- **Fail-closed bootstrap:** If `INSTITUTE_ADMIN_PASSWORD` or `COE_BOOTSTRAP_PASSWORD` is unset, shorter than `12` characters, or matches a weak/placeholder value (`_sec_cfg.is_weak_or_placeholder()`), `schema.py` refuses to seed the account and logs a warning instead.
+- **Fail-closed & single-shot bootstrap:** If `INSTITUTE_ADMIN_PASSWORD` or `COE_BOOTSTRAP_PASSWORD` is unset, shorter than `12` characters, contains the username, or matches a weak/placeholder value (`_sec_cfg.is_weak_or_placeholder()`), `schema.py` refuses to seed the account and logs a warning instead. Once at least one `INSTITUTE_ADMIN` (or `COE`) row exists in `institute_users`, subsequent restarts will **not** bootstrap another `INSTITUTE_ADMIN` (or `COE`) even if `INSTITUTE_ADMIN_USER` / `COE_BOOTSTRAP_USER` is changed.
 - **Bootstrap command (one-time startup):** Start the API (`uvicorn backend.app.main:app ...` or Compose `api` service) with explicit environment variables, then immediately remove/unset bootstrap passwords from deployment templates once accounts exist in `institute_users`.
-- **First-Login Forced Password Change:**
-  - Set `ENFORCE_BOOTSTRAP_PASSWORD_CHANGE=1` during initial provisioning so seeded accounts are flagged `must_change_password = 1`.
-  - After signing in (`POST /api/v1/auth/institute-admin/login` or `POST /api/v1/auth/login`), rotate the password immediately via `POST /api/v1/auth/change-password` (`current_password`, `new_password >= 12 chars`): this verifies the current password, rejects placeholders/reuse, stores a fresh Argon2id hash (`64 MiB`, `t=3`), clears `must_change_password = 0`, bumps `token_version` (invalidating older JWTs), clears auth cookies, and logs `USER_PASSWORD_CHANGED`.
+- **First-Login Forced Password Change (Server-Side):**
+  - `ENFORCE_BOOTSTRAP_PASSWORD_CHANGE` defaults to enabled (`1`) whenever `SECURESTAMP_ENV` is unset or `production`, flagging seeded accounts `must_change_password = 1`.
+  - While `must_change_password` is set, `_enforce_role_guard` rejects **every** authenticated cloud, operator, and station route with HTTP `403` except `POST /api/v1/auth/change-password`, `POST /api/v1/auth/logout`, and `GET /api/v1/auth/me`.
+  - After signing in (`POST /api/v1/auth/institute-admin/login` or `POST /api/v1/auth/login`), rotate the password immediately via `POST /api/v1/auth/change-password` (`current_password`, `new_password >= 12` non-whitespace chars, must not contain/equal `username` or `"pilot"` patterns, must not use placeholders or reuse `current_password`): this applies per-account & per-IP rate limiting + CSRF protection, stores a fresh Argon2id hash (`64 MiB`, `t=3`), clears `must_change_password = 0`, bumps `token_version` and revokes active JTIs/refresh families, clears auth cookies, and logs `USER_PASSWORD_CHANGED` without passwords.
 
 ---
 
@@ -58,7 +59,7 @@ Two built-in read-only mechanisms verify account hygiene (output excludes passwo
    ```http
    GET /api/v1/institute-admin/accounts-report
    ```
-   Returns `total`, `pilot_count`, `bootstrap_default_count`, and per-account `{username, role, is_active, must_change_password, created_at, last_login, is_pilot, is_bootstrap_default_name}`.
+   Returns `total`, `pilot_count`, `bootstrap_default_count`, and per-account `{username, role, is_active, must_change_password, created_at, last_login, is_pilot, pilot_reasons, is_bootstrap_default_name}`. `detect_pilot_reasons` flags accounts based on persistent DB `is_pilot` markers, `SECURESTAMP_PILOT_MODE`, or case-insensitive `"pilot"` matches across `username`, `full_name`, `department_code`, or `created_by`.
 2. **Standalone Read-Only CLI Check (SQLite or `DATABASE_URL` PostgreSQL):**
    ```powershell
    # Fail with exit code 2 if any pilot-* account remains:

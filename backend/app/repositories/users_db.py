@@ -131,18 +131,65 @@ def _get_cloud_sync_status(refresh: bool = False) -> Dict[str, Any]:
     }
 
 
+_PILOT_WORD_RE = re.compile(r"pilot", re.IGNORECASE)
+
+
+def detect_pilot_reasons(
+    username: str,
+    full_name: str = "",
+    department_code: str = "",
+    created_by: str = "",
+    db_is_pilot: Any = False,
+) -> List[str]:
+    """Return all deterministic reasons why an account is classified as pilot/test."""
+    reasons: List[str] = []
+    if bool(db_is_pilot):
+        reasons.append("db_is_pilot")
+    if _PILOT_WORD_RE.search(str(username or "")):
+        reasons.append("username_pilot")
+    if _PILOT_WORD_RE.search(str(full_name or "")):
+        reasons.append("full_name_pilot")
+    if _PILOT_WORD_RE.search(str(department_code or "")):
+        reasons.append("department_pilot")
+    if _PILOT_WORD_RE.search(str(created_by or "")):
+        reasons.append("created_by_pilot")
+    return reasons
+
+
 def _cache_operator_locally(row: Dict[str, Any]) -> None:
     _ensure_rbac_sqlite_tables()
     conn = connect_sqlite(rt.VAULT_DB_PATH)
     uname = str(row["username"]).strip().lower()
     try:
         prev_row = conn.execute(
-            "SELECT COALESCE(security_violations, 0), id FROM print_operators WHERE username = ?",
+            """
+            SELECT COALESCE(security_violations, 0), id,
+                   COALESCE(token_version, 1), COALESCE(must_change_password, 0),
+                   COALESCE(is_pilot, 0), last_login
+            FROM print_operators WHERE username = ?
+            """,
             (uname,),
         ).fetchone()
         prev_viols = int(prev_row[0] or 0) if prev_row else 0
         existing_op_id = str(prev_row[1] or "") if prev_row and prev_row[1] else ""
+        prev_tok_ver = int(prev_row[2] or 1) if prev_row else 1
+        prev_must_change = int(prev_row[3] or 0) if prev_row else 0
+        prev_is_pilot = int(prev_row[4] or 0) if prev_row else 0
+        prev_last_login = prev_row[5] if prev_row else None
         viols = int(row["security_violations"]) if row.get("security_violations") is not None else prev_viols
+        tok_ver = int(row["token_version"]) if row.get("token_version") is not None else prev_tok_ver
+        must_change = int(bool(row["must_change_password"])) if "must_change_password" in row else prev_must_change
+        pilot_mode_env = os.environ.get("SECURESTAMP_PILOT_MODE", "").strip().lower() in ("1", "true", "yes")
+        computed_pilot = 1 if (
+            prev_is_pilot
+            or pilot_mode_env
+            or detect_pilot_reasons(
+                uname,
+                full_name=str(row.get("full_name") or ""),
+                db_is_pilot=bool(row.get("is_pilot", False)),
+            )
+        ) else 0
+        last_login = row.get("last_login") if row.get("last_login") is not None else prev_last_login
         kdf_meta_raw = row.get("kdf_meta")
         if isinstance(kdf_meta_raw, dict):
             kdf_meta_str = json.dumps(kdf_meta_raw)
@@ -157,8 +204,9 @@ def _cache_operator_locally(row: Dict[str, Any]) -> None:
         conn.execute(
             """
             INSERT OR REPLACE INTO print_operators (
-                id, username, full_name, password_hash, encrypted_sk, kdf_salt, kdf_nonce, kdf_meta, active, security_violations, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                id, username, full_name, password_hash, encrypted_sk, kdf_salt, kdf_nonce, kdf_meta,
+                active, security_violations, token_version, must_change_password, is_pilot, last_login, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 str(row.get("id") or existing_op_id or f"OP-{uuid.uuid4().hex[:8].upper()}"),
@@ -171,6 +219,10 @@ def _cache_operator_locally(row: Dict[str, Any]) -> None:
                 kdf_meta_str,
                 1 if bool(row.get("active", True)) else 0,
                 viols,
+                tok_ver,
+                must_change,
+                computed_pilot,
+                last_login,
                 str(row.get("created_at") or datetime.datetime.now(datetime.timezone.utc).isoformat()),
             ),
         )
@@ -210,7 +262,11 @@ def _db_get_operator(username: str) -> Optional[Dict[str, Any]]:
             """
             SELECT id, username, full_name, password_hash, encrypted_sk, kdf_salt, kdf_nonce,
                    COALESCE(kdf_meta, '') AS kdf_meta, active,
-                   COALESCE(security_violations, 0) AS security_violations, created_at
+                   COALESCE(security_violations, 0) AS security_violations,
+                   COALESCE(token_version, 1) AS token_version,
+                   COALESCE(must_change_password, 0) AS must_change_password,
+                   COALESCE(is_pilot, 0) AS is_pilot,
+                   last_login, created_at
             FROM print_operators WHERE username = ?
             """,
             (uname,),
@@ -229,6 +285,10 @@ def _db_get_operator(username: str) -> Optional[Dict[str, Any]]:
             "kdf_meta": r["kdf_meta"],
             "active": bool(r["active"]),
             "security_violations": int(r["security_violations"] or 0),
+            "token_version": int(r["token_version"] or 1),
+            "must_change_password": bool(r["must_change_password"]),
+            "is_pilot": bool(r["is_pilot"]),
+            "last_login": r["last_login"],
             "created_at": r["created_at"],
         }
         if r["kdf_meta"]:
@@ -262,6 +322,11 @@ def _db_create_operator(
 
     op_id = f"OP-{uuid.uuid4().hex[:8].upper()}"
     created_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    pilot_mode_env = os.environ.get("SECURESTAMP_PILOT_MODE", "").strip().lower() in ("1", "true", "yes")
+    op_is_pilot = bool(
+        pilot_mode_env
+        or detect_pilot_reasons(uname, full_name=(full_name or uname).strip())
+    )
     record = {
         "id": op_id,
         "username": uname,
@@ -281,7 +346,7 @@ def _db_create_operator(
         try:
             sb.table("print_operators").insert(record).execute()
             _record_supabase_ok()
-            _cache_operator_locally(record)
+            _cache_operator_locally({**record, "is_pilot": op_is_pilot})
             return {k: v for k, v in record.items() if k not in _SECRET_FIELDS}
         except Exception as e:
             if "23505" in str(e) or "duplicate key" in str(e).lower():
@@ -296,10 +361,23 @@ def _db_create_operator(
         conn.execute(
             """
             INSERT INTO print_operators (
-                id, username, full_name, password_hash, encrypted_sk, kdf_salt, kdf_nonce, kdf_meta, active, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                id, username, full_name, password_hash, encrypted_sk, kdf_salt, kdf_nonce, kdf_meta,
+                active, token_version, must_change_password, is_pilot, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)
             """,
-            (op_id, uname, record["full_name"], password_hash, encrypted_sk, kdf_salt, kdf_nonce, kdf_meta_str, 1, created_at),
+            (
+                op_id,
+                uname,
+                record["full_name"],
+                password_hash,
+                encrypted_sk,
+                kdf_salt,
+                kdf_nonce,
+                kdf_meta_str,
+                1,
+                1 if op_is_pilot else 0,
+                created_at,
+            ),
         )
         conn.commit()
     except DB_INTEGRITY_ERRORS:
@@ -350,7 +428,17 @@ def _db_list_operators() -> List[Dict[str, Any]]:
     conn = connect_sqlite(rt.VAULT_DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
-        cur = conn.execute("SELECT id, username, full_name, active, COALESCE(security_violations, 0) AS security_violations, created_at FROM print_operators ORDER BY created_at DESC")
+        cur = conn.execute(
+            """
+            SELECT id, username, full_name, active,
+                   COALESCE(security_violations, 0) AS security_violations,
+                   COALESCE(token_version, 1) AS token_version,
+                   COALESCE(must_change_password, 0) AS must_change_password,
+                   COALESCE(is_pilot, 0) AS is_pilot,
+                   last_login, created_at
+            FROM print_operators ORDER BY created_at DESC
+            """
+        )
         return [
             {
                 "id": r["id"],
@@ -358,6 +446,10 @@ def _db_list_operators() -> List[Dict[str, Any]]:
                 "full_name": r["full_name"],
                 "active": bool(r["active"]),
                 "security_violations": int(r["security_violations"] or 0),
+                "token_version": int(r["token_version"] or 1),
+                "must_change_password": bool(r["must_change_password"]),
+                "is_pilot": bool(r["is_pilot"]),
+                "last_login": r["last_login"],
                 "created_at": r["created_at"],
             }
             for r in cur.fetchall()
@@ -533,17 +625,40 @@ def _db_deactivate_operator(username: str) -> bool:
 def _cache_institute_user_locally(row: Dict[str, Any]) -> None:
     _ensure_rbac_sqlite_tables()
     conn = connect_sqlite(rt.VAULT_DB_PATH)
+    uname = str(row["username"]).strip().lower()
     try:
+        prev = conn.execute(
+            "SELECT last_login, COALESCE(must_change_password, 0), COALESCE(is_pilot, 0) FROM institute_users WHERE username = ?",
+            (uname,),
+        ).fetchone()
+        prev_last_login = prev[0] if prev else None
+        prev_must_change = int(prev[1] or 0) if prev else 0
+        prev_is_pilot = int(prev[2] or 0) if prev else 0
+        pilot_mode_env = os.environ.get("SECURESTAMP_PILOT_MODE", "").strip().lower() in ("1", "true", "yes")
+        computed_pilot = 1 if (
+            prev_is_pilot
+            or pilot_mode_env
+            or detect_pilot_reasons(
+                uname,
+                full_name=str(row.get("full_name") or ""),
+                department_code=str(row.get("department_code") or ""),
+                created_by=str(row.get("created_by") or ""),
+                db_is_pilot=bool(row.get("is_pilot", False)),
+            )
+        ) else 0
+        must_change = int(bool(row["must_change_password"])) if "must_change_password" in row else prev_must_change
+        last_login = row.get("last_login") if row.get("last_login") is not None else prev_last_login
         conn.execute(
             """
             INSERT OR REPLACE INTO institute_users (
                 user_id, username, full_name, role, department_code, password_hash,
-                is_active, access_valid_from, access_valid_until, token_version, created_by, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                is_active, access_valid_from, access_valid_until, token_version, created_by, created_at,
+                last_login, must_change_password, is_pilot
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 str(row.get("user_id") or f"USR-{uuid.uuid4().hex[:8].upper()}"),
-                str(row["username"]).strip().lower(),
+                uname,
                 str(row.get("full_name") or row["username"]),
                 _canonical_role(row.get("role")),
                 str(row.get("department_code") or ""),
@@ -554,6 +669,9 @@ def _cache_institute_user_locally(row: Dict[str, Any]) -> None:
                 int(row.get("token_version") or 1),
                 str(row.get("created_by") or "SYSTEM"),
                 str(row.get("created_at") or datetime.datetime.now(datetime.timezone.utc).isoformat()),
+                last_login,
+                must_change,
+                computed_pilot,
             ),
         )
         conn.commit()
@@ -607,20 +725,32 @@ def _db_list_institute_users() -> List[Dict[str, Any]]:
         u = str(row.get("username") or "").strip().lower()
         if not u:
             return
+        full_name = str(row.get("full_name") or u)
+        dept_code = str(row.get("department_code") or "")
+        created_by = str(row.get("created_by") or "SYSTEM")
+        reasons = detect_pilot_reasons(
+            u,
+            full_name=full_name,
+            department_code=dept_code,
+            created_by=created_by,
+            db_is_pilot=bool(row.get("is_pilot", False)),
+        )
         by_uname[u] = {
             "user_id": row.get("user_id") or row.get("id") or "",
             "username": u,
-            "full_name": str(row.get("full_name") or u),
+            "full_name": full_name,
             "role": _canonical_role(row.get("role")),
-            "department_code": str(row.get("department_code") or ""),
+            "department_code": dept_code,
             "is_active": bool(row.get("is_active", True)),
             "access_valid_from": row.get("access_valid_from"),
             "access_valid_until": row.get("access_valid_until"),
             "token_version": int(row.get("token_version") or 1),
-            "created_by": str(row.get("created_by") or "SYSTEM"),
+            "created_by": created_by,
             "created_at": str(row.get("created_at") or ""),
             "last_login": row.get("last_login"),
             "must_change_password": bool(row.get("must_change_password", False)),
+            "is_pilot": bool(reasons),
+            "pilot_reasons": reasons,
             "security_violations": int(row.get("security_violations") or 0),
         }
 
@@ -655,6 +785,13 @@ def _db_list_institute_users() -> List[Dict[str, Any]]:
         if u in by_uname:
             by_uname[u]["security_violations"] = int(op.get("security_violations") or 0)
             by_uname[u]["is_active"] = bool(op.get("active", True)) and bool(by_uname[u].get("is_active", True))
+            if not by_uname[u].get("last_login") and op.get("last_login"):
+                by_uname[u]["last_login"] = op.get("last_login")
+            if bool(op.get("must_change_password", False)):
+                by_uname[u]["must_change_password"] = True
+            if bool(op.get("is_pilot", False)) and "db_is_pilot" not in by_uname[u]["pilot_reasons"]:
+                by_uname[u]["pilot_reasons"] = list(by_uname[u]["pilot_reasons"]) + ["db_is_pilot"]
+                by_uname[u]["is_pilot"] = True
         else:
             _absorb({
                 "user_id": op.get("id"),
@@ -663,9 +800,12 @@ def _db_list_institute_users() -> List[Dict[str, Any]]:
                 "role": "PRINT_OPERATOR",
                 "department_code": "PRINT_ROOM",
                 "is_active": bool(op.get("active", True)),
-                "token_version": 1,
+                "token_version": int(op.get("token_version") or 1),
                 "created_by": "COE",
                 "created_at": op.get("created_at"),
+                "last_login": op.get("last_login"),
+                "must_change_password": bool(op.get("must_change_password", False)),
+                "is_pilot": bool(op.get("is_pilot", False)),
                 "security_violations": int(op.get("security_violations") or 0),
             })
     return list(by_uname.values())
@@ -689,7 +829,7 @@ def _db_record_user_login(username: str) -> str:
 
 
 def _db_change_user_password(username: str, new_password_hash: str) -> int:
-    """Rotate password hash, clear must_change_password flag, and bump token_version."""
+    """Rotate password hash, clear must_change_password flag, and bump token_version on both tables."""
     _ensure_rbac_sqlite_tables()
     uname = (username or "").strip().lower()
     conn = connect_sqlite(rt.VAULT_DB_PATH)
@@ -698,10 +838,16 @@ def _db_change_user_password(username: str, new_password_hash: str) -> int:
             "UPDATE institute_users SET password_hash = ?, must_change_password = 0, token_version = COALESCE(token_version, 1) + 1 WHERE username = ?",
             (new_password_hash, uname),
         )
-        conn.execute("UPDATE print_operators SET password_hash = ? WHERE username = ?", (new_password_hash, uname))
-        row = conn.execute("SELECT token_version FROM institute_users WHERE username = ?", (uname,)).fetchone()
+        conn.execute(
+            "UPDATE print_operators SET password_hash = ?, must_change_password = 0, token_version = COALESCE(token_version, 1) + 1 WHERE username = ?",
+            (new_password_hash, uname),
+        )
+        iu_row = conn.execute("SELECT token_version FROM institute_users WHERE username = ?", (uname,)).fetchone()
+        op_row = conn.execute("SELECT token_version FROM print_operators WHERE username = ?", (uname,)).fetchone()
         conn.commit()
-        return int(row[0] or 1) if row else 1
+        ver_iu = int(iu_row[0] or 1) if iu_row else 0
+        ver_op = int(op_row[0] or 1) if op_row else 0
+        return max(ver_iu, ver_op, 1)
     finally:
         conn.close()
 
@@ -760,7 +906,12 @@ def _db_upsert_institute_user(record: Dict[str, Any]) -> Dict[str, Any]:
         "created_by": str(record.get("created_by") or "INSTITUTE_ADMIN"),
         "created_at": str(record.get("created_at") or datetime.datetime.now(datetime.timezone.utc).isoformat()),
     }
-    _cache_institute_user_locally(row)
+    cache_row = dict(row)
+    if "must_change_password" in record:
+        cache_row["must_change_password"] = bool(record.get("must_change_password"))
+    if "is_pilot" in record:
+        cache_row["is_pilot"] = bool(record.get("is_pilot"))
+    _cache_institute_user_locally(cache_row)
 
     sb = _create_supabase_client()
     if sb is not None and not rt._RBAC_SUPABASE_TABLES_MISSING.get("institute_users", False):
