@@ -1104,6 +1104,7 @@ export const api = {
     return res.blob();
   },
   getInstituteStationsForensics: () => instReq('GET', '/api/v1/institute-admin/stations-forensics'),
+  getSetupChecklist: () => req('GET', '/api/v1/setup-checklist'),
   listStations: (activeOnly = false) =>
     req('GET', `/api/v1/stations?active_only=${activeOnly ? 'true' : 'false'}`),
   proposeStation: (payload) =>

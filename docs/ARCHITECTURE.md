@@ -63,11 +63,11 @@ SecureStamp (`secure-stamp2`) separates cloud-deployable orchestration & forensi
 
 <!-- BEGIN:report_metrics -->
 - **Generated Metrics (`scripts/report_metrics.py`):**
-  - **Routes (`verify_route_auth.py`):** `144` total (`cloud=129`, `station=15`).
-  - **Offline Test Suite (`tests/`):** `163` discovered (`151` executed offline, `12` env-gated skips: 9 Postgres `DATABASE_URL`, 2 Docker `SECURESTAMP_CONTAINER_IMAGE`, 1 Nginx `SECURESTAMP_TEST_NGINX`).
+  - **Routes (`verify_route_auth.py`):** `145` total (`cloud=130`, `station=15`).
+  - **Offline Test Suite (`tests/`):** `164` discovered (`152` executed offline, `12` env-gated skips: 9 Postgres `DATABASE_URL`, 2 Docker `SECURESTAMP_CONTAINER_IMAGE`, 1 Nginx `SECURESTAMP_TEST_NGINX`).
   - **Dependencies & Lockfiles:** `requirements.txt` `25/25` pinned (`==`); `requirements.lock.txt` `72` packages / `1903` `--hash=sha256:` entries; `frontend/package-lock.json` `71/71` packages with `integrity`.
   - **Largest Runtime Modules (LOC):** `station_agent/paper_builder.py` (2508), `ingestion.py` (1988), `forensics/geometric_extractor.py` (1849), `station_agent/printer_health.py` (1589), `fingerprinting/fingerprint_registry.py` (1527).
-  - **Largest `backend/` Modules (LOC):** max `backend/app/repositories/users_db.py` (`1477` lines); top 5: `backend/app/repositories/users_db.py` (1477), `backend/app/repositories/jobs_blueprints_db.py` (1237), `backend/app/core/auth.py` (1076), `backend/app/api/v1/coe.py` (1015), `backend/app/api/v1/institute_admin.py` (901).
+  - **Largest `backend/` Modules (LOC):** max `backend/app/repositories/users_db.py` (`1477` lines); top 5: `backend/app/repositories/users_db.py` (1477), `backend/app/repositories/jobs_blueprints_db.py` (1237), `backend/app/api/v1/institute_admin.py` (1101), `backend/app/core/auth.py` (1076), `backend/app/api/v1/coe.py` (1015).
 <!-- END:report_metrics -->
 
 - `backend/app/main.py` (`91` lines) & `backend/app/api/v1/`: Canonical Cloud FastAPI entry point (`126` cloud routes, non-importable from `station_agent`, verified by AST test); route handlers decomposed into `auth.py` (`424`), `coe.py` (`1,015`), `coe_admin.py` (`705`), `fingerprints_forensics.py` (`605`), `health.py` (`366`), `institute_admin.py` (`867`), `operator_cloud.py` (`283`), `stations.py` (`281`), `teacher.py` (`708`). Legacy root `server.py` (`199` lines) is a compatibility facade delegating runtime attributes via `backend/app/core/runtime.py` (`87` lines).

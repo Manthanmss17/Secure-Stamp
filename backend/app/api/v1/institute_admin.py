@@ -899,3 +899,203 @@ def get_institute_stations_and_forensics(_admin: Dict[str, Any] = Depends(requir
         "investigations": investigations,
     }
 
+
+@router.get("/api/v1/setup-checklist")
+def get_setup_checklist(actor: Dict[str, Any] = Depends(require_station_approver)):
+    """
+    Live 9-step exam/pilot setup checklist and Pilot Mode detector for Institute Admin & COE.
+    Returns counts and status flags ONLY — never exposes passwords, keys, or question plaintext.
+    """
+    import audit_log as _al
+    from backend.app.services.accounts_inventory import collect_accounts_report
+
+    _ensure_rbac_sqlite_tables()
+    inv = collect_accounts_report(db_path=rt.VAULT_DB_PATH)
+    accounts = inv.get("accounts") or []
+    active_roles = {str(a.get("role") or "").upper() for a in accounts if a.get("is_active")}
+    approver_count = sum(
+        1 for a in accounts
+        if a.get("is_active") and str(a.get("role") or "").upper() in ("COE", "INSTITUTE_ADMIN")
+    )
+    pilot_accounts = [a["username"] for a in accounts if a.get("is_pilot")]
+    accounts_done = (
+        "COE" in active_roles
+        and "TEACHER" in active_roles
+        and "PRINT_OPERATOR" in active_roles
+        and approver_count >= 2
+    )
+
+    depts = _db_list_departments()
+    subjects = _db_list_catalog_subjects()
+    assignments = _db_list_subject_assignments()
+    curriculum_done = len(depts) > 0 and len(subjects) > 0 and len(assignments) > 0
+
+    stations = _db_list_stations(active_only=False)
+    pending_or_active_stations = [
+        s for s in stations if str(s.get("status") or "").upper() in ("PENDING_APPROVAL", "ACTIVE")
+    ]
+    active_stations = [s for s in stations if str(s.get("status") or "").upper() == "ACTIVE"]
+
+    vault_q_count = 0
+    try:
+        v_summary = _blind_vault_counts_summary()
+        vault_q_count = int(v_summary.get("total_questions") or v_summary.get("total") or 0)
+    except Exception:
+        vault_q_count = 0
+    if vault_q_count == 0:
+        conn = connect_sqlite(rt.VAULT_DB_PATH)
+        try:
+            for tbl in ("encrypted_questions", "questions"):
+                try:
+                    row = conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()
+                    if row and int(row[0] or 0) > 0:
+                        vault_q_count = int(row[0] or 0)
+                        break
+                except Exception:
+                    continue
+        finally:
+            conn.close()
+
+    presets = _db_list_presets()
+    custom_or_saved_bp = [p for p in presets if not p.get("is_system_preset")]
+    blueprint_done = len(custom_or_saved_bp) > 0
+
+    jobs = _db_list_all_print_jobs()
+    completed_jobs = [j for j in jobs if str(j.get("status") or "").lower() in ("completed", "done")]
+
+    audit_entries_count = 0
+    audit_valid = False
+    if _al._get_pg_pool() is not None:
+        cloud_res = _al.verify_cloud_audit_logs()
+        audit_entries_count = int(cloud_res.get("total_entries") or 0)
+        audit_valid = bool(cloud_res.get("valid")) and audit_entries_count >= 1
+    else:
+        log_path = _al.DEFAULT_AUDIT_LOG_PATH
+        if os.path.exists(log_path):
+            with open(log_path, "r", encoding="utf-8") as fh:
+                audit_entries_count = sum(1 for ln in fh if ln.strip())
+            if audit_entries_count >= 1:
+                try:
+                    _al.verify_audit_log(log_path, fail_on_missing=True)
+                    audit_valid = True
+                except Exception:
+                    audit_valid = False
+
+    steps = [
+        {
+            "id": "accounts",
+            "order": 1,
+            "title": "Create Role Accounts",
+            "done": accounts_done,
+            "detail": f"Active approvers: {approver_count}, total accounts: {len(accounts)}",
+            "what_this_does": "Provisions distinct COE, Approver, Teacher, and Print Operator accounts with Separation of Duties.",
+            "what_you_see": "Every created user appears in People & Access Control with forced first-login password rotation.",
+            "try_to_break": "Try creating a 6-character password or reusing a username across two roles — server rejects both (400 / 409).",
+            "suggested_tab": {"INSTITUTE_ADMIN": "people", "COE": "operators"}.get(_canonical_role(actor.get("role")), "people"),
+        },
+        {
+            "id": "curriculum",
+            "order": 2,
+            "title": "Set Up Department & Assign Teacher",
+            "done": curriculum_done,
+            "detail": f"{len(depts)} depts · {len(subjects)} subjects · {len(assignments)} teacher assignments",
+            "what_this_does": "Scoping binds teachers exclusively to their assigned subjects so cross-subject uploads fail closed.",
+            "what_you_see": "Teacher's upload selector pre-fills only their authorized department and subject.",
+            "try_to_break": "Sign in as a teacher without a subject assignment or upload under an unassigned subject -> 403.",
+            "suggested_tab": "departments",
+        },
+        {
+            "id": "station_proposed",
+            "order": 3,
+            "title": "Generate & Propose Station Public Key",
+            "done": len(pending_or_active_stations) > 0,
+            "detail": f"{len(pending_or_active_stations)} proposed/active station(s)",
+            "what_this_does": "Operator generates ML-KEM-768 + Ed25519 keys on the Print Station PC; COE proposes ONLY the public bundle.",
+            "what_you_see": "Station enters PENDING_APPROVAL with a 64-hex SHA-256 fingerprint and 24h expiry window.",
+            "try_to_break": "Paste any JSON containing secret_key or wrapped_sk — both UI and server reject it (400).",
+            "suggested_tab": "stations",
+        },
+        {
+            "id": "station_approved",
+            "order": 4,
+            "title": "Second-Person Approve Print Station",
+            "done": len(active_stations) > 0,
+            "detail": f"{len(active_stations)} ACTIVE station(s)",
+            "what_this_does": "A different COE or Institute Admin verifies the 64-hex fingerprint out-of-band and confirms with password re-entry.",
+            "what_you_see": "Station transitions to ACTIVE so newly vaulted questions wrap DEKs for that station.",
+            "try_to_break": "Try approving with the proposer account or changing 1 hex char of the fingerprint -> 403 / 400.",
+            "suggested_tab": "stations",
+        },
+        {
+            "id": "questions_vaulted",
+            "order": 5,
+            "title": "Upload & Blind-Vault Questions",
+            "done": vault_q_count > 0,
+            "detail": f"{vault_q_count} encrypted ciphertext question(s) in vault",
+            "what_this_does": "Teacher segments papers, resolves duplicates, and encrypts questions under AES-256-GCM + ML-KEM-768.",
+            "what_you_see": "Teacher Step 3 confirmation banner; Institute Admin & COE never see question plaintext.",
+            "try_to_break": "Try vaulting unresolved duplicates -> 409 Duplicate Gate Blocked.",
+            "suggested_tab": "vault",
+        },
+        {
+            "id": "blueprint_saved",
+            "order": 6,
+            "title": "Save Examination Blueprint",
+            "done": blueprint_done,
+            "detail": f"{len(custom_or_saved_bp)} saved custom/subject blueprint(s)",
+            "what_this_does": "Locks marks distribution, sections, and difficulty percentages into a canonical pattern hash.",
+            "what_you_see": "Saved blueprint appears as an assignable exam pattern in Edge Print Node.",
+            "try_to_break": "Modify difficulty percentages away from 100% — builder prevents dispatch.",
+            "suggested_tab": "blueprint",
+        },
+        {
+            "id": "job_created",
+            "order": 7,
+            "title": "Create & Sign Print Job",
+            "done": len(jobs) > 0,
+            "detail": f"{len(jobs)} print job(s) created",
+            "what_this_does": "COE signs an immutable Ed25519 job payload with expiry window assigned to an active Print Operator.",
+            "what_you_see": "Job appears in Queued Print Jobs with HMAC/Ed25519 verified badge and expiry timestamp.",
+            "try_to_break": "Submit invalid expiry (<15 min) or request more questions than vault stock -> rejected cleanly.",
+            "suggested_tab": "edge",
+        },
+        {
+            "id": "job_printed",
+            "order": 8,
+            "title": "Unlock Station & Complete Print Job",
+            "done": len(completed_jobs) > 0,
+            "detail": f"{len(completed_jobs)}/{len(jobs)} job(s) completed",
+            "what_this_does": "Operator passes workstation/printer readiness checks, unwraps job in RAM, and streams directly to hardware printer.",
+            "what_you_see": "Job reaches completed/DONE and any second print attempt returns 409 Conflict.",
+            "try_to_break": "Attempt a second print on the completed job or turn on Emergency Freeze -> blocked.",
+            "suggested_tab": "queue",
+        },
+        {
+            "id": "audit_verified",
+            "order": 9,
+            "title": "Verify Hash-Chained Audit Log",
+            "done": audit_valid,
+            "detail": f"{audit_entries_count} audit entry/entries ({'VALID' if audit_valid else 'UNVERIFIED'})",
+            "what_this_does": "Verifies SHA-256 hash chaining, sequence continuity, and HMAC head anchor across all actions.",
+            "what_you_see": "Green verified chain status with zero tampered or missing sequence entries.",
+            "try_to_break": "Run Audit Verify before and after cleanup; any external edit to an audit row breaks verification.",
+            "suggested_tab": "audit",
+        },
+    ]
+
+    completed_count = sum(1 for s in steps if s["done"])
+    return {
+        "status": "SUCCESS",
+        "pilot_mode": {
+            "active": len(pilot_accounts) > 0,
+            "pilot_count": len(pilot_accounts),
+            "total_accounts": len(accounts),
+        },
+        "progress": {
+            "completed": completed_count,
+            "total": len(steps),
+            "percent": round((completed_count / len(steps)) * 100),
+        },
+        "steps": steps,
+    }
+

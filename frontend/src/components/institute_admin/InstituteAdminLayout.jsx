@@ -4,9 +4,12 @@ import PeopleAccessTab from './PeopleAccessTab';
 import DepartmentsTab from './DepartmentsTab';
 import AuditIntegrityTab from './AuditIntegrityTab';
 import StationsForensicsTab from './StationsForensicsTab';
+import PilotModeBanner from '../../shared/ui/PilotModeBanner';
+import SetupChecklistDashboard from '../../shared/ui/SetupChecklistDashboard';
 
 const ADMIN_TABS = [
   { id: 'watchtower', label: 'System Watchtower', icon: '🛡️' },
+  { id: 'checklist', label: 'Setup Checklist', icon: '📋' },
   { id: 'people', label: 'People & Access Control', icon: '👥' },
   { id: 'departments', label: 'Departments & Subjects', icon: '🏛️' },
   { id: 'audit', label: 'Audit Trail & Integrity', icon: '📜' },
@@ -72,6 +75,7 @@ export default function InstituteAdminLayout({ user, serverOnline, onLogout }) {
         <div className="academic-topbar">
           <h1 className="academic-page-title">
             {activeTab === 'watchtower' && 'Institute System Watchtower & Emergency Controls'}
+            {activeTab === 'checklist' && 'Pilot & First-Run Setup Checklist'}
             {activeTab === 'people' && 'People, Separation of Duties & Exclusive Operator Reactivation'}
             {activeTab === 'departments' && 'Engineering Departments & Teacher Subject Scope'}
             {activeTab === 'audit' && 'Cryptographic Audit Trail & Compliance Export'}
@@ -86,7 +90,13 @@ export default function InstituteAdminLayout({ user, serverOnline, onLogout }) {
         </div>
 
         <div style={{ padding: '4px 0 24px' }}>
+          <PilotModeBanner
+            serverOnline={serverOnline}
+            onOpenChecklist={() => setActiveTab('checklist')}
+            onOpenAccountsReport={() => setActiveTab('people')}
+          />
           {activeTab === 'watchtower' && <WatchtowerTab serverOnline={serverOnline} onNavigateTab={setActiveTab} />}
+          {activeTab === 'checklist' && <SetupChecklistDashboard serverOnline={serverOnline} onNavigateTab={setActiveTab} />}
           {activeTab === 'people' && <PeopleAccessTab serverOnline={serverOnline} currentUsername={user?.username} />}
           {activeTab === 'departments' && <DepartmentsTab serverOnline={serverOnline} />}
           {activeTab === 'audit' && <AuditIntegrityTab serverOnline={serverOnline} />}

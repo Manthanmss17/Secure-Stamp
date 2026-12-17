@@ -10,6 +10,8 @@ import EdgeNodeTab from './EdgeNodeTab';
 import QueuedPrintJobsTab from './QueuedPrintJobsTab';
 import ForensicBacktrackingTab from './ForensicBacktrackingTab';
 import StationsTab from './StationsTab';
+import PilotModeBanner from '../../shared/ui/PilotModeBanner';
+import SetupChecklistDashboard from '../../shared/ui/SetupChecklistDashboard';
 
 export default function CoePortal({
   currentUser,
@@ -54,6 +56,7 @@ export default function CoePortal({
   setEntropy,
 }) {
   const adminTabs = [
+    { id: 'checklist',   label: 'Setup Checklist',         title: 'Setup Checklist',         icon: '📋' },
     { id: 'submissions', label: 'Department Submissions',    title: 'Department Submissions',    icon: '📁' },
     { id: 'blueprint',   label: 'Paper Pattern & Preview',   title: 'Paper Pattern & Preview',   icon: '📐' },
     { id: 'vault',       label: 'Blind Vault Registry',   title: 'Blind Vault Registry',   icon: '🔐' },
@@ -150,6 +153,7 @@ export default function CoePortal({
           {/* Top Bar */}
           <div className="academic-topbar">
             <h1 className="academic-page-title">
+              {activeTab === 'checklist' && 'Exam & Pilot Setup Checklist'}
               {activeTab === 'submissions' && 'Department Submissions & Faculty Matrix'}
               {activeTab === 'blueprint' && 'Paper Pattern & Preview'}
               {activeTab === 'vault' && 'Cryptographic Blind Vault Registry'}
@@ -341,8 +345,18 @@ export default function CoePortal({
           </div>
 
           {/* ── TAB PANELS ── */}
+          <PilotModeBanner
+            serverOnline={serverOnline}
+            onOpenChecklist={() => setActiveTab('checklist')}
+          />
           <ErrorBoundary>
             <div className="tab-panels">
+              {activeTab === 'checklist' && (
+                <SetupChecklistDashboard
+                  serverOnline={serverOnline}
+                  onNavigateTab={(tabId) => setActiveTab(tabId === 'departments' || tabId === 'audit' ? 'submissions' : tabId)}
+                />
+              )}
               {activeTab === 'submissions' && (
                 <DepartmentSubmissionsTab
                   addLog={addLog}
