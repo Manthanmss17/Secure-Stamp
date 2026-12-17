@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useRef, useCallback, Suspense } from 'react';
+import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
 import { Toaster, toast } from 'react-hot-toast';
-import { api } from './shared/api';
+import { api, setAuthLifecycleHandlers } from './shared/api';
 import { now } from './shared/ui/CommonUi';
+import { StatusPill } from './shared/ui/FeedbackUi';
 import {
   LoginPageLazy as LoginPage,
   PrintOperatorPortalLazy as PrintOperatorPortal,
@@ -11,6 +12,8 @@ import {
 } from './features/lazyPortals';
 import './App.css';
 
+const ChangePasswordScreen = lazy(() => import('./features/auth/ChangePasswordScreen'));
+
 const PortalFallback = () => (
   <div style={{ minHeight: '60vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#475569', fontWeight: 700, fontSize: 14 }}>
     Loading SecureStamp portal...
@@ -19,6 +22,8 @@ const PortalFallback = () => (
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState(null);
+  const [sessionNotice, setSessionNotice] = useState('');
+  const [changePwdModalOpen, setChangePwdModalOpen] = useState(false);
 
   const [teacherTab, setTeacherTab] = useState('setting'); // 'setting' | 'blueprint' | 'submissions'
   const [activeTab, setActiveTab] = useState('submissions'); // admin tabs: submissions | vault | entropy | edge
@@ -145,16 +150,38 @@ export default function App() {
     if (serverOnline && (currentUser?.role === 'teacher' || currentUser?.role === 'admin')) refreshVault();
   }, [serverOnline, currentUser, refreshVault]);
 
-  const handleLogout = useCallback(() => {
+  const handleLogout = useCallback((notice = '') => {
     setCurrentUser(null);
+    setChangePwdModalOpen(false);
     setVaultStats({ total: 0, subjects: [], records: [] });
     setLogs([]);
     setCoeAdminPassword('');
     setCoeActivePattern(null);
     setEntropy('');
+    setSessionNotice(typeof notice === 'string' ? notice : '');
     api.logout().catch(() => {});
-    toast('Logged out of session', { icon: '👋' });
+    if (notice) {
+      toast.error(notice);
+    } else {
+      toast('Logged out of session', { icon: '👋' });
+    }
   }, []);
+
+  useEffect(() => {
+    setAuthLifecycleHandlers({
+      onSessionExpired: (mappedErr) => {
+        setCurrentUser((prev) => {
+          if (!prev) return prev;
+          handleLogout(mappedErr?.userMessage || 'Your session has expired. Please sign in again.');
+          return null;
+        });
+      },
+      onMustChangePassword: () => {
+        setCurrentUser((prev) => (prev ? { ...prev, mustChangePassword: true } : prev));
+      },
+    });
+    return () => setAuthLifecycleHandlers({});
+  }, [handleLogout]);
 
   // Verify or hydrate session strictly from backend /api/v1/auth/me (HttpOnly cookie + CSRF) (R-01 / R-02)
   useEffect(() => {
@@ -174,32 +201,40 @@ export default function App() {
           if (currentUser) handleLogout();
           return;
         }
+        const mustChange = Boolean(me.must_change_password);
         if (!currentUser) {
           setCurrentUser({
             id: me.username,
+            username: me.username,
             name: me.full_name || me.username,
             role: expectedUiRole,
             dept: me.department_code || '',
+            mustChangePassword: mustChange,
           });
         } else if (expectedUiRole !== currentUser.role) {
           handleLogout();
+        } else if (mustChange && !currentUser.mustChangePassword) {
+          setCurrentUser((prev) => (prev ? { ...prev, mustChangePassword: true } : prev));
         }
       })
       .catch(() => {
-        if (!cancelled && currentUser) handleLogout();
+        if (!cancelled && currentUser) handleLogout('Your session expired or was signed out.');
       });
     return () => { cancelled = true; };
   }, [serverOnline, currentUser, handleLogout]);
 
   const handleLogin = (user) => {
+    setSessionNotice('');
     setCurrentUser(user);
     if (user.role === 'teacher') {
       setTeacherTab('setting');
     } else {
       setActiveTab('submissions');
     }
-    toast.success(`Welcome, ${user.name}!`);
-    addLog('SYSTEM', `${user.role.toUpperCase()} authenticated: ${user.name} [${user.id}], ${user.dept}`);
+    if (!user.mustChangePassword) {
+      toast.success(`Welcome, ${user.name}!`);
+      addLog('SYSTEM', `${user.role.toUpperCase()} authenticated: ${user.name} [${user.id}], ${user.dept}`);
+    }
   };
 
 
@@ -215,42 +250,154 @@ export default function App() {
           }}
         />
         <Suspense fallback={<PortalFallback />}>
-          <LoginPage onLogin={handleLogin} theme={theme} setTheme={setTheme} serverOnline={serverOnline} />
+          <LoginPage onLogin={handleLogin} theme={theme} setTheme={setTheme} serverOnline={serverOnline} sessionNotice={sessionNotice} />
         </Suspense>
       </div>
     );
   }
 
-  if (__ENABLE_DESKTOP_OPERATOR__ && currentUser.role === 'operator') {
+  if (currentUser.mustChangePassword) {
     return (
-      <div style={{ maxWidth: 1180, margin: '0 auto', padding: '20px' }}>
-        <Toaster
-          position="top-right"
-          toastOptions={{
-            style: { background: '#0F172A', color: '#F8FAFC', border: '1px solid #334155', fontWeight: 600, fontSize: '13px' },
-            success: { iconTheme: { primary: '#10B981', secondary: '#0F172A' } },
-            error: { iconTheme: { primary: '#F43F5E', secondary: '#0F172A' } },
-          }}
-        />
+      <div className="app-wrapper">
+        <Toaster position="top-right" />
         <Suspense fallback={<PortalFallback />}>
-          <PrintOperatorPortal user={currentUser} serverOnline={serverOnline} onLogout={handleLogout} />
+          <ChangePasswordScreen
+            user={currentUser}
+            forced
+            onCompleted={() => setCurrentUser((prev) => (prev ? { ...prev, mustChangePassword: false } : prev))}
+            onLogout={() => handleLogout()}
+          />
         </Suspense>
       </div>
+    );
+  }
+
+  const sessionUtilityBar = (
+    <div
+      style={{
+        display: 'flex',
+        flexWrap: 'wrap',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 10,
+        padding: '6px 16px',
+        background: '#0F172A',
+        color: '#E2E8F0',
+        fontSize: 12,
+        borderBottom: '1px solid #1E293B',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <strong style={{ color: '#FFFFFF' }}>@{currentUser.username || currentUser.id}</strong>
+        <StatusPill variant={serverOnline ? 'ok' : 'warn'} label={serverOnline ? 'SERVER READY' : 'OFFLINE'} />
+        <span style={{ color: '#94A3B8' }}>{currentUser.academicRole || currentUser.role}</span>
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <button
+          type="button"
+          onClick={() => setChangePwdModalOpen(true)}
+          style={{
+            padding: '4px 10px',
+            borderRadius: 6,
+            border: '1px solid #334155',
+            background: '#1E293B',
+            color: '#F8FAFC',
+            fontWeight: 700,
+            fontSize: 11.5,
+            cursor: 'pointer',
+          }}
+        >
+          🔑 Change Password
+        </button>
+        <button
+          type="button"
+          onClick={() => handleLogout()}
+          style={{
+            padding: '4px 10px',
+            borderRadius: 6,
+            border: '1px solid #7F1D1D',
+            background: '#991B1B',
+            color: '#FFFFFF',
+            fontWeight: 700,
+            fontSize: 11.5,
+            cursor: 'pointer',
+          }}
+        >
+          Sign Out
+        </button>
+      </div>
+    </div>
+  );
+
+  const changePwdModalOverlay = changePwdModalOpen ? (
+    <div
+      role="presentation"
+      onClick={() => setChangePwdModalOpen(false)}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        background: 'rgba(15, 23, 42, 0.68)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        zIndex: 1350,
+        padding: 16,
+      }}
+    >
+      <div onClick={(e) => e.stopPropagation()} style={{ width: '100%', maxWidth: 500 }}>
+        <Suspense fallback={<PortalFallback />}>
+          <ChangePasswordScreen
+            user={currentUser}
+            forced={false}
+            onCompleted={() => setChangePwdModalOpen(false)}
+            onCancel={() => setChangePwdModalOpen(false)}
+          />
+        </Suspense>
+      </div>
+    </div>
+  ) : null;
+
+  if (__ENABLE_DESKTOP_OPERATOR__ && currentUser.role === 'operator') {
+    return (
+      <>
+        {sessionUtilityBar}
+        {changePwdModalOverlay}
+        <div style={{ maxWidth: 1180, margin: '0 auto', padding: '20px' }}>
+          <Toaster
+            position="top-right"
+            toastOptions={{
+              style: { background: '#0F172A', color: '#F8FAFC', border: '1px solid #334155', fontWeight: 600, fontSize: '13px' },
+              success: { iconTheme: { primary: '#10B981', secondary: '#0F172A' } },
+              error: { iconTheme: { primary: '#F43F5E', secondary: '#0F172A' } },
+            }}
+          />
+          <Suspense fallback={<PortalFallback />}>
+            <PrintOperatorPortal user={currentUser} serverOnline={serverOnline} onLogout={handleLogout} />
+          </Suspense>
+        </div>
+      </>
     );
   }
 
   if (currentUser.role === 'institute_admin') {
     return (
-      <Suspense fallback={<PortalFallback />}>
-        <InstituteAdminPortal user={currentUser} serverOnline={serverOnline} onLogout={handleLogout} />
-      </Suspense>
+      <>
+        {sessionUtilityBar}
+        {changePwdModalOverlay}
+        <Suspense fallback={<PortalFallback />}>
+          <InstituteAdminPortal user={currentUser} serverOnline={serverOnline} onLogout={handleLogout} />
+        </Suspense>
+      </>
     );
   }
 
   if (currentUser.role === 'teacher') {
     return (
-      <Suspense fallback={<PortalFallback />}>
-        <TeacherPortal
+      <>
+        {sessionUtilityBar}
+        {changePwdModalOverlay}
+        <Suspense fallback={<PortalFallback />}>
+          <TeacherPortal
           currentUser={currentUser}
           teacherTab={teacherTab}
           setTeacherTab={setTeacherTab}
@@ -266,12 +413,16 @@ export default function App() {
           selectedMarks={selectedMarks}
         />
       </Suspense>
+      </>
     );
   }
 
   return (
-    <Suspense fallback={<PortalFallback />}>
-      <CoePortal
+    <>
+      {sessionUtilityBar}
+      {changePwdModalOverlay}
+      <Suspense fallback={<PortalFallback />}>
+        <CoePortal
         currentUser={currentUser}
         activeTab={activeTab}
         setActiveTab={setActiveTab}
@@ -314,5 +465,6 @@ export default function App() {
         setEntropy={setEntropy}
       />
     </Suspense>
+    </>
   );
 }

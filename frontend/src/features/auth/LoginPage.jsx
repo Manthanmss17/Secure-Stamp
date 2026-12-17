@@ -2,8 +2,9 @@ import React, { useState } from 'react';
 import { api, setTeacherToken, setOperatorToken, setCoeToken } from '../../shared/api';
 import { IS_DESKTOP } from '../../shared/platform';
 import { PRESET_FACULTY } from '../../shared/ui/CommonUi';
+import { ApiErrorAlert, StatusPill } from '../../shared/ui/FeedbackUi';
 
-export default function LoginPage({ onLogin, serverOnline }) {
+export default function LoginPage({ onLogin, serverOnline, sessionNotice = '' }) {
   const [role, setRole] = useState('teacher'); // 'teacher' | 'admin' | 'operator'
   const [selectedFacultyIdx, setSelectedFacultyIdx] = useState(0);
   const [customFaculty, setCustomFaculty] = useState({
@@ -94,10 +95,11 @@ export default function LoginPage({ onLogin, serverOnline }) {
         classYear: scopedList[0]?.year || 'BE (Final Year)',
         semester: scopedList[0]?.semester || 'Sem VII',
         pin: '',
+        mustChangePassword: Boolean(res?.must_change_password),
       });
     } catch (err) {
       setTeacherToken('');
-      setErrorMsg(err.message || 'Teacher authentication failed.');
+      setErrorMsg(err);
     } finally {
       setTeacherLoading(false);
     }
@@ -164,10 +166,11 @@ export default function LoginPage({ onLogin, serverOnline }) {
         dept: 'Examination & Evaluation Cell',
         college: "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts",
         academicRole: 'Controller of Examinations (COE)',
+        mustChangePassword: Boolean(res?.must_change_password),
       });
     } catch (err) {
       setCoeToken('');
-      setErrorMsg(err.message || 'COE authentication failed.');
+      setErrorMsg(err);
     } finally {
       setCoeLoading(false);
     }
@@ -191,9 +194,10 @@ export default function LoginPage({ onLogin, serverOnline }) {
         name: res.full_name || res.username,
         dept: 'Secure Print Room',
         academicRole: 'Authorized Print Operator',
+        mustChangePassword: Boolean(res?.must_change_password),
       });
     } catch (err) {
-      setErrorMsg(err.message || 'Print Operator login failed.');
+      setErrorMsg(err);
     } finally {
       setOpLoading(false);
     }
@@ -218,9 +222,10 @@ export default function LoginPage({ onLogin, serverOnline }) {
         name: res.full_name || 'Institute Administrator',
         dept: 'Institute Governance Cell',
         academicRole: 'Institute Admin (Zero-Trust Oversight)',
+        mustChangePassword: Boolean(res?.must_change_password),
       });
     } catch (err) {
-      setErrorMsg(err.message || 'Institute Admin authentication failed.');
+      setErrorMsg(err);
     } finally {
       setIaLoading(false);
     }
@@ -262,13 +267,15 @@ export default function LoginPage({ onLogin, serverOnline }) {
           >
             🏛️ Controller of Exams (COE)
           </button>
-          <button
-            type="button"
-            className={`login-role-tab ${role === 'operator' ? 'active' : ''}`}
-            onClick={() => { setRole('operator'); setErrorMsg(''); }}
-          >
-            🖨️ Print Operator Login
-          </button>
+          {__ENABLE_DESKTOP_OPERATOR__ && (
+            <button
+              type="button"
+              className={`login-role-tab ${role === 'operator' ? 'active' : ''}`}
+              onClick={() => { setRole('operator'); setErrorMsg(''); }}
+            >
+              🖨️ Print Operator Login
+            </button>
+          )}
           <button
             type="button"
             className={`login-role-tab ${role === 'institute_admin' ? 'active' : ''}`}
@@ -278,9 +285,16 @@ export default function LoginPage({ onLogin, serverOnline }) {
           </button>
         </div>
 
-        {errorMsg && (
-          <div style={{ background: 'rgba(239,68,68,0.1)', border: '1px solid var(--pink)', borderRadius: 10, padding: '10px 14px', fontSize: 12, color: 'var(--pink)' }}>
-            ⚠️ {errorMsg}
+        {sessionNotice && !errorMsg && (
+          <div role="status" style={{ marginBottom: 12, padding: '10px 14px', borderRadius: 10, background: '#FFFBEB', border: '1px solid #FCD34D', color: '#92400E', fontSize: 12.5, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
+            <StatusPill variant="warn" label="SESSION ENDED" />
+            <span>{sessionNotice}</span>
+          </div>
+        )}
+
+        {Boolean(errorMsg) && (
+          <div style={{ marginBottom: 14 }}>
+            <ApiErrorAlert error={errorMsg} onDismiss={() => setErrorMsg('')} onRateLimitDone={() => setErrorMsg('')} />
           </div>
         )}
 
