@@ -286,3 +286,32 @@ body::after {
   0%,100% { box-shadow: 0 0 40px var(--border-glow), inset 0 0 40px rgba(0,242,254,.08); }
   50%      { box-shadow: 0 0 60px var(--border-glow), inset 0 0 60px rgba(0,242,254,.15); }
 }
+
+/* Accessibility & Semantic Focus Tokens (P2.1) */
+:root {
+  --pilot-bg: #FFFBEB;
+  --pilot-border: #FCD34D;
+  --pilot-text: #92400E;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid #2563EB;
+  outline-offset: 2px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

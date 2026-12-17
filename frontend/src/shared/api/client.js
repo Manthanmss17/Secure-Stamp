@@ -4,6 +4,35 @@
 
 import { TARGET_PLATFORM } from '../platform';
 import { assertValidPdfBlob } from '../security/sanitize';
+import { mapHttpError } from './errorMapper';
+
+let _authLifecycle = {
+  onSessionExpired: null,
+  onMustChangePassword: null,
+};
+
+export const setAuthLifecycleHandlers = (handlers = {}) => {
+  _authLifecycle = {
+    onSessionExpired: typeof handlers.onSessionExpired === 'function' ? handlers.onSessionExpired : null,
+    onMustChangePassword: typeof handlers.onMustChangePassword === 'function' ? handlers.onMustChangePassword : null,
+  };
+};
+
+async function _throwMappedHttpError(res, fallbackText = 'Request failed', opts = {}) {
+  const errBody = await res.json().catch(() => ({ detail: res.statusText || fallbackText }));
+  const mapped = mapHttpError(res.status, errBody, {
+    retryAfterHeader: res.headers?.get?.('Retry-After'),
+    fallbackText,
+  });
+  if (!opts.skipLifecycle) {
+    if (mapped.status === 401 && _authLifecycle.onSessionExpired) {
+      _authLifecycle.onSessionExpired(mapped);
+    } else if (mapped.code === 'MUST_CHANGE_PASSWORD' && _authLifecycle.onMustChangePassword) {
+      _authLifecycle.onMustChangePassword(mapped);
+    }
+  }
+  throw mapped;
+}
 
 const _resolveApiBase = () => {
   const configured = (import.meta.env.VITE_API_URL || '').trim();
@@ -125,24 +154,22 @@ export const setInstituteAdminToken = (token) => {
   }
 };
 
-const instReq = async (method, path, body = null) => {
+const instReq = async (method, path, body = null, optsArg = {}) => {
   const headers = { 'Content-Type': 'application/json' };
   const tok = getInstituteAdminToken();
   if (tok) headers['Authorization'] = `Bearer ${tok}`;
   const opts = { method, headers };
   if (body !== null && body !== undefined) opts.body = JSON.stringify(body);
-  const res = await fetch(`${BASE}${path}`, opts);
+  const res = await fetch(`${BASE}${path}`, opts).catch((netErr) => {
+    throw mapHttpError(0, { detail: netErr?.message || 'Network unreachable' });
+  });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: res.statusText }));
-    const msg = typeof err.detail === 'string'
-      ? err.detail
-      : (err.detail?.message || (err.detail ? JSON.stringify(err.detail) : 'Request failed'));
-    throw new Error(msg || 'Request failed');
+    await _throwMappedHttpError(res, 'Request failed', optsArg);
   }
   return res.json();
 };
 
-const req = async (method, path, body = null, extraHeaders = {}) => {
+const req = async (method, path, body = null, extraHeaders = {}, optsArg = {}) => {
   const headers = { 'Content-Type': 'application/json', ...extraHeaders };
   const roleToken = getCoeToken() || getOperatorToken() || getTeacherToken() || getInstituteAdminToken();
   if (roleToken && !headers['Authorization']) {
@@ -153,13 +180,11 @@ const req = async (method, path, body = null, extraHeaders = {}) => {
     headers,
   };
   if (body) opts.body = JSON.stringify(body);
-  const res = await fetch(`${BASE}${path}`, opts);
+  const res = await fetch(`${BASE}${path}`, opts).catch((netErr) => {
+    throw mapHttpError(0, { detail: netErr?.message || 'Network unreachable' });
+  });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: res.statusText }));
-    const msg = typeof err.detail === 'string'
-      ? err.detail
-      : (err.detail?.message || (err.detail ? JSON.stringify(err.detail) : 'Request failed'));
-    throw new Error(msg || 'Request failed');
+    await _throwMappedHttpError(res, 'Request failed', optsArg);
   }
   return res.json();
 };
@@ -889,7 +914,9 @@ export const api = {
     }
     return res;
   },
-  getMe: () => req('GET', '/api/v1/auth/me'),
+  getMe: () => req('GET', '/api/v1/auth/me', null, {}, { skipLifecycle: true }),
+  changePassword: (current_password, new_password) =>
+    req('POST', '/api/v1/auth/change-password', { current_password, new_password }, {}, { skipLifecycle: true }),
   teacherLogin: async (username, password) => {
     const res = await req('POST', '/api/v1/auth/login', {
       username,

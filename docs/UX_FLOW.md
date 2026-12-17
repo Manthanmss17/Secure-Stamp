@@ -10,7 +10,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **Institute Admin** | `INSTITUTE_ADMIN` | Web / Desktop Admin Portal | Provision/edit/reset/delete (`PILOT-*`) accounts, manage departments & teacher-subject scope, view accounts report, monitor Watchtower, Emergency Freeze, reactivate locked operators, verify/export audit chain | Cannot decrypt or vault questions; cannot propose stations unless authorized as approver; forced password rotation on bootstrap |
 | **Controller of Examinations (COE)** | `COE` | Web / Desktop COE Portal | Propose new station public keys, review pending stations (when not proposer), design blueprints, issue signed print jobs with expiry, track queue status, run indicative forensic trace | Cannot approve own proposed station (`proposer != approver`); cannot print without an enrolled station + Print Operator |
-| **Second Approver** | `COE` or `INSTITUTE_ADMIN` *(pending owner Q1)* | Web / Desktop Approvals Panel | Independently verify out-of-band SHA-256 station fingerprint typed from Operator screen; approve or reject with audit reason | Must be a different human identity than the station proposer |
+| **Second Approver** | `COE` or `INSTITUTE_ADMIN` *(Production TODO: split into explicit `STATION_APPROVER` permission)* | Web / Desktop Approvals Panel | Independently verify out-of-band SHA-256 station fingerprint typed from Operator screen + re-enter password; approve or reject with audit reason | Must be a different human identity than the station proposer |
 | **Teacher (Faculty)** | `TEACHER` | Web / Desktop Teacher Portal | Upload PDF/DOCX dummy or question files, review OCR segmentation & duplicates, confirm blind ML-KEM vaulting per assigned subject | Subject-scoped by Institute Admin; cannot issue print jobs or view print queues |
 | **Print Operator** | `PRINT_OPERATOR` | **Tauri Desktop / Local Station Only** (excluded from `VITE_TARGET=web`) | Run local "Set up this station" keygen, configure printer (`direct_mode`, non-shared TCP/IP/USB), pass readiness & signed clock-sync checks, run RAM preflight & physical print, perform crash recovery | Private ML-KEM + Ed25519 keys never leave local station; cannot approve stations or create print jobs; 3 security strikes -> Admin reactivation required |
 
@@ -19,6 +19,10 @@
 ## 2. Screen Inventory per Role (Subdomain-Independent Lazy Entries)
 
 Each role portal keeps its own lazy module root (`frontend/src/features/lazyPortals.js`) and relative API configuration (`VITE_API_URL`, zero hardcoded path prefixes) so future splits into `admin.`, `coe.`, `teacher.` subdomains require only router/host configuration.
+
+> **Production Proxy & Permission Notes:**
+> - Restrict `coe.` and `admin.` subdomains/hosts to the **college internal network / VPN** at the reverse proxy layer when deploying multi-host.
+> - **Production TODO:** Split station approval eligibility from general `COE`/`INSTITUTE_ADMIN` accounts into an explicit `STATION_APPROVER` permission flag before live university exams.
 
 | Target | Entry / Screen | Purpose & Tabs |
 | :--- | :--- | :--- |
