@@ -3,6 +3,8 @@ import toast from 'react-hot-toast';
 import { api, getTeacherToken } from '../../shared/api';
 import { sanitizeDataImageUrl } from '../../shared/security/sanitize';
 import { PRESET_FACULTY, ExtractionProgressBar, sleep } from '../../shared/ui/CommonUi';
+import { ApiErrorAlert, StatusPill } from '../../shared/ui/FeedbackUi';
+import { normalizeThrownError } from '../../shared/api/errorMapper';
 
 export default function IngestionTab({
   addLog,
@@ -340,6 +342,8 @@ export default function IngestionTab({
   const progressTimerRef = useRef(null);
   const reviewedQuestionsRef = useRef([]);
   const [showRawExtractedText, setShowRawExtractedText] = useState(false);
+  const [wizardError, setWizardError] = useState(null);
+  const [fileOutcomes, setFileOutcomes] = useState([]);
   const [spellingCorrections, setSpellingCorrections] = useState([]);
   const [verifiedChecked, setVerifiedChecked] = useState(false);
   const [stages, setStages] = useState([
@@ -572,7 +576,30 @@ export default function IngestionTab({
       await sleep(350);
 
       setPreviewData(data);
+      setWizardError(null);
       setShowRawExtractedText(Boolean(data.raw_ocr_fallback_count > 0));
+      if (inputMode === 'files' && selectedFiles.length > 0) {
+        const warnings = Array.isArray(data.file_warnings) ? data.file_warnings : [];
+        const totalQs = Array.isArray(data.questions) ? data.questions.length : 0;
+        const perFile = selectedFiles.map((f, idx) => {
+          const matchedWarn = warnings.find(w => String(w).toLowerCase().includes(f.name.toLowerCase())) || (selectedFiles.length === 1 && warnings[0]) || '';
+          const perMeta = Array.isArray(data.file_results) ? data.file_results[idx] : null;
+          const qCount = typeof perMeta?.questions_count === 'number'
+            ? perMeta.questions_count
+            : (selectedFiles.length === 1 ? totalQs : null);
+          const zeroHit = qCount === 0 || Boolean(matchedWarn);
+          return {
+            name: f.name,
+            sizeKb: Math.max(1, Math.round((f.size || 0) / 1024)),
+            questionsCount: qCount,
+            warning: matchedWarn || (zeroHit ? 'No structured questions segmented (scanned image PDF without vector text or unsupported numbering).' : ''),
+            status: zeroHit ? 'warning' : 'success',
+          };
+        });
+        setFileOutcomes(perFile);
+      } else {
+        setFileOutcomes([]);
+      }
       if (data.subject && !scopeRestricted && (!typedSubject || typedSubject === 'Computer Science' || typedSubject === 'General Engineering')) {
         setTypedSubject(data.subject);
         if (setControllerSubject) setControllerSubject(data.subject);
@@ -614,7 +641,20 @@ export default function IngestionTab({
         toast.success('Preview ready! Review your question pool before vaulting.');
       }
     } catch (e) {
-      toast.error(`Preview failed: ${e.message}`);
+      const mapped = normalizeThrownError(e, {
+        fallbackAction: 'Check file format (.pdf, .docx, image) or your subject permission and try again.',
+      });
+      setWizardError(mapped);
+      if (inputMode === 'files' && selectedFiles.length > 0) {
+        setFileOutcomes(selectedFiles.map(f => ({
+          name: f.name,
+          sizeKb: Math.max(1, Math.round((f.size || 0) / 1024)),
+          questionsCount: 0,
+          warning: mapped.message,
+          status: 'danger',
+        })));
+      }
+      toast.error(`Preview failed: ${mapped.message}`);
       addLog('ERROR', e.message);
     } finally {
       clearInterval(progressTimer);
@@ -1028,8 +1068,17 @@ export default function IngestionTab({
       }
       await refreshVault();
     } catch (e) {
-      if (String(e.message || '').includes('Duplicate Gate Blocked')) {
+      const rawMsg = String(e.message || '');
+      const isDupGate = rawMsg.includes('Duplicate Gate Blocked') || e?.status === 409;
+      if (isDupGate) {
         await runDedupScan(reviewedQuestions, dedupThreshold);
+        setWizardError({
+          status: 409,
+          message: 'Duplicate Gate Blocked Vaulting',
+          action: 'Review the highlighted near-duplicate cards above: click "Remove", "Remove All Duplicates", or "Keep Both" before re-submitting.',
+        });
+      } else {
+        setWizardError(normalizeThrownError(e));
       }
       toast.error(`Vaulting failed: ${e.message}`);
       addLog('ERROR', e.message);
@@ -1238,6 +1287,8 @@ export default function IngestionTab({
           </div>
         </div>
       </div>
+
+      {wizardError && <ApiErrorAlert error={wizardError} onDismiss={() => setWizardError(null)} />}
 
       {/* ── STEP 1: TEACHER QUESTION AUTHORING & POOL (BENTO 2-COLUMN) ── */}
       {wizardStep === 1 && (
@@ -2603,6 +2654,58 @@ export default function IngestionTab({
               </button>
             </div>
           </div>
+
+          {/* Per-File Extraction Summary & Scanned-PDF Dependency Guidance */}
+          {(fileOutcomes.length > 0 || (previewData && Number(previewData.questions_count || reviewedQuestions.length) === 0)) && (
+            <div style={{
+              background: '#FFFFFF',
+              border: '1px solid #CBD5E1',
+              borderRadius: 12,
+              padding: '12px 16px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}>
+              <div style={{ fontSize: 12.5, fontWeight: 800, color: '#0F172A' }}>
+                📂 Uploaded File Extraction Status
+              </div>
+              {fileOutcomes.map((fo, i) => (
+                <div
+                  key={`${fo.name}-${i}`}
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                    padding: '6px 10px',
+                    borderRadius: 8,
+                    background: fo.status === 'success' ? '#F0FDF4' : '#FFFBEB',
+                    border: `1px solid ${fo.status === 'success' ? '#BBF7D0' : '#FDE68A'}`,
+                    fontSize: 12,
+                  }}
+                >
+                  <div>
+                    <strong>{fo.name}</strong>{' '}
+                    <span style={{ color: '#64748B' }}>({fo.sizeKb} KB)</span>
+                    {fo.warning && (
+                      <div style={{ color: '#92400E', marginTop: 2 }}>{fo.warning}</div>
+                    )}
+                  </div>
+                  <StatusPill
+                    tone={fo.status === 'success' ? 'success' : fo.status === 'danger' ? 'danger' : 'warning'}
+                    label={typeof fo.questionsCount === 'number' ? `${fo.questionsCount} Q(s)` : 'Extracted'}
+                  />
+                </div>
+              ))}
+              {fileOutcomes.some(fo => fo.status !== 'success') && (
+                <div style={{ fontSize: 11.5, color: '#78350F', background: '#FEF3C7', borderRadius: 8, padding: '8px 10px' }}>
+                  <strong>Scanned-PDF OCR Note:</strong> Image-only PDFs fail segmentation when OpenCV (<code>cv2</code>) / EasyOCR
+                  runtime libraries are absent or the scan contrast is low. For reliable blind vaulting, upload a selectable-text (vector) PDF or <code>.docx</code>, or paste questions in Step 1.
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Raw OCR Detected Text Review Panel (for manual correction / verification) */}
           {(previewData?.raw_extracted_text || previewData?.raw_ocr_fallback_count > 0) && (

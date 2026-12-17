@@ -1,14 +1,16 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { api } from '../../shared/api';
+import { ApiErrorAlert } from '../../shared/ui/FeedbackUi';
+import { normalizeThrownError } from '../../shared/api/errorMapper';
 
-export default function TeacherSubmissionsTab({ teacherUser, addLog, refreshVault, onGoToSetting }) {
+export default function TeacherSubmissionsTab({ teacherUser, onGoToSetting }) {
   const [submissions, setSubmissions] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [errorObj, setErrorObj] = useState(null);
 
   const fetchSubmissions = useCallback(async () => {
     setLoading(true);
-    setError(null);
+    setErrorObj(null);
     try {
       const res = await api.getMySubmissions(teacherUser?.id || 'TR-101');
       if (res && res.submissions) {
@@ -17,7 +19,7 @@ export default function TeacherSubmissionsTab({ teacherUser, addLog, refreshVaul
         setSubmissions([]);
       }
     } catch (err) {
-      setError(err.message || 'Failed to load submissions');
+      setErrorObj(normalizeThrownError(err));
     } finally {
       setLoading(false);
     }
@@ -96,13 +98,14 @@ export default function TeacherSubmissionsTab({ teacherUser, addLog, refreshVaul
           <div style={{ fontSize: 32, marginBottom: 12 }}>↻</div>
           <div style={{ color: 'var(--text-muted)', fontSize: 14 }}>Querying isolated SQLite vault for your submissions...</div>
         </div>
-      ) : error ? (
-        <div className="glass-card" style={{ textAlign: 'center', padding: 40, border: '1px solid rgba(239,68,68,0.4)' }}>
-          <div style={{ fontSize: 32, marginBottom: 12 }}>⚠️</div>
-          <div style={{ color: 'var(--pink)', fontSize: 14, fontWeight: 600 }}>{error}</div>
-          <button className="btn btn-primary" onClick={fetchSubmissions} style={{ marginTop: 16 }}>
-            Retry Fetch
-          </button>
+      ) : errorObj ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <ApiErrorAlert error={errorObj} />
+          <div>
+            <button className="btn btn-primary" onClick={fetchSubmissions}>
+              Retry Fetch
+            </button>
+          </div>
         </div>
       ) : submissions.length === 0 ? (
         <div className="glass-card" style={{ textAlign: 'center', padding: '50px 20px' }}>
@@ -146,7 +149,7 @@ export default function TeacherSubmissionsTab({ teacherUser, addLog, refreshVaul
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <span className="badge badge-violet" style={{ fontSize: 11, padding: '4px 10px' }}>
-                    🔒 AES-256-GCM + RSA-OAEP
+                    🔒 ML-KEM-768 + AES-256-GCM
                   </span>
                   <span className="badge badge-online" style={{ fontSize: 11, padding: '4px 10px' }}>
                     VAULT LOCKED
