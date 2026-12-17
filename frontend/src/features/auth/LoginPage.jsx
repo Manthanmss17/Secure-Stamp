@@ -45,10 +45,12 @@ export default function LoginPage({ onLogin, serverOnline, sessionNotice = '' })
     try {
       const res = await api.teacherLogin(teacherUsername.trim(), teacherPassword);
       let scopeRes = null;
-      try {
-        scopeRes = await api.getTeacherMySubjects();
-      } catch {
-        scopeRes = null;
+      if (!res?.must_change_password) {
+        try {
+          scopeRes = await api.getTeacherMySubjects();
+        } catch {
+          scopeRes = null;
+        }
       }
       const semToYear = {
         'Sem I': 'FE (First Year)',
@@ -70,7 +72,7 @@ export default function LoginPage({ onLogin, serverOnline, sessionNotice = '' })
             semester: a.semester || 'Sem VII',
             code: a.dept_code || res.department_code || 'GEN',
           }))
-        : [
+        : (res?.must_change_password ? [] : [
             {
               subject: 'Information Retrieval',
               year: 'BE (Final Year)',
@@ -78,7 +80,7 @@ export default function LoginPage({ onLogin, serverOnline, sessionNotice = '' })
               code: res.department_code || 'IT',
               dept_code: res.department_code || 'IT',
             },
-          ];
+          ]);
 
       onLogin({
         role: 'teacher',

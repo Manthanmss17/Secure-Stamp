@@ -14,6 +14,8 @@ import {
   getPatternTotalSubquestions,
   getPatternMaxMarks,
   formatPatternSummaryChip,
+  normalizePaperSizeUi,
+  normalizeDuplexModeUi,
   normalizePatternShape,
   estimateBase64Bytes,
   compressImageFileToBase64,
@@ -143,8 +145,20 @@ export default function CoePatternBuilder({
     }
     setSavingSubjectBp(true);
     try {
-      const res = await api.saveBlueprint(subject || 'General', safePattern);
-      const savedBp = normalizePatternShape(res?.blueprint || safePattern, subject);
+      const subjSlug = String(subject || 'custom')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '') || 'custom';
+      const curPatId = String(safePattern.pattern_id || '').trim();
+      const isSystemId = safePattern.is_system_preset || /^pat_(ia|midterm|endsem)_/i.test(curPatId);
+      const bpPayload = {
+        ...safePattern,
+        pattern_id: isSystemId || !curPatId ? `subj_${subjSlug}` : curPatId,
+        is_system_preset: false,
+      };
+      const res = await api.saveBlueprint(subject || 'General', bpPayload);
+      const savedBp = normalizePatternShape(res?.blueprint || bpPayload, subject);
       onChange(savedBp);
       toast.success(`Saved pattern for ${subject || 'General'} (${res.storage_backend === 'supabase' ? 'Cloud' : 'Local'})`);
       if (addLog) addLog('SYSTEM', `Saved examination pattern blueprint for '${subject || 'General'}'.`);

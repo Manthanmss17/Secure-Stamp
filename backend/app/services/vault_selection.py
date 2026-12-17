@@ -229,7 +229,7 @@ def get_vault_topic_difficulty_inventory() -> Tuple[Dict[str, Dict[str, int]], s
             cur = conn.cursor()
             cur.execute("SELECT topic, subject, difficulty FROM encrypted_questions")
             for top, subj, diff in cur.fetchall():
-                label = (top or "").strip() or (subj or "").strip() or "General"
+                label = (subj or "").strip() or (top or "").strip() or "General"
                 _bump(label, diff)
             conn.close()
             if inventory:

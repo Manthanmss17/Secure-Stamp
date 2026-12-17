@@ -370,14 +370,14 @@ export const formatPatternSummaryChip = (pattern) => {
   return `${name} • ${qs} Qs • ${border} • ${cols}`;
 };
 
-const normalizePaperSizeUi = (raw) => {
+export const normalizePaperSizeUi = (raw) => {
   const s = String(raw || 'A4').trim().toLowerCase();
   if (s.includes('letter')) return 'Letter';
   if (s.includes('legal')) return 'Legal';
   return 'A4';
 };
 
-const normalizeDuplexModeUi = (raw) => {
+export const normalizeDuplexModeUi = (raw) => {
   const s = String(raw || 'simplex').trim().toLowerCase();
   if (s.includes('long') || s === 'vertical') return 'long';
   if (s.includes('short') || s === 'horizontal') return 'short';

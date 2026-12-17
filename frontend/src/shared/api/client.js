@@ -11,6 +11,12 @@ let _authLifecycle = {
   onMustChangePassword: null,
 };
 
+let _sessionTransitionDepth = 0;
+
+export const setSessionTransitioning = (active) => {
+  _sessionTransitionDepth = Math.max(0, _sessionTransitionDepth + (active ? 1 : -1));
+};
+
 export const setAuthLifecycleHandlers = (handlers = {}) => {
   _authLifecycle = {
     onSessionExpired: typeof handlers.onSessionExpired === 'function' ? handlers.onSessionExpired : null,
@@ -25,7 +31,7 @@ async function _throwMappedHttpError(res, fallbackText = 'Request failed', opts 
     fallbackText,
   });
   if (!opts.skipLifecycle) {
-    if (mapped.status === 401 && _authLifecycle.onSessionExpired) {
+    if (mapped.status === 401 && _sessionTransitionDepth === 0 && _authLifecycle.onSessionExpired) {
       _authLifecycle.onSessionExpired(mapped);
     } else if (mapped.code === 'MUST_CHANGE_PASSWORD' && _authLifecycle.onMustChangePassword) {
       _authLifecycle.onMustChangePassword(mapped);
@@ -563,11 +569,13 @@ export const api = {
         asyncStream = false,
       ) => {
         const tok = token || getOperatorToken();
+        const stHeaders = await _getOperatorStationHeaders(tok);
         const res = await fetch(`${STATION_BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/print`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${tok}`
+            ...(tok ? { 'Authorization': `Bearer ${tok}` } : {}),
+            ...stHeaders,
           },
           body: JSON.stringify({
             password,
@@ -651,9 +659,13 @@ export const api = {
   abortOperatorPrintJob: __ENABLE_DESKTOP_OPERATOR__
     ? async (jobId, token = null) => {
         const tok = token || getOperatorToken();
+        const stHeaders = await _getOperatorStationHeaders(tok);
         const res = await fetch(`${STATION_BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/abort`, {
           method: 'POST',
-          headers: { ...(tok ? { 'Authorization': `Bearer ${tok}` } : {}) }
+          headers: {
+            ...(tok ? { 'Authorization': `Bearer ${tok}` } : {}),
+            ...stHeaders,
+          }
         });
         if (!res.ok) {
           const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -667,11 +679,13 @@ export const api = {
   resumeOperatorPrintJob: __ENABLE_DESKTOP_OPERATOR__
     ? async (jobId, payload, token = null) => {
         const tok = token || getOperatorToken();
+        const stHeaders = await _getOperatorStationHeaders(tok);
         const res = await fetch(`${STATION_BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/resume`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            ...(tok ? { 'Authorization': `Bearer ${tok}` } : {})
+            ...(tok ? { 'Authorization': `Bearer ${tok}` } : {}),
+            ...stHeaders,
           },
           body: JSON.stringify(payload || {})
         });
@@ -765,11 +779,13 @@ export const api = {
   preflightOperatorJob: __ENABLE_DESKTOP_OPERATOR__
     ? async (jobId, password, token = null) => {
         const auth = token || getOperatorToken();
+        const stHeaders = await _getOperatorStationHeaders(auth);
         const res = await fetch(`${STATION_BASE}/api/v1/operator/jobs/${encodeURIComponent(jobId)}/preflight`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            ...(auth ? { Authorization: `Bearer ${auth}` } : {})
+            ...(auth ? { Authorization: `Bearer ${auth}` } : {}),
+            ...stHeaders,
           },
           body: JSON.stringify({ password })
         });

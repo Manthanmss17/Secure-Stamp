@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
 import { Toaster, toast } from 'react-hot-toast';
-import { api, setAuthLifecycleHandlers } from './shared/api';
+import { api, setAuthLifecycleHandlers, setSessionTransitioning } from './shared/api';
 import { now } from './shared/ui/CommonUi';
 import { StatusPill } from './shared/ui/FeedbackUi';
 import {
@@ -24,6 +24,9 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState(null);
   const [sessionNotice, setSessionNotice] = useState('');
   const [changePwdModalOpen, setChangePwdModalOpen] = useState(false);
+  const currentUserRef = useRef(null);
+  const authEpochRef = useRef(0);
+  const hasBootHydratedRef = useRef(false);
 
   const [teacherTab, setTeacherTab] = useState('setting'); // 'setting' | 'blueprint' | 'submissions'
   const [activeTab, setActiveTab] = useState('submissions'); // admin tabs: submissions | vault | entropy | edge
@@ -128,7 +131,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (serverOnline && (currentUser?.role === 'teacher' || currentUser?.role === 'admin')) {
+    if (serverOnline && !currentUser?.mustChangePassword && (currentUser?.role === 'teacher' || currentUser?.role === 'admin')) {
       refreshSecurityLogs();
       const interval = setInterval(refreshSecurityLogs, 5000);
       return () => clearInterval(interval);
@@ -137,7 +140,7 @@ export default function App() {
 
   // Load vault stats (skip for Print Operators and unauthenticated state to respect strict RBAC)
   const refreshVault = useCallback(async () => {
-    if (!currentUser || currentUser.role === 'operator' || currentUser.role === 'institute_admin') return;
+    if (!currentUser || currentUser.mustChangePassword || currentUser.role === 'operator' || currentUser.role === 'institute_admin') return;
     try {
       const data = await api.getVaultStats();
       setVaultStats(data);
@@ -147,10 +150,17 @@ export default function App() {
   }, [addLog, currentUser]);
 
   useEffect(() => {
-    if (serverOnline && (currentUser?.role === 'teacher' || currentUser?.role === 'admin')) refreshVault();
+    if (serverOnline && !currentUser?.mustChangePassword && (currentUser?.role === 'teacher' || currentUser?.role === 'admin')) refreshVault();
   }, [serverOnline, currentUser, refreshVault]);
 
+  useEffect(() => {
+    currentUserRef.current = currentUser;
+  }, [currentUser]);
+
   const handleLogout = useCallback((notice = '') => {
+    authEpochRef.current += 1;
+    hasBootHydratedRef.current = true;
+    currentUserRef.current = null;
     setCurrentUser(null);
     setChangePwdModalOpen(false);
     setVaultStats({ total: 0, subjects: [], records: [] });
@@ -159,7 +169,10 @@ export default function App() {
     setCoeActivePattern(null);
     setEntropy('');
     setSessionNotice(typeof notice === 'string' ? notice : '');
-    api.logout().catch(() => {});
+    setSessionTransitioning(true);
+    api.logout()
+      .catch(() => {})
+      .finally(() => setSessionTransitioning(false));
     if (notice) {
       toast.error(notice);
     } else {
@@ -170,11 +183,8 @@ export default function App() {
   useEffect(() => {
     setAuthLifecycleHandlers({
       onSessionExpired: (mappedErr) => {
-        setCurrentUser((prev) => {
-          if (!prev) return prev;
-          handleLogout(mappedErr?.userMessage || 'Your session has expired. Please sign in again.');
-          return null;
-        });
+        if (!currentUserRef.current) return;
+        handleLogout(mappedErr?.userMessage || 'Your session has expired. Please sign in again.');
       },
       onMustChangePassword: () => {
         setCurrentUser((prev) => (prev ? { ...prev, mustChangePassword: true } : prev));
@@ -185,11 +195,13 @@ export default function App() {
 
   // Verify or hydrate session strictly from backend /api/v1/auth/me (HttpOnly cookie + CSRF) (R-01 / R-02)
   useEffect(() => {
-    if (!serverOnline) return;
+    if (!serverOnline || hasBootHydratedRef.current || currentUserRef.current) return;
+    hasBootHydratedRef.current = true;
+    const epoch = authEpochRef.current;
     let cancelled = false;
     api.getMe()
       .then((me) => {
-        if (cancelled || !me?.role) return;
+        if (cancelled || epoch !== authEpochRef.current || currentUserRef.current || !me?.role) return;
         const roleMap = {
           COE: 'admin',
           TEACHER: 'teacher',
@@ -197,33 +209,29 @@ export default function App() {
           INSTITUTE_ADMIN: 'institute_admin',
         };
         const expectedUiRole = roleMap[me.role];
-        if (!expectedUiRole) {
-          if (currentUser) handleLogout();
-          return;
-        }
+        if (!expectedUiRole) return;
         const mustChange = Boolean(me.must_change_password);
-        if (!currentUser) {
-          setCurrentUser({
-            id: me.username,
-            username: me.username,
-            name: me.full_name || me.username,
-            role: expectedUiRole,
-            dept: me.department_code || '',
-            mustChangePassword: mustChange,
-          });
-        } else if (expectedUiRole !== currentUser.role) {
-          handleLogout();
-        } else if (mustChange && !currentUser.mustChangePassword) {
-          setCurrentUser((prev) => (prev ? { ...prev, mustChangePassword: true } : prev));
-        }
+        const restored = {
+          id: me.username,
+          username: me.username,
+          name: me.full_name || me.username,
+          role: expectedUiRole,
+          dept: me.department_code || '',
+          mustChangePassword: mustChange,
+        };
+        currentUserRef.current = restored;
+        setCurrentUser(restored);
       })
       .catch(() => {
-        if (!cancelled && currentUser) handleLogout('Your session expired or was signed out.');
+        // Initial boot check with no active session stays silent on LoginPage
       });
     return () => { cancelled = true; };
-  }, [serverOnline, currentUser, handleLogout]);
+  }, [serverOnline]);
 
   const handleLogin = (user) => {
+    authEpochRef.current += 1;
+    hasBootHydratedRef.current = true;
+    currentUserRef.current = user;
     setSessionNotice('');
     setCurrentUser(user);
     if (user.role === 'teacher') {

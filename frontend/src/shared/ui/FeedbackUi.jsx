@@ -18,8 +18,14 @@ const PILL_STYLES = {
   neutral: { bg: '#F1F5F9', color: '#334155', border: '#CBD5E1', icon: '•' },
 };
 
-export function StatusPill({ variant = 'neutral', label, title = '' }) {
-  const st = PILL_STYLES[variant] || PILL_STYLES.neutral;
+const PILL_ALIASES = {
+  success: 'ok',
+  warning: 'warn',
+};
+
+export function StatusPill({ variant, tone, label, title = '' }) {
+  const raw = variant || tone || 'neutral';
+  const st = PILL_STYLES[PILL_ALIASES[raw] || raw] || PILL_STYLES.neutral;
   return (
     <span
       title={title || label}

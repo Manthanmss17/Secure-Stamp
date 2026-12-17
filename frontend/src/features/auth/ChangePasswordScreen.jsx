@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import toast from 'react-hot-toast';
-import { api } from '../../shared/api';
+import { api, setSessionTransitioning } from '../../shared/api';
 import { evaluatePasswordPolicy } from '../../shared/security/passwordPolicy';
 import { ApiErrorAlert, StatusPill } from '../../shared/ui/FeedbackUi';
 
@@ -51,6 +51,7 @@ export default function ChangePasswordScreen({
       return;
     }
     setSubmitting(true);
+    setSessionTransitioning(true);
     try {
       await api.changePassword(currentPassword, newPassword);
       const nextPwCopy = newPassword;
@@ -63,6 +64,7 @@ export default function ChangePasswordScreen({
     } catch (err) {
       setErrorObj(err);
     } finally {
+      setSessionTransitioning(false);
       setSubmitting(false);
     }
   };

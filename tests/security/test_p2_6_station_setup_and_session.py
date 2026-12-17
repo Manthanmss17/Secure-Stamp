@@ -84,6 +84,15 @@ class TestP26StationSetupAndSession(unittest.TestCase):
                     r_web = local_client.request(method, path, headers=web_hdr, json=body)
                     self.assertEqual(r_web.status_code, 403, f"Expected 403 web on {path}, got {r_web.status_code}")
 
+                    # Forwarded/proxied local request rejected 403
+                    r_xff = local_client.request(
+                        method,
+                        path,
+                        headers={**op_hdr, "X-Forwarded-For": "203.0.113.5"},
+                        json=body,
+                    )
+                    self.assertEqual(r_xff.status_code, 403, f"Expected 403 XFF on {path}, got {r_xff.status_code}")
+
     def test_station_setup_unlock_sign_lock_and_idle_timeout_scrubs_ram(self):
         with isolated_storage_context(), tempfile.TemporaryDirectory() as key_dir:
             toks = self._seed_users()
@@ -108,6 +117,14 @@ class TestP26StationSetupAndSession(unittest.TestCase):
                     json={"station_id": "sta-p26-1", "operator_username": "op_other", "passphrase": station_pass},
                 )
                 self.assertEqual(r_cross.status_code, 403)
+
+                # Weak/short passphrase rejected 400
+                r_short = local_client.post(
+                    "/api/v1/operator/station/setup",
+                    headers=op_hdr,
+                    json={"station_id": "sta-p26-1", "passphrase": "short"},
+                )
+                self.assertEqual(r_short.status_code, 400)
 
                 # Valid local station setup generates ML-KEM-768 + Ed25519 outside repo
                 r_setup = local_client.post(
@@ -195,15 +212,15 @@ class TestP26StationSetupAndSession(unittest.TestCase):
                     )
                     self.assertEqual(r_u2.status_code, 200)
                     time.sleep(1.15)
-                    r_info_exp = local_client.get("/api/v1/operator/station/local-info", headers=op_hdr)
-                    self.assertEqual(r_info_exp.status_code, 200)
-                    self.assertFalse(r_info_exp.json()["unlocked"])
                     r_sign_exp = local_client.post(
                         "/api/v1/operator/station/sign-assertion",
                         headers=op_hdr,
                         json={"station_id": "sta-p26-1", "nonce": "nonce-xyz-126"},
                     )
                     self.assertEqual(r_sign_exp.status_code, 423)
+                    r_info_exp = local_client.get("/api/v1/operator/station/local-info", headers=op_hdr)
+                    self.assertEqual(r_info_exp.status_code, 200)
+                    self.assertFalse(r_info_exp.json()["unlocked"])
 
 
 if __name__ == "__main__":

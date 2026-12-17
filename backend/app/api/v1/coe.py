@@ -761,7 +761,7 @@ def vault_stats(_rbac: Any = Depends(require_coe_or_teacher)):
     by_topic: Dict[str, Dict[str, int]] = {}
     difficulty_inventory: Dict[str, int] = {"easy": 0, "medium": 0, "hard": 0}
     for rec in combined_records:
-        rec_topic = str(rec.get("topic") or rec.get("subject") or "General").strip() or "General"
+        rec_topic = str(rec.get("subject") or rec.get("topic") or "General").strip() or "General"
         rec_tier = normalize_difficulty_tier(rec.get("difficulty"))
         if rec_topic not in by_topic:
             by_topic[rec_topic] = {"easy": 0, "medium": 0, "hard": 0, "total": 0}

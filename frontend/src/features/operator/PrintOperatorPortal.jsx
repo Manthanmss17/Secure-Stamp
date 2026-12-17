@@ -141,9 +141,8 @@ export default function PrintOperatorPortal({ user, serverOnline, onLogout }) {
   useEffect(() => {
     if (serverOnline) {
       fetchJobs();
-      fetchPrinters();
     }
-  }, [serverOnline, fetchJobs, fetchPrinters]);
+  }, [serverOnline, fetchJobs]);
 
   const isVirtualPdfPrinter = (printerObj, fallbackName = '') => {
     const nm = String(printerObj?.name || fallbackName || '').toLowerCase();

@@ -451,7 +451,6 @@ export default function IngestionTab({
     if (!serverOnline) {
       try {
         await api.health();
-        setServerOnline(true);
       } catch {
         toast.error('Server offline. Cannot generate preview.');
         return;
@@ -1002,9 +1001,6 @@ export default function IngestionTab({
       setStageStatus('aes', 'active');
       await sleep(350);
       setStageStatus('aes', 'done');
-
-      const chars = '0123456789abcdef';
-      setCipherPreview(Array.from({ length: 256 }, () => chars[Math.floor(Math.random() * 16)]).join(''));
 
       addLog('VAULT', 'Wrapping AES keys with RSA-OAEP Station Public Key...');
       setStageStatus('wrap', 'active');
@@ -2872,6 +2868,7 @@ export default function IngestionTab({
                 {scopeRestricted && Array.isArray(scopedAssignments) && scopedAssignments.length > 0 ? (
                   <select
                     className="inp"
+                    aria-label="Assigned Subject"
                     style={{
                       padding: '2px 8px',
                       fontSize: 12,
@@ -3066,6 +3063,7 @@ export default function IngestionTab({
                           <input
                             type="number"
                             className="inp"
+                            aria-label={`Marks for question ${idx + 1}`}
                             style={{ width: 60, padding: '4px 8px', fontSize: 12, textAlign: 'center', fontWeight: 700, color: 'var(--amber)' }}
                             value={q.marks}
                             onChange={e => updateQuestion(idx, 'marks', Math.max(1, parseInt(e.target.value) || 1))}
@@ -3076,6 +3074,7 @@ export default function IngestionTab({
                         {/* Difficulty Selector */}
                         <select
                           className="inp"
+                          aria-label={`Difficulty for question ${idx + 1}`}
                           style={{ padding: '4px 8px', fontSize: 11, width: 'auto' }}
                           value={q.difficulty || 'Medium'}
                           onChange={e => updateQuestion(idx, 'difficulty', e.target.value)}
@@ -3088,6 +3087,7 @@ export default function IngestionTab({
                         {/* Bloom Level Selector */}
                         <select
                           className="inp"
+                          aria-label={`Bloom level for question ${idx + 1}`}
                           style={{ padding: '4px 8px', fontSize: 11, width: 'auto' }}
                           value={q.bloom_level || 'L2-Understand'}
                           onChange={e => updateQuestion(idx, 'bloom_level', e.target.value)}
@@ -3103,6 +3103,7 @@ export default function IngestionTab({
                         {/* Course Outcome Selector */}
                         <select
                           className="inp"
+                          aria-label={`Course outcome for question ${idx + 1}`}
                           style={{ padding: '4px 8px', fontSize: 11, width: 'auto', borderColor: 'var(--emerald)', color: 'var(--emerald)' }}
                           value={q.co_mapping || 'CO1'}
                           onChange={e => updateQuestion(idx, 'co_mapping', e.target.value)}

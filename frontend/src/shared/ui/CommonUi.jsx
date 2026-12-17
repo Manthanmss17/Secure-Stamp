@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef, useEffect } from 'react';
 
 export const Icon = ({ name, size = 18, className = '' }) => {
   const icons = {
