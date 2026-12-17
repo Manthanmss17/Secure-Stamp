@@ -74,22 +74,30 @@ INSTITUTE_ADMIN_PASSWORD=$IA_PASS
 "@ | Add-Content -Path pilot_runtime\.env.pilot -Encoding UTF8
 ```
 
-Create an untracked Compose override `pilot_runtime/docker-compose.pilot.yml` so `nginx` mounts the throwaway TLS cert/key without modifying git-tracked `deploy/docker-compose.yml`:
+Create an untracked Compose override `pilot_runtime/docker-compose.pilot.yml` so `nginx` mounts the throwaway TLS cert/key without modifying git-tracked `deploy/docker-compose.yml`. Because Compose resolves relative volume paths against the **first** `-f` file's parent directory (`deploy/`), cert paths use `../pilot_runtime/certs/...`:
 
 ```powershell
 @"
 services:
   proxy:
     volumes:
-      - ../deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
-      - ./certs/securestamp.crt:/etc/ssl/certs/securestamp.crt:ro
-      - ./certs/securestamp.key:/etc/ssl/private/securestamp.key:ro
+      - ../pilot_runtime/certs/securestamp.crt:/etc/ssl/certs/securestamp.crt:ro
+      - ../pilot_runtime/certs/securestamp.key:/etc/ssl/private/securestamp.key:ro
   api:
     environment:
       # Dummy-pilot single/two-PC mode without an external Supabase service key
       CLOUD_SYNC_MODE: local_postgres
 "@ | Set-Content -Path pilot_runtime\docker-compose.pilot.yml -Encoding UTF8
 ```
+
+Verify the resolved mount paths **before** starting containers:
+
+```powershell
+docker compose --env-file pilot_runtime\.env.pilot `
+  -f deploy\docker-compose.yml -f pilot_runtime\docker-compose.pilot.yml `
+  config | Select-String -Pattern "source:.*securestamp\.(crt|key)|source:.*nginx\.conf"
+```
+Confirm it prints `...\pilot_runtime\certs\securestamp.crt` and `...\pilot_runtime\certs\securestamp.key` (not `deploy\certs\...`).
 
 ---
 
@@ -134,17 +142,19 @@ Two-person station approval enforces `proposer != approver`. Assign **different 
 
 > **Important Password Rule:** Do **not** include `"pilot"` (case-insensitive) or the account username inside any password — the shared password policy rejects both (`400 Bad Request`). Use passwords such as `Xk9#BlueMtn!2026`.
 
-### Provisioning Steps
+### Provisioning Steps (Automated Helper — No Manual CSRF/Cookie Calls)
 
-1. Log in as `pilot-ia` at `https://localhost/api/v1/auth/institute-admin/login` (or via the Web Admin portal). You will receive `must_change_password: true`; **immediately** call `/api/v1/auth/change-password` with a new password (non-rotated tokens get `403` on all other routes).
-2. Create the remaining 5 accounts through `POST /api/v1/institute-admin/users`:
-   - `pilot-coe` (`role: "COE"`), `pilot-approver-1` (`role: "COE"`), `pilot-approver-2` (`role: "COE"`), `pilot-teacher-1` (`role: "TEACHER"`), `pilot-operator-1` (`role: "PRINT_OPERATOR"`).
-   - **Rate-limit spacing:** Nginx enforces `10r/m` (`burst=5`) on `/login`, `/change-password`, `/reset-password`, `/stations/*/approve`, and `/station-challenge`. Space consecutive auth calls by ~6–7 seconds or retry cleanly on `429`.
-3. Every newly created pilot user must log in once and complete `/api/v1/auth/change-password` before using role endpoints.
-4. `pilot-ia` creates the pilot department and assigns the dummy subject to `pilot-teacher-1`:
-   - `POST /api/v1/institute-admin/departments` (`{"name": "Pilot Department"}`)
-   - `POST /api/v1/institute-admin/subject-assignments` (`{"subject": "Pilot Cryptography", "teacher_username": "pilot-teacher-1"}`)
-5. Verify account inventory:
+Run `scripts/pilot_bootstrap_accounts.py`, which prompts once for the `pilot-ia` bootstrap password, rotates it, creates all 5 remaining accounts with policy-compliant random passphrases (`>= 16` chars, zero `"pilot"` or username substrings), respects Nginx `auth_zone` rate-limit spacing (`6.5s` / automatic `429` retry), creates the `PILOT` department, and assigns `Pilot Cryptography` to `pilot-teacher-1`. Generated passwords are printed **once to stdout** and **never saved to disk**:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\pilot_bootstrap_accounts.py `
+  --api-url https://localhost `
+  --ca-cert pilot_runtime\certs\securestamp.crt
+```
+
+> Add `--activate-all` only in a single-person dry run if you want the helper to clear `must_change_password` for all 5 created accounts immediately; in a real two-person pilot, omit `--activate-all` so each designated human rotates their own temporary password upon first login (`GET /api/v1/auth/me` & `POST /api/v1/auth/change-password`).
+
+Verify the resulting account inventory:
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\list_accounts_report.py --format json
@@ -190,12 +200,40 @@ Liveness check: `Invoke-WebRequest http://127.0.0.1:8001/api/v1/operator/printer
 
 ## 6. Station Key Generation, Enrollment & Two-Person Approval
 
-1. On the station (`pilot-operator-1`), generate an Ed25519 signing keypair and an ML-KEM-768 encapsulation keypair in memory/keyfile outside repo, compute the SHA-256 fingerprint of the public key, and enroll:
-   - `POST https://localhost/api/v1/stations/enroll` (called by `pilot-approver-1` or `pilot-ia`) with `station_id: "STA-PILOT-01"`, `mlkem_public_key_b64`, `station_auth_pubkey_b64`, and `operator_username: "pilot-operator-1"`.
-2. Out-of-band check: Person B (`pilot-approver-1`) reads the SHA-256 fingerprint from the station console to Person C (`pilot-approver-2`).
-3. Person C (`pilot-approver-2` — must **not** be the proposer!) calls:
-   - `POST https://localhost/api/v1/stations/STA-PILOT-01/approve`
-4. Verify station reaches `status: "ACTIVE"` via `GET https://localhost/api/v1/stations`.
+There is **no** browser UI screen for station key generation; run `scripts/pilot_station_keys.py` directly on the station PC. Private keys stay local and encrypted outside the repo (`pilot_runtime/station_STA-PILOT-01/`).
+
+1. **Generate ML-KEM-768 + Ed25519 keypairs on the station PC** (prompts for key-wrapping passphrase):
+
+```powershell
+.\.venv\Scripts\python.exe scripts\pilot_station_keys.py generate `
+  --station-id STA-PILOT-01 `
+  --operator pilot-operator-1 `
+  --out-dir pilot_runtime\station_STA-PILOT-01
+```
+Record the printed **SHA-256 fingerprint** (`sha256` of the ML-KEM-768 public key).
+
+2. **Propose station enrollment** (`pilot-approver-1`, `COE` role — `POST /api/v1/stations/enroll` rejects `INSTITUTE_ADMIN`, `TEACHER`, `PRINT_OPERATOR`, and `X-Client-Target=web`):
+
+```powershell
+.\.venv\Scripts\python.exe scripts\pilot_station_keys.py propose `
+  --api-url https://localhost `
+  --ca-cert pilot_runtime\certs\securestamp.crt `
+  --public-bundle pilot_runtime\station_STA-PILOT-01\sta-pilot-01_public.json `
+  --proposer pilot-approver-1
+```
+
+3. **Out-of-band check & Second-person approval** (`pilot-approver-2` — must be a **different human** than `pilot-approver-1`): Person B reads the SHA-256 fingerprint from the station console to Person C, who approves it:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\pilot_station_keys.py approve `
+  --api-url https://localhost `
+  --ca-cert pilot_runtime\certs\securestamp.crt `
+  --station-id STA-PILOT-01 `
+  --approver pilot-approver-2 `
+  --fingerprint <PASTE_SHA256_FINGERPRINT>
+```
+
+4. Confirm station status is `"ACTIVE"` via `GET https://localhost/api/v1/stations` (or the Admin/COE portal).
 
 ---
 
