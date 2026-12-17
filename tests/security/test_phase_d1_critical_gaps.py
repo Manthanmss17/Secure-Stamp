@@ -100,13 +100,22 @@ class TestPhaseD1CriticalGaps(unittest.TestCase):
             )
             self.assertEqual(r_op.status_code, 403)
 
-            # Web client target cannot enroll
+            # Web client target is permitted for COE proposal (distinct keypair, 2-person approval still required)
+            pk_web, sk_web = crypto_core.mlkem_keygen()
+            crypto_core.scrub_bytearray(sk_web)
+            pk_web_b64 = base64.b64encode(pk_web).decode()
             r_web = client.post(
                 "/api/v1/admin/stations/enroll",
-                json={"station_id": "STA-WEB", "mlkem_public_key_b64": pk_b64, "station_auth_pubkey_b64": st_pub_b64},
+                json={
+                    "station_id": "STA-WEB",
+                    "operator_username": "op_1",
+                    "mlkem_public_key_b64": pk_web_b64,
+                    "station_auth_pubkey_b64": st_pub_b64,
+                },
                 headers={"Authorization": f"Bearer {t_coe1}", "X-Client-Target": "web"},
             )
-            self.assertEqual(r_web.status_code, 403)
+            self.assertEqual(r_web.status_code, 200, r_web.text)
+            self.assertEqual(r_web.json()["station"]["status"], "PENDING_APPROVAL")
 
             # COE-1 proposes -> PENDING_APPROVAL (not ACTIVE yet)
             r_prop = client.post(
@@ -124,10 +133,10 @@ class TestPhaseD1CriticalGaps(unittest.TestCase):
             self.assertEqual(st_rec["status"], "PENDING_APPROVAL")
             fp_hex = st_rec["fingerprint_sha256"]
 
-            # Self-approval by coe_1 blocked
+            # Self-approval by coe_1 blocked even with password
             r_self = client.post(
                 "/api/v1/admin/stations/STA-D1/approve",
-                json={"fingerprint_sha256": fp_hex},
+                json={"fingerprint_sha256": fp_hex, "password": "StrongD1Admin!2026"},
                 headers={"Authorization": f"Bearer {t_coe1}"},
             )
             self.assertEqual(r_self.status_code, 403)
@@ -135,7 +144,7 @@ class TestPhaseD1CriticalGaps(unittest.TestCase):
             # Wrong out-of-band fingerprint rejected by coe_2
             r_bad_fp = client.post(
                 "/api/v1/admin/stations/STA-D1/approve",
-                json={"fingerprint_sha256": "0" * 64},
+                json={"fingerprint_sha256": "0" * 64, "password": "StrongD1Admin!2026"},
                 headers={"Authorization": f"Bearer {t_coe2}"},
             )
             self.assertEqual(r_bad_fp.status_code, 400)
@@ -143,7 +152,7 @@ class TestPhaseD1CriticalGaps(unittest.TestCase):
             # Valid 2nd-person approval activates station
             r_app = client.post(
                 "/api/v1/admin/stations/STA-D1/approve",
-                json={"fingerprint_sha256": fp_hex},
+                json={"fingerprint_sha256": fp_hex, "password": "StrongD1Admin!2026"},
                 headers={"Authorization": f"Bearer {t_coe2}"},
             )
             self.assertEqual(r_app.status_code, 200, r_app.text)

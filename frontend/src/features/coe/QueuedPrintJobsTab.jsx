@@ -280,9 +280,27 @@ export default function QueuedPrintJobsTab({ serverOnline, addLog, onGoToEdge })
                     <h4 style={{ margin: '5px 0 2px', fontSize: 15.5, fontWeight: 800, color: '#0F172A' }}>
                       {job.exam_title}
                     </h4>
-                    <div style={{ fontSize: 11.5, color: '#64748B' }}>
-                      Created: {job.created_at ? new Date(job.created_at).toLocaleString() : 'N/A'}
-                      {job.completed_at ? ` · Completed: ${new Date(job.completed_at).toLocaleString()}` : ''}
+                    <div style={{ fontSize: 11.5, color: '#64748B', display: 'flex', flexWrap: 'wrap', gap: 10 }}>
+                      <span>Created: {job.created_at ? new Date(job.created_at).toLocaleString() : 'N/A'}</span>
+                      {job.not_before && <span>· Valid from: {new Date(job.not_before).toLocaleString()}</span>}
+                      {job.exp && <span>· Expires: {new Date(job.exp).toLocaleString()}</span>}
+                      {job.completed_at ? <span>· Completed: {new Date(job.completed_at).toLocaleString()}</span> : null}
+                    </div>
+                    <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 11, fontWeight: 700 }}>
+                      <span style={{ padding: '2px 7px', borderRadius: 999, background: '#ECFDF5', color: '#047857' }}>✓ Signed</span>
+                      <span style={{ color: '#94A3B8' }}>→</span>
+                      <span style={{ padding: '2px 7px', borderRadius: 999, background: assignedOp ? '#DBEAFE' : '#FEF3C7', color: assignedOp ? '#1E40AF' : '#92400E' }}>
+                        {assignedOp ? '✓ Assigned' : 'Pending Assignment'}
+                      </span>
+                      <span style={{ color: '#94A3B8' }}>→</span>
+                      <span style={{ padding: '2px 7px', borderRadius: 999, background: isCompleted ? '#DCFCE7' : '#F1F5F9', color: isCompleted ? '#166534' : '#475569' }}>
+                        {isCompleted ? '✓ Completed' : (String(job.status || '').toUpperCase() || 'QUEUED')}
+                      </span>
+                      {job.exp && Date.now() > new Date(job.exp).getTime() && !isCompleted && (
+                        <span style={{ padding: '2px 7px', borderRadius: 999, background: '#FEE2E2', color: '#B91C1C' }}>
+                          ⏰ Window Expired
+                        </span>
+                      )}
                     </div>
                   </div>
 

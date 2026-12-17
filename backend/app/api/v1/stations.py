@@ -94,6 +94,7 @@ from backend.app.repositories.users_db import (
     _db_list_stations,
     _db_reactivate_operator,
     _db_rehash_user_password,
+    _db_reject_station,
     _db_revoke_station,
     _db_upsert_institute_user,
     _fetch_all_supabase_questions,
@@ -154,6 +155,26 @@ from backend.app.services.vault_selection import (
 router = APIRouter()
 
 
+def _verify_actor_password_reentry(
+    actor: Dict[str, Any],
+    password: str,
+    request: Request,
+    scope: str,
+) -> None:
+    """Require password re-entry on sensitive station lifecycle actions."""
+    uname = str(actor.get("username") or "").strip().lower()
+    _check_login_rate_limit(request, f"{scope}:{uname}")
+    raw_pwd = str(password or "")
+    if not raw_pwd.strip():
+        raise HTTPException(status_code=401, detail="Password re-entry is required for this station action.")
+    u_row = _db_get_institute_user(uname)
+    stored_hash = str((u_row or {}).get("password_hash") or "")
+    if not stored_hash or not verify_operator_password(raw_pwd, stored_hash):
+        _record_login_failure(request, uname)
+        raise HTTPException(status_code=401, detail="Invalid password confirmation.")
+    _clear_login_failures(request, uname)
+
+
 @router.post("/api/v1/admin/stations/enroll")
 @router.post("/api/v1/stations/enroll")
 def enroll_station_public_key(
@@ -163,17 +184,13 @@ def enroll_station_public_key(
 ):
     """
     D1(B) Station Public-Key Enrollment Proposal:
-    - Strictly COE-only (rejects Print Operators, Teachers, Institute Admins & X-Client-Target=web).
-    - Rate-limited, rejects any secret key field, and transitions into PENDING_APPROVAL until
-      a second approver confirms the SHA-256 key fingerprint out-of-band.
+    - Strictly COE-only (rejects Print Operators, Teachers, Institute Admins).
+    - COE web and desktop sessions may propose public bundles; real controls remain
+      COE role, distinct second-person approver, typed 64-hex SHA-256 fingerprint,
+      password re-entry, 24h expiry, rate limits, and immutable audit trail.
     """
     import audit_log as _al
 
-    if (request.headers.get("X-Client-Target") or "").strip().lower() == "web":
-        raise HTTPException(
-            status_code=403,
-            detail="Forbidden: Station key enrollment is disallowed from browser-only web sessions.",
-        )
     if any(v is not None for v in (req.sk, req.secret_key, req.encrypted_sk, req.private_key)):
         raise HTTPException(
             status_code=400,
@@ -197,6 +214,7 @@ def enroll_station_public_key(
                 "operator_username": rec["operator_username"],
                 "key_id": rec["key_id"],
                 "fingerprint_sha256": rec["fingerprint_sha256"],
+                "expires_at": rec.get("expires_at"),
                 "actor": actor["username"],
             },
         )
@@ -217,10 +235,10 @@ def approve_station_public_key(
     request: Request,
     approver: Dict[str, Any] = Depends(require_station_approver),
 ):
-    """Second-person out-of-band key fingerprint confirmation activating a PENDING_APPROVAL station."""
+    """Second-person out-of-band key fingerprint + password confirmation activating a PENDING_APPROVAL station."""
     import audit_log as _al
 
-    _check_login_rate_limit(request, f"station-approve:{approver['username']}")
+    _verify_actor_password_reentry(approver, req.password, request, "station-approve")
     rec = _db_approve_station(station_id, approver["username"], req.fingerprint_sha256)
     try:
         _al.append_audit_event(
@@ -229,6 +247,7 @@ def approve_station_public_key(
                 "station_id": rec["station_id"],
                 "key_id": rec["key_id"],
                 "fingerprint_sha256": rec.get("fingerprint_sha256", ""),
+                "enrolled_by": rec.get("enrolled_by", ""),
                 "approved_by": approver["username"],
             },
         )
@@ -236,6 +255,34 @@ def approve_station_public_key(
         logger.warning("Audit log warning on station approval: %s", exc)
     station_token = create_station_identity_token(rec["station_id"], rec["operator_username"])
     return {"status": "SUCCESS", "station": rec, "station_token": station_token}
+
+
+@router.post("/api/v1/admin/stations/{station_id}/reject")
+@router.post("/api/v1/stations/{station_id}/reject")
+def reject_station_public_key(
+    station_id: str,
+    req: StationRejectRequest,
+    request: Request,
+    approver: Dict[str, Any] = Depends(require_station_approver),
+):
+    """Reject a PENDING_APPROVAL station proposal with mandatory reason and password confirmation."""
+    import audit_log as _al
+
+    _verify_actor_password_reentry(approver, req.password, request, "station-reject")
+    rej = _db_reject_station(station_id, approver["username"], req.reason)
+    try:
+        _al.append_audit_event(
+            "STATION_ENROLLMENT_REJECTED",
+            {
+                "station_id": rej["station_id"],
+                "key_id": rej.get("key_id", ""),
+                "reason": rej.get("reject_reason", ""),
+                "rejected_by": approver["username"],
+            },
+        )
+    except Exception as exc:
+        logger.warning("Audit log warning on station rejection: %s", exc)
+    return {"status": "SUCCESS", "station": rej}
 
 
 @router.post("/api/v1/operator/station-challenge")
@@ -263,17 +310,21 @@ def list_enrolled_stations(
 @router.post("/api/v1/stations/{station_id}/revoke")
 def revoke_station_public_key(
     station_id: str,
-    coe_actor: Dict[str, Any] = Depends(require_coe),
+    req: StationRevokeRequest,
+    request: Request,
+    actor: Dict[str, Any] = Depends(require_station_approver),
 ):
     import audit_log as _al
 
-    rev = _db_revoke_station(station_id, coe_actor["username"])
+    _verify_actor_password_reentry(actor, req.password, request, "station-revoke")
+    clean_reason = str(req.reason or "").strip()
+    rev = _db_revoke_station(station_id, actor["username"], reason=clean_reason)
     if rev is None:
         raise HTTPException(status_code=404, detail=f"Station '{station_id}' not found.")
     try:
         _al.append_audit_event(
             "STATION_PUBLIC_KEY_REVOKED",
-            {"station_id": station_id, "actor": coe_actor["username"]},
+            {"station_id": station_id, "actor": actor["username"], "reason": clean_reason},
         )
     except Exception as exc:
         logger.warning("Audit log warning on station revocation: %s", exc)

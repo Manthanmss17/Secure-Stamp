@@ -82,6 +82,10 @@ class TestF5ProxyRateLimitCompose(unittest.TestCase):
             "/api/v1/stations/enroll",
             "/api/v1/admin/stations/STA-1/approve",
             "/api/v1/stations/STA-1/approve",
+            "/api/v1/admin/stations/STA-1/reject",
+            "/api/v1/stations/STA-1/reject",
+            "/api/v1/admin/stations/STA-1/revoke",
+            "/api/v1/stations/STA-1/revoke",
             "/api/v1/institute-admin/users/alice/reset-password",
         ]
         for route in required_routes:

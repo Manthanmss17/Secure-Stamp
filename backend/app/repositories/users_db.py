@@ -1060,6 +1060,56 @@ def _assert_no_conflicting_role(username: str, target_role: str) -> None:
         )
 
 
+def _station_pending_ttl_hours() -> float:
+    raw = str(os.environ.get("STATION_PENDING_TTL_HOURS", "24") or "24").strip()
+    try:
+        val = float(raw)
+        if val <= 0:
+            return 24.0
+        return val
+    except ValueError:
+        return 24.0
+
+
+def _compute_station_expiry_iso(enrolled_at_iso: str) -> str:
+    try:
+        base_dt = datetime.datetime.fromisoformat(str(enrolled_at_iso).replace("Z", "+00:00"))
+        if base_dt.tzinfo is None:
+            base_dt = base_dt.replace(tzinfo=datetime.timezone.utc)
+    except Exception:
+        base_dt = datetime.datetime.now(datetime.timezone.utc)
+    return (base_dt + datetime.timedelta(hours=_station_pending_ttl_hours())).isoformat()
+
+
+def _is_station_pending_expired(st_row: Dict[str, Any]) -> bool:
+    status_val = str(st_row.get("status") or "").upper()
+    if status_val == "EXPIRED":
+        return True
+    if status_val != "PENDING_APPROVAL":
+        return False
+    enrolled_at = str(st_row.get("enrolled_at") or "").strip()
+    exp_iso = _compute_station_expiry_iso(enrolled_at) if enrolled_at else str(st_row.get("expires_at") or "").strip()
+    if not exp_iso:
+        return False
+    try:
+        exp_dt = datetime.datetime.fromisoformat(exp_iso.replace("Z", "+00:00"))
+        if exp_dt.tzinfo is None:
+            exp_dt = exp_dt.replace(tzinfo=datetime.timezone.utc)
+        return datetime.datetime.now(datetime.timezone.utc) >= exp_dt
+    except Exception:
+        return False
+
+
+def _enrich_station_record(rec: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(rec)
+    status_val = str(out.get("status") or "").upper()
+    if status_val == "PENDING_APPROVAL" and out.get("enrolled_at"):
+        out["expires_at"] = _compute_station_expiry_iso(str(out["enrolled_at"]))
+    expired = _is_station_pending_expired(out)
+    out["is_expired"] = expired
+    return out
+
+
 def _db_enroll_station_pubkey(
     station_id: str,
     operator_username: str,
@@ -1094,7 +1144,9 @@ def _db_enroll_station_pubkey(
     eff_status = str(status or "PENDING_APPROVAL").strip().upper()
     if eff_status not in ("PENDING_APPROVAL", "ACTIVE"):
         raise HTTPException(status_code=400, detail="Invalid initial station status.")
-    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    now_dt = datetime.datetime.now(datetime.timezone.utc)
+    now_iso = now_dt.isoformat()
+    exp_iso = _compute_station_expiry_iso(now_iso) if eff_status == "PENDING_APPROVAL" else None
     rec = {
         "station_id": sid,
         "operator_username": uname,
@@ -1107,9 +1159,16 @@ def _db_enroll_station_pubkey(
         "enrolled_by": str(enrolled_by or "COE"),
         "approved_by": str(enrolled_by or "COE") if eff_status == "ACTIVE" else "",
         "enrolled_at": now_iso,
+        "expires_at": exp_iso,
         "approved_at": now_iso if eff_status == "ACTIVE" else None,
+        "rejected_by": "",
+        "rejected_at": None,
+        "reject_reason": "",
+        "revoked_by": "",
+        "revoke_reason": "",
         "revoked_at": None,
     }
+    from backend.app.core.database import DB_INTEGRITY_ERRORS
     conn = connect_sqlite(rt.VAULT_DB_PATH)
     try:
         conn.execute(
@@ -1117,8 +1176,9 @@ def _db_enroll_station_pubkey(
             INSERT INTO print_stations (
                 station_id, operator_username, key_id, mlkem_public_key_b64,
                 station_auth_pubkey_b64, fingerprint_sha256, algo, status,
-                enrolled_by, approved_by, enrolled_at, approved_at, revoked_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+                enrolled_by, approved_by, enrolled_at, expires_at, approved_at,
+                rejected_by, rejected_at, reject_reason, revoked_by, revoke_reason, revoked_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', NULL, '', '', '', NULL)
             ON CONFLICT(station_id) DO UPDATE SET
                 operator_username = excluded.operator_username,
                 key_id = excluded.key_id,
@@ -1130,16 +1190,27 @@ def _db_enroll_station_pubkey(
                 enrolled_by = excluded.enrolled_by,
                 approved_by = excluded.approved_by,
                 enrolled_at = excluded.enrolled_at,
+                expires_at = excluded.expires_at,
                 approved_at = excluded.approved_at,
+                rejected_by = '',
+                rejected_at = NULL,
+                reject_reason = '',
+                revoked_by = '',
+                revoke_reason = '',
                 revoked_at = NULL
             """,
             (
                 rec["station_id"], rec["operator_username"], rec["key_id"], rec["mlkem_public_key_b64"],
                 rec["station_auth_pubkey_b64"], rec["fingerprint_sha256"], rec["algo"], rec["status"],
-                rec["enrolled_by"], rec["approved_by"], rec["enrolled_at"], rec["approved_at"],
+                rec["enrolled_by"], rec["approved_by"], rec["enrolled_at"], rec["expires_at"], rec["approved_at"],
             ),
         )
         conn.commit()
+    except DB_INTEGRITY_ERRORS:
+        raise HTTPException(
+            status_code=409,
+            detail="This ML-KEM public key is already registered to another station ID.",
+        )
     finally:
         conn.close()
 
@@ -1150,7 +1221,7 @@ def _db_enroll_station_pubkey(
             sb.table("print_stations").upsert(sb_rec, on_conflict="station_id").execute()
         except Exception as e:
             logger.debug("print_stations Supabase sync note: %s", e)
-    return rec
+    return _enrich_station_record(rec)
 
 
 def _db_approve_station(station_id: str, approver_username: str, expected_fingerprint_sha256: str) -> Dict[str, Any]:
@@ -1163,6 +1234,28 @@ def _db_approve_station(station_id: str, approver_username: str, expected_finger
     st_row = _db_get_station_by_id(sid)
     if st_row is None:
         raise HTTPException(status_code=404, detail=f"Station '{sid}' not found.")
+    st_status = str(st_row.get("status") or "").upper()
+    if st_status == "EXPIRED" or _is_station_pending_expired(st_row):
+        conn = connect_sqlite(rt.VAULT_DB_PATH)
+        try:
+            conn.execute("UPDATE print_stations SET status = 'EXPIRED' WHERE station_id = ?", (sid,))
+            conn.commit()
+        finally:
+            conn.close()
+        try:
+            import audit_log as _al
+            _al.append_audit_event(
+                "STATION_ENROLLMENT_EXPIRED",
+                {"station_id": sid, "enrolled_by": st_row.get("enrolled_by", ""), "actor": approver},
+            )
+        except Exception:
+            pass
+        raise HTTPException(
+            status_code=410,
+            detail=f"Station enrollment proposal '{sid}' has expired; ask the station operator to re-generate/re-propose.",
+        )
+    if st_status in ("REJECTED", "REVOKED"):
+        raise HTTPException(status_code=409, detail=f"Station '{sid}' is {st_status} and cannot be approved without a new enrollment proposal.")
     proposer = str(st_row.get("enrolled_by") or "").strip().lower()
     if approver == proposer:
         raise HTTPException(
@@ -1191,7 +1284,41 @@ def _db_approve_station(station_id: str, approver_username: str, expected_finger
             sb.table("print_stations").update({"status": "ACTIVE"}).eq("station_id", sid).execute()
         except Exception as e:
             logger.debug("print_stations approve Supabase note: %s", e)
-    return out
+    return _enrich_station_record(out)
+
+
+def _db_reject_station(station_id: str, actor: str, reason: str) -> Dict[str, Any]:
+    _ensure_rbac_sqlite_tables()
+    sid = (station_id or "").strip().lower()
+    clean_actor = (actor or "").strip().lower()
+    clean_reason = (reason or "").strip()
+    if len(clean_reason) < 5:
+        raise HTTPException(status_code=400, detail="Rejection reason must be at least 5 characters.")
+    st_row = _db_get_station_by_id(sid)
+    if st_row is None:
+        raise HTTPException(status_code=404, detail=f"Station '{sid}' not found.")
+    if str(st_row.get("status") or "").upper() != "PENDING_APPROVAL":
+        raise HTTPException(status_code=409, detail=f"Only PENDING_APPROVAL stations can be rejected (current: {st_row.get('status')}).")
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute(
+            "UPDATE print_stations SET status = 'REJECTED', rejected_by = ?, rejected_at = ?, reject_reason = ? WHERE station_id = ?",
+            (clean_actor, now_iso, clean_reason, sid),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM print_stations WHERE station_id = ?", (sid,)).fetchone()
+        out = dict(row) if row else {**st_row, "status": "REJECTED", "rejected_by": clean_actor, "rejected_at": now_iso, "reject_reason": clean_reason}
+    finally:
+        conn.close()
+    sb = _create_supabase_client()
+    if sb is not None:
+        try:
+            sb.table("print_stations").update({"status": "REJECTED"}).eq("station_id", sid).execute()
+        except Exception as e:
+            logger.debug("print_stations reject Supabase note: %s", e)
+    return _enrich_station_record(out)
 
 
 def _issue_station_challenge(station_id: str, operator_username: str, ttl_seconds: int = 120) -> Dict[str, Any]:
@@ -1301,35 +1428,37 @@ def _db_list_stations(active_only: bool = True) -> List[Dict[str, Any]]:
                 by_id[sid] = d
     finally:
         conn.close()
-    return sorted(by_id.values(), key=lambda x: str(x.get("station_id") or ""))
+    return [_enrich_station_record(s) for s in sorted(by_id.values(), key=lambda x: str(x.get("station_id") or ""))]
 
 
 def _db_get_station_by_id(station_id: str) -> Optional[Dict[str, Any]]:
-    sid = str(station_id or "").strip()
+    sid = str(station_id or "").strip().lower()
     if not sid:
         return None
     for s in _db_list_stations(active_only=False):
-        if str(s.get("station_id") or "").strip() == sid:
+        if str(s.get("station_id") or "").strip().lower() == sid:
             return s
     return None
 
 
-def _db_revoke_station(station_id: str, actor: str) -> Optional[Dict[str, Any]]:
+def _db_revoke_station(station_id: str, actor: str, reason: str = "") -> Optional[Dict[str, Any]]:
     _ensure_rbac_sqlite_tables()
     sid = (station_id or "").strip().lower()
+    clean_actor = (actor or "").strip().lower()
+    clean_reason = (reason or "").strip()
     now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
     conn = connect_sqlite(rt.VAULT_DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
         cur = conn.execute(
-            "UPDATE print_stations SET status = 'REVOKED', revoked_at = ? WHERE station_id = ?",
-            (now_iso, sid),
+            "UPDATE print_stations SET status = 'REVOKED', revoked_at = ?, revoked_by = ?, revoke_reason = ? WHERE station_id = ?",
+            (now_iso, clean_actor, clean_reason, sid),
         )
         conn.commit()
         if cur.rowcount == 0:
             return None
         row = conn.execute("SELECT * FROM print_stations WHERE station_id = ?", (sid,)).fetchone()
-        out = dict(row) if row else {"station_id": sid, "status": "REVOKED", "revoked_at": now_iso}
+        out = dict(row) if row else {"station_id": sid, "status": "REVOKED", "revoked_at": now_iso, "revoked_by": clean_actor, "revoke_reason": clean_reason}
     finally:
         conn.close()
 
@@ -1339,7 +1468,7 @@ def _db_revoke_station(station_id: str, actor: str) -> Optional[Dict[str, Any]]:
             sb.table("print_stations").update({"status": "REVOKED", "revoked_at": now_iso}).eq("station_id", sid).execute()
         except Exception as e:
             logger.debug("print_stations revoke Supabase note: %s", e)
-    return out
+    return _enrich_station_record(out)
 
 
 # Register default hooks in shared runtime

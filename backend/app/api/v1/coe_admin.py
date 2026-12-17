@@ -664,6 +664,31 @@ def create_signed_print_job(
         print_job_payload["difficulty_quota"] = quota
         print_job_payload["total_questions"] = resolved_total
 
+    eff_ttl_seconds: Optional[int] = None
+    if req.expires_in_minutes is not None:
+        try:
+            exp_mins = int(req.expires_in_minutes)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="expires_in_minutes must be an integer between 15 and 10080.")
+        if exp_mins < 15 or exp_mins > 10080:
+            raise HTTPException(status_code=400, detail="expires_in_minutes must be between 15 minutes and 10080 minutes (7 days).")
+        eff_ttl_seconds = exp_mins * 60
+
+    clean_not_before: Optional[str] = None
+    if req.not_before is not None and str(req.not_before).strip():
+        raw_nb = str(req.not_before).strip()
+        try:
+            nb_dt = datetime.datetime.fromisoformat(raw_nb.replace("Z", "+00:00"))
+            if nb_dt.tzinfo is None:
+                nb_dt = nb_dt.replace(tzinfo=datetime.timezone.utc)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="not_before must be a valid ISO-8601 timestamp.")
+        eff_ttl = eff_ttl_seconds or _job_spec_mod.DEFAULT_JOB_TTL_SECONDS
+        exp_preview = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=eff_ttl)
+        if nb_dt >= exp_preview:
+            raise HTTPException(status_code=400, detail="not_before must be earlier than job expiry time.")
+        clean_not_before = raw_nb
+
     signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip()
     if not signing_key:
         raise HTTPException(
@@ -682,6 +707,10 @@ def create_signed_print_job(
         "operator_note": eff_note,
         "assigned_operator": eff_operator,
     }
+    if eff_ttl_seconds is not None:
+        queue_params["ttl_seconds"] = eff_ttl_seconds
+    if clean_not_before is not None:
+        queue_params["not_before"] = clean_not_before
     if norm_blueprint is not None:
         queue_params["blueprint"] = norm_blueprint
         queue_params["pattern_blueprint"] = norm_blueprint

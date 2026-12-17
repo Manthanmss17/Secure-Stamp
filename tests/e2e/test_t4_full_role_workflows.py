@@ -231,7 +231,7 @@ class TestT4FullRoleWorkflows(unittest.TestCase):
             _rotate_first_login(coe2_client, "/api/v1/auth/login", "coe_reviewer", coe2_pw, "CoeReviewer-Rot!92", expected_role="COE")
             r_approve = coe2_client.post(
                 f"/api/v1/admin/stations/{station_id}/approve",
-                json={"fingerprint_sha256": fp_sha256},
+                json={"fingerprint_sha256": fp_sha256, "password": "CoeReviewer-Rot!92"},
                 headers=_csrf_headers(coe2_client),
             )
             self.assertEqual(r_approve.status_code, 200, r_approve.text)

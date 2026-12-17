@@ -281,6 +281,22 @@ export default function ForensicBacktrackingTab({ serverOnline, addLog, currentU
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      <div
+        role="note"
+        style={{
+          background: '#FFFBEB',
+          border: '1.5px solid #F59E0B',
+          borderRadius: 12,
+          padding: '12px 16px',
+          color: '#78350F',
+          fontSize: 12.5,
+          lineHeight: 1.5,
+        }}
+      >
+        <strong>⚠️ Indicative forensic telemetry — not cryptographic proof.</strong> Embedded batch and question
+        watermarks narrow down leak triage alongside signed audit logs, but heavy photocopying, cropping, or mobile
+        re-photography can degrade recovery confidence.
+      </div>
       {/* ── UPLOAD & TRACE LAUNCH CARD ── */}
       <div style={{ background: '#FFFFFF', borderRadius: 16, border: '1px solid #E2E8F0', padding: '20px 24px', boxShadow: '0 4px 16px -2px rgba(15, 37, 71, 0.04)', display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>

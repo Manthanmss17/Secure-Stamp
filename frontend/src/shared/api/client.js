@@ -964,6 +964,16 @@ export const api = {
     return res.blob();
   },
   getInstituteStationsForensics: () => instReq('GET', '/api/v1/institute-admin/stations-forensics'),
+  listStations: (activeOnly = false) =>
+    req('GET', `/api/v1/stations?active_only=${activeOnly ? 'true' : 'false'}`),
+  proposeStation: (payload) =>
+    req('POST', '/api/v1/stations/enroll', payload),
+  approveStation: (stationId, { fingerprint_sha256, password }) =>
+    req('POST', `/api/v1/stations/${encodeURIComponent(stationId)}/approve`, { fingerprint_sha256, password }),
+  rejectStation: (stationId, { reason, password }) =>
+    req('POST', `/api/v1/stations/${encodeURIComponent(stationId)}/reject`, { reason, password }),
+  revokeStation: (stationId, { reason = '', password }) =>
+    req('POST', `/api/v1/stations/${encodeURIComponent(stationId)}/revoke`, { reason, password }),
   logout: async () => {
     try {
       await req('POST', '/api/v1/auth/logout', {});

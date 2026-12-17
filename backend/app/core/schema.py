@@ -417,7 +417,13 @@ def _ensure_rbac_sqlite_tables_unlocked(*, is_postgres: bool = False) -> None:
                 enrolled_by TEXT NOT NULL DEFAULT 'COE',
                 approved_by TEXT NOT NULL DEFAULT '',
                 enrolled_at TEXT NOT NULL,
+                expires_at TEXT,
                 approved_at TEXT,
+                rejected_by TEXT NOT NULL DEFAULT '',
+                rejected_at TEXT,
+                reject_reason TEXT NOT NULL DEFAULT '',
+                revoked_by TEXT NOT NULL DEFAULT '',
+                revoke_reason TEXT NOT NULL DEFAULT '',
                 revoked_at TEXT
             )
             """
@@ -427,7 +433,13 @@ def _ensure_rbac_sqlite_tables_unlocked(*, is_postgres: bool = False) -> None:
             "ALTER TABLE print_stations ADD COLUMN station_auth_pubkey_b64 TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE print_stations ADD COLUMN fingerprint_sha256 TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE print_stations ADD COLUMN approved_by TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE print_stations ADD COLUMN expires_at TEXT",
             "ALTER TABLE print_stations ADD COLUMN approved_at TEXT",
+            "ALTER TABLE print_stations ADD COLUMN rejected_by TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE print_stations ADD COLUMN rejected_at TEXT",
+            "ALTER TABLE print_stations ADD COLUMN reject_reason TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE print_stations ADD COLUMN revoked_by TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE print_stations ADD COLUMN revoke_reason TEXT NOT NULL DEFAULT ''",
         ):
             col_n = col_sql.split("ADD COLUMN ")[1].split()[0]
             if col_n not in st_cols:

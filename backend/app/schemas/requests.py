@@ -123,6 +123,8 @@ class CreatePrintJobRequest(BaseModel):
     pattern_id: Optional[str] = None
     total_questions: Optional[int] = None
     topics: Optional[List[str]] = None
+    expires_in_minutes: Optional[int] = None
+    not_before: Optional[str] = None
 
 
 class CreateOperatorRequest(BaseModel):
@@ -146,6 +148,17 @@ class StationEnrollRequest(BaseModel):
 
 class StationApproveRequest(BaseModel):
     fingerprint_sha256: str
+    password: str
+
+
+class StationRejectRequest(BaseModel):
+    reason: str
+    password: str
+
+
+class StationRevokeRequest(BaseModel):
+    reason: Optional[str] = ""
+    password: str
 
 
 class StationChallengeRequest(BaseModel):

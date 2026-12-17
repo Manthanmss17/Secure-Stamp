@@ -23,11 +23,11 @@
   - Frontend builds & lint (`frontend/`): `VITE_TARGET=web` and `VITE_TARGET=desktop` production builds exit 0 (`PrintOperatorPortal` and `LivePrintConsole` compiled out of `web` build via `__ENABLE_DESKTOP_OPERATOR__`); `oxlint` reports `0` errors (`80` non-security compiler/hook/style warnings down from `114`, zero `[INEFFECTIVE_DYNAMIC_IMPORT]` warnings).
 <!-- BEGIN:report_metrics -->
 - **Generated Metrics (`scripts/report_metrics.py`):**
-  - **Routes (`verify_route_auth.py`):** `137` total (`cloud=127`, `station=10`).
-  - **Offline Test Suite (`tests/`):** `157` discovered (`145` executed offline, `12` env-gated skips: 9 Postgres `DATABASE_URL`, 2 Docker `SECURESTAMP_CONTAINER_IMAGE`, 1 Nginx `SECURESTAMP_TEST_NGINX`).
+  - **Routes (`verify_route_auth.py`):** `139` total (`cloud=129`, `station=10`).
+  - **Offline Test Suite (`tests/`):** `161` discovered (`149` executed offline, `12` env-gated skips: 9 Postgres `DATABASE_URL`, 2 Docker `SECURESTAMP_CONTAINER_IMAGE`, 1 Nginx `SECURESTAMP_TEST_NGINX`).
   - **Dependencies & Lockfiles:** `requirements.txt` `25/25` pinned (`==`); `requirements.lock.txt` `72` packages / `1903` `--hash=sha256:` entries; `frontend/package-lock.json` `71/71` packages with `integrity`.
   - **Largest Runtime Modules (LOC):** `station_agent/paper_builder.py` (2508), `ingestion.py` (1988), `forensics/geometric_extractor.py` (1849), `station_agent/printer_health.py` (1589), `fingerprinting/fingerprint_registry.py` (1527).
-  - **Largest `backend/` Modules (LOC):** max `backend/app/repositories/users_db.py` (`1348` lines); top 5: `backend/app/repositories/users_db.py` (1348), `backend/app/repositories/jobs_blueprints_db.py` (1237), `backend/app/core/auth.py` (1076), `backend/app/api/v1/coe.py` (1015), `backend/app/api/v1/institute_admin.py` (901).
+  - **Largest `backend/` Modules (LOC):** max `backend/app/repositories/users_db.py` (`1477` lines); top 5: `backend/app/repositories/users_db.py` (1477), `backend/app/repositories/jobs_blueprints_db.py` (1237), `backend/app/core/auth.py` (1076), `backend/app/api/v1/coe.py` (1015), `backend/app/api/v1/institute_admin.py` (901).
 <!-- END:report_metrics -->
 
 ---

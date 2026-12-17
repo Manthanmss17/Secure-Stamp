@@ -165,7 +165,7 @@ class TestCryptoK1K7AndD1B(unittest.TestCase):
             r_app = client.post(
                 "/api/v1/admin/stations/sta_1/approve",
                 headers={"Authorization": f"Bearer {adm_tok}"},
-                json={"fingerprint_sha256": fp_hex},
+                json={"fingerprint_sha256": fp_hex, "password": "StrongInstPass!2026"},
             )
             self.assertEqual(r_app.status_code, 200, r_app.text)
             self.assertEqual(r_app.json()["station"]["status"], "ACTIVE")

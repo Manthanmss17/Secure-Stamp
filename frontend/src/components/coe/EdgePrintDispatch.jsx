@@ -9,6 +9,8 @@ import {
   normalizePatternShape,
 } from '../../shared/patternUtils';
 import LivePaperPreview from './LivePaperPreview';
+import { ApiErrorAlert } from '../../shared/ui/FeedbackUi';
+import { normalizeThrownError } from '../../shared/api/errorMapper';
 
 const DIFFICULTY_PRESETS = [
   { id: 'foundation', label: 'Foundation', easy: 60, medium: 30, hard: 10 },
@@ -34,7 +36,6 @@ export default function EdgePrintDispatch({
   vaultStats = null,
   defaultSubject = 'Data Mining & Analytics',
   adminPassword = '',
-  onAdminPasswordChange = null,
   assignedOperator = '',
   onAssignedOperatorChange = null,
   onOpenPatternTab = null,
@@ -44,12 +45,7 @@ export default function EdgePrintDispatch({
   patternSyncTick = 0,
   previewTools = null,
 }) {
-  const [localAdminPwd, setLocalAdminPwd] = useState(adminPassword);
-  const effectiveAdminPwd = onAdminPasswordChange ? adminPassword : localAdminPwd;
-  const setEffectiveAdminPwd = (val) => {
-    if (onAdminPasswordChange) onAdminPasswordChange(val);
-    else setLocalAdminPwd(val);
-  };
+  const effectiveAdminPwd = adminPassword;
 
   const [localAssignedOp, setLocalAssignedOp] = useState(assignedOperator);
   const effectiveOperator = onAssignedOperatorChange ? assignedOperator : localAssignedOp;
@@ -60,10 +56,12 @@ export default function EdgePrintDispatch({
 
   const [jobSubject, setJobSubject] = useState(defaultSubject || 'General');
   const [jobCopies, setJobCopies] = useState(5);
+  const [expiresInMinutes, setExpiresInMinutes] = useState(1440);
+  const [notBeforeLocal, setNotBeforeLocal] = useState('');
   const [operatorNote, setOperatorNote] = useState('');
   const [queueLoading, setQueueLoading] = useState(false);
   const [queueResult, setQueueResult] = useState(null);
-  const [errorMsg, setErrorMsg] = useState('');
+  const [errorObj, setErrorObj] = useState(null);
 
   const [operators, setOperators] = useState([]);
   const [vaultTopics, setVaultTopics] = useState(['General', 'Data Mining & Analytics']);
@@ -410,7 +408,7 @@ export default function EdgePrintDispatch({
       return;
     }
     setQueueLoading(true);
-    setErrorMsg('');
+    setErrorObj(null);
     setQueueResult(null);
     const copiesInt = Math.max(1, parseInt(jobCopies, 10) || 1);
     const examTitle = (
@@ -418,6 +416,17 @@ export default function EdgePrintDispatch({
       || effectivePattern.name
       || `${jobSubject} EXAMINATION`
     ).trim();
+
+    let notBeforeIso = undefined;
+    if (notBeforeLocal && notBeforeLocal.trim()) {
+      const parsedNb = new Date(notBeforeLocal);
+      if (Number.isNaN(parsedNb.getTime())) {
+        setQueueLoading(false);
+        setErrorObj({ status: 400, message: 'Invalid Not-Before start time.', action: 'Pick a valid date/time or leave it blank for immediate activation.' });
+        return;
+      }
+      notBeforeIso = parsedNb.toISOString();
+    }
 
     try {
       const res = await api.createPrintJob(
@@ -432,6 +441,8 @@ export default function EdgePrintDispatch({
           operator_note: operatorNote,
           operator_id: effectiveOperator.trim(),
           assigned_operator: effectiveOperator.trim(),
+          expires_in_minutes: Number(expiresInMinutes) || 1440,
+          ...(notBeforeIso ? { not_before: notBeforeIso } : {}),
           pattern_id: effectivePattern.pattern_id,
           blueprint_json: effectivePattern,
           pattern_blueprint: effectivePattern,
@@ -443,8 +454,9 @@ export default function EdgePrintDispatch({
       toast.success(`Signed print job queued for @${effectiveOperator.trim()}!`);
       addLog?.('PROVISION', `Signed print job ${res.job_id} queued for '@${effectiveOperator.trim()}' (${copiesInt} copies).`);
     } catch (err) {
-      setErrorMsg(err.message || 'Failed to queue print job');
-      toast.error(err.message || 'Failed to queue print job');
+      const mapped = normalizeThrownError(err);
+      setErrorObj(mapped);
+      toast.error(mapped.message || 'Failed to queue print job');
     } finally {
       setQueueLoading(false);
     }
@@ -452,12 +464,7 @@ export default function EdgePrintDispatch({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-      {errorMsg && (
-        <div style={{ padding: '12px 16px', background: '#FFF1F2', border: '1px solid #FECDD3', borderRadius: 12, color: '#E11D48', fontSize: 13, display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span>❌</span>
-          <span style={{ fontWeight: 600 }}>{errorMsg}</span>
-        </div>
-      )}
+      {errorObj && <ApiErrorAlert error={errorObj} onDismiss={() => setErrorObj(null)} />}
 
       {/* ── MAIN TWO-COLUMN DISPATCH & LIVE PREVIEW WORKSPACE ── */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(430px, 1fr))', gap: 18, alignItems: 'start' }}>
@@ -817,20 +824,43 @@ export default function EdgePrintDispatch({
               />
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, paddingTop: 6, borderTop: '1px solid #F1F5F9' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ fontSize: 12, fontWeight: 700, color: '#475569' }}>Admin Key:</span>
-                <input
-                  type="password"
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12 }}>
+              <div>
+                <label className="input-label" htmlFor="job-expiry-select" style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
+                  Job Validity Window (Signed Expiry)
+                </label>
+                <select
+                  id="job-expiry-select"
                   className="inp"
-                  value={effectiveAdminPwd}
-                  onChange={e => setEffectiveAdminPwd(e.target.value)}
-                  placeholder="Password"
-                  style={{ width: 96, padding: '6px 10px', fontSize: 13, textAlign: 'center', background: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: 8 }}
+                  value={expiresInMinutes}
+                  onChange={e => setExpiresInMinutes(Number(e.target.value))}
+                  style={{ width: '100%', fontSize: 12.5, background: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: 8, padding: '8px 10px' }}
+                >
+                  <option value={60}>1 hour (60 min)</option>
+                  <option value={240}>4 hours (240 min)</option>
+                  <option value={720}>12 hours (720 min)</option>
+                  <option value={1440}>24 hours (Default)</option>
+                  <option value={4320}>3 days (4320 min)</option>
+                </select>
+              </div>
+              <div>
+                <label className="input-label" htmlFor="job-not-before" style={{ fontSize: 11.5, fontWeight: 700, color: '#334155' }}>
+                  Not Before (Optional Scheduled Release)
+                </label>
+                <input
+                  id="job-not-before"
+                  type="datetime-local"
+                  className="inp"
+                  value={notBeforeLocal}
+                  onChange={e => setNotBeforeLocal(e.target.value)}
+                  style={{ width: '100%', fontSize: 12.5, background: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: 8, padding: '7px 10px' }}
                 />
-                <span style={{ fontSize: 11.5, color: '#64748B' }}>
-                  ({totalPrintedQuestions} total Qs across {jobCopies} copy batch)
-                </span>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, paddingTop: 6, borderTop: '1px solid #F1F5F9' }}>
+              <div style={{ fontSize: 11.5, color: '#64748B', fontWeight: 600 }}>
+                Authenticated as COE · <strong>{totalPrintedQuestions} total Qs</strong> across <strong>{jobCopies} copy batch</strong> · Ed25519 signed on server
               </div>
 
               <button

@@ -142,7 +142,10 @@ class TestWave4aSessionsStateAndHardening(unittest.TestCase):
             r_app = client.post(
                 "/api/v1/stations/DESK-01/approve",
                 headers={"Authorization": f"Bearer {inst_tok}"},
-                json={"fingerprint_sha256": r_enroll.json()["station"]["fingerprint_sha256"]},
+                json={
+                    "fingerprint_sha256": r_enroll.json()["station"]["fingerprint_sha256"],
+                    "password": "StrongInstPass!2026",
+                },
             )
             self.assertEqual(r_app.status_code, 200, r_app.text)
             st_token = r_app.json().get("station_token")

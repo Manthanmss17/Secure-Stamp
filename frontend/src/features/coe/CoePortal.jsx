@@ -9,6 +9,7 @@ import EntropyTab from './EntropyTab';
 import EdgeNodeTab from './EdgeNodeTab';
 import QueuedPrintJobsTab from './QueuedPrintJobsTab';
 import ForensicBacktrackingTab from './ForensicBacktrackingTab';
+import StationsTab from './StationsTab';
 
 export default function CoePortal({
   currentUser,
@@ -57,6 +58,7 @@ export default function CoePortal({
     { id: 'blueprint',   label: 'Paper Pattern & Preview',   title: 'Paper Pattern & Preview',   icon: '📐' },
     { id: 'vault',       label: 'Blind Vault Registry',   title: 'Blind Vault Registry',   icon: '🔐' },
     { id: 'entropy',     label: 'Entropy & Server',       title: 'Entropy & Server',       icon: '🎲' },
+    { id: 'stations',    label: 'Print Stations (PKI)',   title: 'Print Stations (PKI)',   icon: '🛡️' },
     { id: 'edge',        label: 'Edge Print Node',        title: 'Edge Print Node',        icon: '🖨️' },
     { id: 'operators',   label: 'Print Operators',        title: 'Print Operators',        icon: '👤' },
     { id: 'queue',       label: 'Queued Print Jobs',      title: 'Queued Print Jobs',      icon: '📋' },
@@ -152,6 +154,7 @@ export default function CoePortal({
               {activeTab === 'blueprint' && 'Paper Pattern & Preview'}
               {activeTab === 'vault' && 'Cryptographic Blind Vault Registry'}
               {activeTab === 'entropy' && 'Physical Entropy & Noise Server'}
+              {activeTab === 'stations' && 'Print Stations — Two-Person PKI Enrollment'}
               {activeTab === 'edge' && 'Edge Print Node — Exam Dispatch & Preset Preview'}
               {activeTab === 'operators' && 'Print Operators — Station Account Management'}
               {activeTab === 'queue' && 'Queued Exam Papers & Operator Assignments'}
@@ -410,6 +413,13 @@ export default function CoePortal({
                   autoDurationEnabled={autoDurationEnabled}
                   setAutoDurationEnabled={setAutoDurationEnabled}
                   onGoToEdge={() => setActiveTab('edge')}
+                />
+              )}
+              {activeTab === 'stations' && (
+                <StationsTab
+                  currentUser={currentUser}
+                  serverOnline={serverOnline}
+                  addLog={addLog}
                 />
               )}
               {activeTab === 'edge' && (

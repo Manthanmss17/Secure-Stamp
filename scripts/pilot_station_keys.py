@@ -212,7 +212,10 @@ def approve_station_enrollment(
     st_a, b_a = call(
         f"{base}/api/v1/stations/{sid}/approve",
         method="POST",
-        body={"fingerprint_sha256": expected_fingerprint_sha256.strip().lower()},
+        body={
+            "fingerprint_sha256": expected_fingerprint_sha256.strip().lower(),
+            "password": approver_password,
+        },
         token=b_l["access_token"],
     )
     if st_a != 200:
