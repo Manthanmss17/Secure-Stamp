@@ -31,12 +31,26 @@ if str(ROOT_DIR) not in sys.path:
 
 
 def _build_dummy_questions(kind_label: str, canary: str, subject: str) -> List[str]:
-    """Return 4 strictly fictional, non-exam sample questions containing the canary."""
+    """Return 4 strictly fictional, non-exam, distinct sample questions per format."""
+    if kind_label == "Vector PDF":
+        return [
+            f"Q.1 Explain how an append-only hash chain detects reordering of sample log entries ({canary}). (5 Marks) CO1",
+            f"Q.2 Compare symmetric AES-GCM sealing and ML-KEM-768 key encapsulation in {subject} widgets ({canary}). (5 Marks) CO2",
+            f"Q.3 Why does two-person approval require the approver identity to differ from the proposer ({canary})? (5 Marks) CO3",
+            f"Q.4 Describe how volatile print buffers are cleared after a dummy print job completes ({canary}). (5 Marks) CO4",
+        ]
+    if kind_label == "DOCX":
+        return [
+            f"Q.1 Outline the step-by-step challenge-response flow using Ed25519 station assertions ({canary}). (5 Marks) CO1",
+            f"Q.2 Illustrate why PostgreSQL row-level locking prevents two stations claiming one single-use job ({canary}). (5 Marks) CO2",
+            f"Q.3 Contrast deterministic blueprint selection rules against random per-batch question draws ({canary}). (5 Marks) CO3",
+            f"Q.4 Summarize post-run canary residue scanning across Windows print spool directories ({canary}). (5 Marks) CO4",
+        ]
     return [
-        f"Q.1 Explain how an append-only hash chain detects reordering of sample log entries ({kind_label}, tag {canary}). (5 Marks) CO1",
-        f"Q.2 Compare symmetric AES-GCM sealing and ML-KEM-768 key encapsulation in {subject} widgets ({canary}). (5 Marks) CO2",
-        f"Q.3 Why does two-person approval require the approver identity to differ from the proposer ({canary})? (5 Marks) CO3",
-        f"Q.4 Describe how volatile print buffers are cleared after a dummy print job completes ({canary}). (5 Marks) CO4",
+        f"Q.1 Discuss clock-skew tolerance validation using server-signed UTC timestamps ({canary}). (5 Marks) CO1",
+        f"Q.2 Detail Argon2id memory-hard password verification sizing during exam login rushes ({canary}). (5 Marks) CO2",
+        f"Q.3 Evaluate the role of invisible geometric micro-dots in printed sheet traceability ({canary}). (5 Marks) CO3",
+        f"Q.4 Specify offline backup encryption and table-count parity verification requirements ({canary}). (5 Marks) CO4",
     ]
 
 

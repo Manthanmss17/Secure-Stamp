@@ -52,29 +52,26 @@ mkdir pilot_runtime -Force | Out-Null
 .\.venv\Scripts\python.exe scripts\generate_pilot_env.py `
   --out pilot_runtime\.env.pilot `
   --certs-dir pilot_runtime\certs `
-  --san-dns localhost `
-  --san-ip 127.0.0.1
+  --san "localhost,127.0.0.1" `
+  --cors-origin "https://localhost,http://localhost:5173,http://127.0.0.1:5173"
 ```
 
-`generate_pilot_env.py` creates high-entropy random secrets (`SESSION_TOKEN_SECRET`, `JOB_SIGNING_KEY`, `AUDIT_SIGNING_KEY`, `FINGERPRINT_HMAC_SECRET`, `POSTGRES_PASSWORD`), refuses to overwrite existing files or `.env`, writes **no** user account passwords to disk, and prints **zero** secret values.
+`generate_pilot_env.py` creates high-entropy random secrets (`SESSION_TOKEN_SECRET`, `JOB_SIGNING_KEY`, `AUDIT_SIGNING_KEY`, `FINGERPRINT_HMAC_SECRET`, `POSTGRES_PASSWORD`), writes `DATABASE_URL`, `SUPABASE_URL=`, `SUPABASE_SERVICE_KEY=`, `CORS_ALLOWED_ORIGINS`, and `TRUSTED_PROXY_IPS`, refuses to overwrite existing files or `.env`, writes **no** user account passwords to disk, and prints **zero** secret values.
 
-Append non-secret Docker Compose variables needed to boot `deploy/docker-compose.yml` for the local pilot:
+Append `INSTITUTE_ADMIN_USER` and `INSTITUTE_ADMIN_PASSWORD` needed to bootstrap `pilot-ia` on first Compose boot (delete the `INSTITUTE_ADMIN_PASSWORD=` line once `pilot_bootstrap_accounts.py` rotates it):
 
 ```powershell
 # Prompt once in memory (never write password into git-tracked files)
 $IA_PASS = Read-Host "Enter temporary bootstrap password for pilot-ia (min 12 chars, avoid 'pilot' and username)"
 @"
-DATABASE_URL=postgresql://securestamp:$((Select-String '^POSTGRES_PASSWORD=' pilot_runtime\.env.pilot).Line.Split('=',2)[1])@postgres:5432/securestamp
-CORS_ALLOWED_ORIGINS=https://localhost,http://localhost:5173,http://127.0.0.1:5173
-TRUSTED_PROXY_IPS=172.16.0.0/12,127.0.0.1/32
-SUPABASE_URL=
-SUPABASE_SERVICE_KEY=
 INSTITUTE_ADMIN_USER=pilot-ia
 INSTITUTE_ADMIN_PASSWORD=$IA_PASS
 "@ | Add-Content -Path pilot_runtime\.env.pilot -Encoding UTF8
 ```
 
-Create an untracked Compose override `pilot_runtime/docker-compose.pilot.yml` so `nginx` mounts the throwaway TLS cert/key without modifying git-tracked `deploy/docker-compose.yml`. Because Compose resolves relative volume paths against the **first** `-f` file's parent directory (`deploy/`), cert paths use `../pilot_runtime/certs/...`:
+Create an untracked Compose override `pilot_runtime/docker-compose.pilot.yml` so:
+- `nginx` mounts `../pilot_runtime/certs/...` (relative to `deploy/docker-compose.yml`, the first `-f` file!), and
+- in Single-PC pilot mode, `postgres` binds loopback `127.0.0.1:5432` cleanly via `edge` bridge so native Windows `station_agent` shares the live Postgres database (keep `postgres` inaccessible from external LAN!):
 
 ```powershell
 @"
@@ -83,9 +80,15 @@ services:
     volumes:
       - ../pilot_runtime/certs/securestamp.crt:/etc/ssl/certs/securestamp.crt:ro
       - ../pilot_runtime/certs/securestamp.key:/etc/ssl/private/securestamp.key:ro
+  postgres:
+    networks:
+      - internal
+      - edge
+    ports:
+      - "127.0.0.1:5432:5432"
   api:
     environment:
-      # Dummy-pilot single/two-PC mode without an external Supabase service key
+      # Dummy-pilot single-PC mode without an external Supabase service key
       CLOUD_SYNC_MODE: local_postgres
 "@ | Set-Content -Path pilot_runtime\docker-compose.pilot.yml -Encoding UTF8
 ```
@@ -168,13 +171,22 @@ Web builds (`VITE_TARGET=web`) exclude the Print Operator portal chunk at build 
 
 ### 5A. Start Native Station Agent (`127.0.0.1:8001`)
 
+> Note: `station_agent` does not make outbound HTTP requests to the Cloud API — instead, the Desktop frontend passes a cloud-signed UTC timestamp (`GET /api/v1/health/time`) to `station_agent` (`GET /api/v1/operator/readiness`), while `station_agent` itself connects to Postgres (`127.0.0.1:5432`) and shares `SESSION_TOKEN_SECRET`, `JOB_SIGNING_KEY`, `AUDIT_SIGNING_KEY`, and `FINGERPRINT_HMAC_SECRET` from `pilot_runtime/.env.pilot`. Complete Section 6 (`generate`) first or point `SECURESTAMP_STATION_KEYSTORE` at `pilot_runtime\station_STA-PILOT-01\sta-pilot-01_mlkem_keystore.json`.
+
 ```powershell
+Get-Content pilot_runtime\.env.pilot | ForEach-Object {
+  if ($_ -match '^([^#=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($matches[1].Trim(), $matches[2].Trim(), 'Process') }
+}
+$env:DATABASE_URL = "postgresql://securestamp:$($env:POSTGRES_PASSWORD)@127.0.0.1:5432/securestamp"
 $env:SECURESTAMP_ENV = "test"   # Use only on non-exam dummy pilot if oqs.dll is absent on Windows
-$env:CORS_ALLOWED_ORIGINS = "http://localhost:5173,https://localhost,tauri://localhost"
+$env:CORS_ALLOWED_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,https://localhost,tauri://localhost"
+$env:SECURESTAMP_STATION_KEYSTORE = "D:\secure-stamp2\pilot_runtime\station_STA-PILOT-01\sta-pilot-01_mlkem_keystore.json"
+$env:SSL_CERT_FILE = "D:\secure-stamp2\pilot_runtime\certs\securestamp.crt"
+$env:REQUESTS_CA_BUNDLE = $env:SSL_CERT_FILE
 .\.venv\Scripts\python.exe -m uvicorn station_agent.api:station_app --host 127.0.0.1 --port 8001
 ```
 
-Liveness check: `Invoke-WebRequest http://127.0.0.1:8001/api/v1/operator/printers` returns `401` (route exists, auth enforced — note `station_app` does not mount `/api/v1/health/live`).
+Liveness check: `Invoke-WebRequest http://127.0.0.1:8001/api/v1/operator/printers` returns `401` (route exists, auth enforced — note `station_app` does not mount `/api/v1/health/live`, and authenticated `/operator/printers` takes ~50 s on Windows while enumerating WSD/USB hardware).
 
 ### 5B. Run Desktop App (or Verified Fallback)
 
@@ -198,7 +210,10 @@ Liveness check: `Invoke-WebRequest http://127.0.0.1:8001/api/v1/operator/printer
 
 ---
 
-## 6. Station Key Generation, Enrollment & Two-Person Approval
+## 6. Station Key Generation, Enrollment & Two-Person Approval (Run BEFORE Teacher Vaulting)
+
+> **Critical Ordering:** A station must reach `ACTIVE` **before** the teacher calls `/api/v1/confirm-vault` — questions are only encapsulated to stations that are `ACTIVE` at vaulting time.  
+> **Passphrase Rule:** When `generate` asks for a key-wrapping passphrase, enter **`pilot-operator-1`'s password**, because `/preflight` and `/print` unlock the local ML-KEM keystore using the Print Operator's confirmed password.
 
 There is **no** browser UI screen for station key generation; run `scripts/pilot_station_keys.py` directly on the station PC. Private keys stay local and encrypted outside the repo (`pilot_runtime/station_STA-PILOT-01/`).
 
@@ -270,13 +285,13 @@ Record the printed **SHA-256 fingerprint** (`sha256` of the ML-KEM-768 public ke
 
 1. **Cloud PC (PC-1):**
    - Generate TLS cert with PC-1's LAN IP in the SAN:
-     `python scripts/generate_pilot_env.py --out pilot_runtime/.env.pilot --certs-dir pilot_runtime/certs --san-dns localhost --san-ip 192.168.1.50` (replace with PC-1 LAN IP).
-   - Set `CORS_ALLOWED_ORIGINS=https://192.168.1.50,tauri://localhost,http://localhost:5173` in `pilot_runtime/.env.pilot`.
+     `python scripts/generate_pilot_env.py --out pilot_runtime/.env.pilot --certs-dir pilot_runtime/certs --san "localhost,192.168.1.50" --cors-origin "https://192.168.1.50,tauri://localhost,http://127.0.0.1:5173"` (replace with PC-1 LAN IP).
+   - Set `CORS_ALLOWED_ORIGINS=https://192.168.1.50,tauri://localhost,http://127.0.0.1:5173` in `pilot_runtime/.env.pilot`.
    - Allow inbound TCP `443` on PC-1 Windows Firewall (`New-NetFirewallRule -DisplayName "SecureStamp Pilot HTTPS" -Direction Inbound -Protocol TCP -LocalPort 443 -Action Allow`).
-   - Do **not** expose Postgres `5432`, Redis `6379`, or uvicorn `8000` externally (Compose keeps them on internal Docker networks).
+   - Because native `station_agent` reads print jobs and ciphertext rows directly from the DB backend, Two-PC deployments must either point both Cloud API and PC-2's `station_agent` at a shared staging **Supabase/Postgres TLS** endpoint (never expose unencrypted Postgres `5432` directly on an untrusted LAN).
 2. **Print Station PC (PC-2):**
    - Copy **only** `pilot_runtime/certs/securestamp.crt` (public cert — **never** `securestamp.key` or `.env.pilot`) to PC-2 and trust it: `certutil -addstore -user Root securestamp.crt`.
-   - Run `station_agent.api:station_app` bound strictly to `127.0.0.1:8001` on PC-2.
+   - Run `station_agent.api:station_app` bound strictly to `127.0.0.1:8001` on PC-2 (configured with its local `SECURESTAMP_STATION_KEYSTORE` and shared cloud DB/keys).
    - Launch the Desktop App pointing `VITE_API_URL=https://192.168.1.50` and `VITE_STATION_AGENT_URL=http://127.0.0.1:8001`.
    - Run Sections 6–7 from PC-2 and verify Wireshark sees TLS-encrypted traffic to PC-1 `:443` only.
 
@@ -314,3 +329,6 @@ Remove the temporary trusted root certificate from your Windows user store if no
 | `400 Invalid blueprint payload` on `/api/v1/save-blueprint` | Simplified custom JSON did not satisfy `pattern_schema.normalize_blueprint_payload` | Copy a preset structure from `/api/v1/blueprints/presets` (or `pattern_schema.get_system_presets()[0]`) with `is_system_preset: false` |
 | `404 Not Found` probing `station_app` `/api/v1/health/live` | `station_agent/api.py` mounts only the 10 `/api/v1/operator/*` routes | Probe `GET http://127.0.0.1:8001/api/v1/operator/printers` (expect `401` unauthenticated) |
 | `FATAL (B1.1): liboqs runtime library missing` natively on Windows | `oqs.dll` is not compiled on host Windows | Use Docker image for API (`liboqs` built in); on native dummy-paper pilot only, set `$env:SECURESTAMP_ENV="test"` or build `oqs.dll` per [`docs/RUNBOOK.md`](RUNBOOK.md#L82-L130) |
+| `PoolTimeout: couldn't get a connection after 3.00 sec` on native `station_agent` | `deploy/docker-compose.yml` places `postgres` on `internal: true`, blocking host port publishing | Add `networks: [internal, edge]` + `ports: ["127.0.0.1:5432:5432"]` in `pilot_runtime/docker-compose.pilot.yml` and pass matching env secrets to Terminal 2 |
+| `GET /api/v1/operator/printers` times out under `< 30s` client timeout | `list_available_printers()` probes each of 6 Windows printers sequentially (~50.5 s measured) | Wait up to 60–90 s on initial `/operator/printers` call |
+| `401 Invalid operator password confirmation` on `/preflight` or `/print` | Station keystore passphrase differed from `pilot-operator-1` password | Always wrap station keys with `pilot-operator-1`'s password |
