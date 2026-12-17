@@ -262,11 +262,19 @@ def _validate_and_unwrap_operator_job(
             raise HTTPException(status_code=401, detail="Invalid password: unable to unwrap ML-KEM-768 private key.")
         return job, sk_buf
 
+    from station_agent import station_session as _st_sess
+    ram_entry = _st_sess.copy_unlocked_mlkem_sk_for_operator(
+        operator["username"],
+        station_id=(station_id or operator.get("station_id") or None),
+    )
+    if ram_entry is not None:
+        return job, ram_entry[1]
+
     ks_path = _resolve_station_keystore_path()
     if not ks_path:
         raise HTTPException(
             status_code=400,
-            detail="Print station secret key is held locally on the station; enroll and unwrap station key before printing.",
+            detail="Print station secret key is locked or not configured locally; open 'Set Up This Station' / Unlock before printing.",
         )
     try:
         from station_agent import station_keystore as _sk_store

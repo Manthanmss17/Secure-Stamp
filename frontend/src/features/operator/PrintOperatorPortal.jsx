@@ -3,6 +3,17 @@ import toast from 'react-hot-toast';
 import { api } from '../../shared/api';
 import { LivePrintConsoleLazy as LivePrintConsole } from '../lazyPortals';
 import { TestPaperPreviewModal } from '../../shared/ui/PaperPreviewHelpers';
+import StationSetupWizard from './StationSetupWizard';
+import PrinterSetupHelper from './PrinterSetupHelper';
+
+const READINESS_HELP = {
+  ram: 'Ensures sufficient free physical RAM so exam decryption never swaps plaintext to SSD pagefile.',
+  background_apps: 'Blocks screen capture, remote desktop, OBS/Teams/AnyDesk, and heavy browsers before printing.',
+  workspace: 'Enforces single-display focus with no hidden secondary Virtual Desktops or overlays.',
+  clock_sync: 'Verifies station clock skew against the signed cloud time challenge so expired jobs cannot run.',
+  printer_hardware: 'Requires direct USB or static Standard TCP/IP port with "Print directly to printer" ON and "Keep printed documents" OFF.',
+  secret_custody: 'Confirms no private key files sit inside the repo and the local keystore is valid.',
+};
 
 export default function PrintOperatorPortal({ user, serverOnline, onLogout }) {
   const [jobs, setJobs] = useState([]);
@@ -33,6 +44,8 @@ export default function PrintOperatorPortal({ user, serverOnline, onLogout }) {
   const [confirmPaperTray, setConfirmPaperTray] = useState(false);
   const [confirmTonerLevel, setConfirmTonerLevel] = useState(false);
   const [confirmMultiMonitor, setConfirmMultiMonitor] = useState(false);
+  const [operatorTab, setOperatorTab] = useState('jobs'); // 'jobs' | 'station_setup' | 'printer_helper'
+  const [stationLocalInfo, setStationLocalInfo] = useState(null);
   const enteredFullscreenRef = React.useRef(false);
   const opPreviewUrlRef = React.useRef('');
 
@@ -88,6 +101,29 @@ export default function PrintOperatorPortal({ user, serverOnline, onLogout }) {
       setPrintersLoading(false);
     }
   }, [serverOnline]);
+
+  const fetchLocalStationStatus = useCallback(async () => {
+    try {
+      const info = await api.getStationLocalInfo();
+      setStationLocalInfo(info);
+    } catch {
+      // Ignore when station agent is starting up
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchLocalStationStatus();
+  }, [fetchLocalStationStatus]);
+
+  const handleQuickLockStation = async () => {
+    try {
+      await api.lockStationSession();
+      toast.success('Station locked — secret keys wiped from station RAM.');
+      await fetchLocalStationStatus();
+    } catch (err) {
+      toast.error(err.message || 'Failed locking station');
+    }
+  };
 
   const fetchJobs = useCallback(async () => {
     setLoading(true);
@@ -583,6 +619,14 @@ export default function PrintOperatorPortal({ user, serverOnline, onLogout }) {
                         </span>
                       </div>
                       <div style={{ fontSize: 11.5, color: '#475569', marginTop: 3 }}>{chk.summary}</div>
+                      {READINESS_HELP[chk.id] && (
+                        <div style={{ fontSize: 10.5, color: '#64748B', marginTop: 2 }}>{READINESS_HELP[chk.id]}</div>
+                      )}
+                      {chk.status === 'BLOCK' && chk.remediation && (
+                        <div style={{ fontSize: 11, fontWeight: 700, color: '#991B1B', background: '#FEF2F2', borderRadius: 6, padding: '4px 8px', marginTop: 4 }}>
+                          Fix: {chk.remediation}
+                        </div>
+                      )}
 
                       {chk.id === 'paper_tray' && needsPaperConfirm && (
                         <label style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, fontSize: 11.5, fontWeight: 700, color: '#1E40AF', cursor: 'pointer' }}>
@@ -853,7 +897,37 @@ export default function PrintOperatorPortal({ user, serverOnline, onLogout }) {
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => setOperatorTab('station_setup')}
+            style={{
+              background: stationLocalInfo?.unlocked ? 'rgba(16,185,129,0.2)' : 'rgba(245,158,11,0.2)',
+              color: stationLocalInfo?.unlocked ? '#6EE7B7' : '#FDE68A',
+              border: `1px solid ${stationLocalInfo?.unlocked ? 'rgba(16,185,129,0.45)' : 'rgba(245,158,11,0.45)'}`,
+              padding: '7px 12px',
+              borderRadius: 10,
+              fontSize: 12,
+              fontWeight: 800,
+            }}
+          >
+            {stationLocalInfo?.unlocked
+              ? `🔓 ${stationLocalInfo.station_id} Unlocked`
+              : stationLocalInfo?.station_configured
+              ? `🔒 ${stationLocalInfo.station_id} Locked`
+              : '⚙️ Set Up Station'}
+          </button>
+          {stationLocalInfo?.unlocked && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={handleQuickLockStation}
+              style={{ background: 'rgba(239,68,68,0.22)', color: '#FECACA', border: '1px solid rgba(239,68,68,0.45)', padding: '7px 12px', borderRadius: 10, fontSize: 12, fontWeight: 800 }}
+            >
+              🔒 Lock
+            </button>
+          )}
           <span className={`badge ${serverOnline ? 'badge-online' : 'badge-offline'}`}>
             <span className="pulse-dot" />
             {serverOnline ? 'QUEUE ONLINE' : 'OFFLINE'}
@@ -877,6 +951,56 @@ export default function PrintOperatorPortal({ user, serverOnline, onLogout }) {
           </button>
         </div>
       </div>
+
+      {/* Operator Sub-Navigation Tabs */}
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+        {[
+          { id: 'jobs', label: `📋 Assigned Print Jobs (${jobs.length})` },
+          { id: 'station_setup', label: '🔑 Set Up & Unlock This Station' },
+          { id: 'printer_helper', label: '🖨️ Printer Setup Helper' },
+        ].map(tab => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => {
+              setOperatorTab(tab.id);
+              if (tab.id === 'printer_helper') fetchPrinters();
+              if (tab.id === 'station_setup') fetchLocalStationStatus();
+            }}
+            style={{
+              padding: '8px 16px',
+              borderRadius: 10,
+              fontSize: 13,
+              fontWeight: 800,
+              cursor: 'pointer',
+              border: operatorTab === tab.id ? '1.5px solid #2563EB' : '1px solid #CBD5E1',
+              background: operatorTab === tab.id ? '#EFF6FF' : '#FFFFFF',
+              color: operatorTab === tab.id ? '#1D4ED8' : '#334155',
+            }}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {operatorTab === 'station_setup' && (
+        <StationSetupWizard
+          user={user}
+          serverOnline={serverOnline}
+          onStationStateChange={setStationLocalInfo}
+        />
+      )}
+
+      {operatorTab === 'printer_helper' && (
+        <PrinterSetupHelper
+          printers={printers}
+          loading={printersLoading}
+          onRefresh={fetchPrinters}
+        />
+      )}
+
+      {operatorTab === 'jobs' && (
+        <>
 
       {/* Zero-Trust Notice */}
       <div style={{
@@ -1074,6 +1198,8 @@ export default function PrintOperatorPortal({ user, serverOnline, onLogout }) {
             );
           })}
         </div>
+      )}
+        </>
       )}
     </div>
   );

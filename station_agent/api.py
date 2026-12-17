@@ -62,6 +62,7 @@ from backend.app.core.auth import (
     _extract_operator_token,
     _record_consumed_refresh_jti,
     _record_login_failure,
+    _resolve_client_ip,
     _set_auth_cookies,
     create_operator_token,
     create_role_token,
@@ -169,6 +170,122 @@ from station_agent.print_worker import (
 )
 
 router = APIRouter()
+
+
+def _assert_loopback_station_request(request: Request) -> None:
+    """Strictly require local loopback socket and reject forwarded/remote clients."""
+    if request.headers.get("X-Forwarded-For") or request.headers.get("Forwarded"):
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: Proxied requests are disallowed for local station key operations.",
+        )
+    client_ip = _resolve_client_ip(request)
+    if client_ip not in ("127.0.0.1", "::1"):
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: Station key setup and RAM session operations require local loopback (127.0.0.1 / ::1).",
+        )
+
+
+@router.get("/api/v1/operator/station/local-info")
+def get_station_local_info(
+    request: Request,
+    operator: Dict[str, Any] = Depends(require_operator_auth_only),
+):
+    """Return local station public identity metadata and lock/idle state (never secrets)."""
+    from station_agent import station_session as _st_sess
+
+    _assert_loopback_station_request(request)
+    return _st_sess.get_local_station_info(operator["username"])
+
+
+@router.post("/api/v1/operator/station/setup")
+def setup_station_local_keys(
+    req: StationLocalSetupRequest,
+    request: Request,
+    operator: Dict[str, Any] = Depends(require_operator_auth_only),
+):
+    """Generate wrapped ML-KEM-768 + Ed25519 station keys locally outside repo."""
+    from station_agent import station_session as _st_sess
+    import audit_log as _al
+
+    _assert_loopback_station_request(request)
+    auth_op = str(operator["username"] or "").strip().lower()
+    req_op = str(req.operator_username or auth_op).strip().lower()
+    if req_op != auth_op:
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: Can only generate station keys bound to the signed-in Print Operator.",
+        )
+    res = _st_sess.setup_local_station_keys(
+        station_id=req.station_id,
+        operator_username=auth_op,
+        passphrase=req.passphrase,
+        force=bool(req.force),
+    )
+    try:
+        _al.append_audit_event(
+            "STATION_KEYS_GENERATED_LOCAL",
+            {
+                "station_id": res["station_id"],
+                "key_id": res["key_id"],
+                "fingerprint_sha256": res["fingerprint_sha256"],
+                "operator": auth_op,
+            },
+        )
+    except Exception as audit_exc:
+        logger.warning("Audit warning on STATION_KEYS_GENERATED_LOCAL: %s", audit_exc)
+    return res
+
+
+@router.post("/api/v1/operator/station/unlock")
+def unlock_station_keystore_session(
+    req: StationUnlockRequest,
+    request: Request,
+    operator: Dict[str, Any] = Depends(require_operator_auth_only),
+):
+    """Decrypt station private keys into station RAM for the active operator session."""
+    from station_agent import station_session as _st_sess
+
+    _assert_loopback_station_request(request)
+    _check_login_rate_limit(request, f"station-unlock:{operator['username']}")
+    res = _st_sess.unlock_station_session(
+        operator_username=operator["username"],
+        passphrase=req.passphrase,
+        station_id=req.station_id,
+    )
+    _clear_login_failures(request, operator["username"])
+    return res
+
+
+@router.post("/api/v1/operator/station/lock")
+def lock_station_keystore_session(
+    request: Request,
+    _operator: Dict[str, Any] = Depends(require_operator_auth_only),
+):
+    """Explicitly zero-wipe station secret keys from station process RAM."""
+    from station_agent import station_session as _st_sess
+
+    _assert_loopback_station_request(request)
+    _st_sess.lock_station_session()
+    return {"status": "LOCKED", "unlocked": False}
+
+
+@router.post("/api/v1/operator/station/sign-assertion")
+def sign_station_assertion_session(
+    req: StationSignAssertionRequest,
+    request: Request,
+    operator: Dict[str, Any] = Depends(require_operator_auth_only),
+):
+    """Sign a cloud station-challenge nonce using the RAM-unlocked Ed25519 station identity key."""
+    from station_agent import station_session as _st_sess
+
+    _assert_loopback_station_request(request)
+    return _st_sess.sign_station_challenge_from_ram(
+        operator_username=operator["username"],
+        station_id=req.station_id,
+        nonce=req.nonce,
+    )
 
 
 @router.get("/api/v1/operator/printers")

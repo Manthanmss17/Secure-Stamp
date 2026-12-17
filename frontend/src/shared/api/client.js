@@ -189,6 +189,48 @@ const req = async (method, path, body = null, extraHeaders = {}, optsArg = {}) =
   return res.json();
 };
 
+const _getOperatorStationHeaders = __ENABLE_DESKTOP_OPERATOR__
+  ? async (tok) => {
+      try {
+        const infoRes = await fetch(`${STATION_BASE}/api/v1/operator/station/local-info`, {
+          headers: { ...(tok ? { Authorization: `Bearer ${tok}` } : {}) },
+        });
+        if (!infoRes.ok) return {};
+        const info = await infoRes.json();
+        if (!info?.station_configured || !info?.unlocked || !info?.station_id) {
+          return {};
+        }
+        const chRes = await fetch(`${BASE}/api/v1/operator/station-challenge`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+          },
+          body: JSON.stringify({ station_id: info.station_id }),
+        });
+        if (!chRes.ok) return {};
+        const chData = await chRes.json();
+        if (!chData?.nonce) return {};
+        const signRes = await fetch(`${STATION_BASE}/api/v1/operator/station/sign-assertion`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+          },
+          body: JSON.stringify({ station_id: info.station_id, nonce: chData.nonce }),
+        });
+        if (!signRes.ok) return {};
+        const signData = await signRes.json();
+        if (signData?.assertion_header) {
+          return { 'X-Station-Assertion': signData.assertion_header };
+        }
+      } catch {
+        // Fallback cleanly when station agent is offline or unlocked state unavailable
+      }
+      return {};
+    }
+  : async () => ({});
+
 export const api = {
   health:        ()      => req('GET',  '/api/v1/health'),
   getCloudHealth: ()     => req('GET',  '/api/v1/health'),
@@ -403,33 +445,110 @@ export const api = {
   },
   getOperatorJobs: async (token = null) => {
     const tok = token || getOperatorToken();
+    const stHeaders = await _getOperatorStationHeaders(tok);
     const res = await fetch(`${BASE}/api/v1/operator/jobs`, {
       headers: {
-        'Authorization': `Bearer ${tok}`
+        ...(tok ? { 'Authorization': `Bearer ${tok}` } : {}),
+        ...stHeaders,
       }
     });
     if (!res.ok) {
-      const err = await res.json().catch(() => ({ detail: res.statusText }));
-      throw new Error(err.detail || 'Failed to load operator print jobs');
+      await _throwMappedHttpError(res, 'Failed to load operator print jobs');
     }
     return res.json();
   },
   getOperatorPrinters: __ENABLE_DESKTOP_OPERATOR__
     ? async (token = null) => {
         const tok = token || getOperatorToken();
-        const res = await fetch(`${STATION_BASE}/api/v1/operator/printers`, {
-          headers: {
-            'Authorization': `Bearer ${tok}`
+        const stHeaders = await _getOperatorStationHeaders(tok);
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), 90000) : null;
+        try {
+          const res = await fetch(`${STATION_BASE}/api/v1/operator/printers`, {
+            headers: {
+              ...(tok ? { 'Authorization': `Bearer ${tok}` } : {}),
+              ...stHeaders,
+            },
+            ...(ctrl ? { signal: ctrl.signal } : {}),
+          });
+          if (!res.ok) {
+            await _throwMappedHttpError(res, 'Failed to load available Windows printers');
           }
-        });
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({ detail: res.statusText }));
-          throw new Error(err.detail || 'Failed to load available Windows printers');
+          return res.json();
+        } finally {
+          if (timer) clearTimeout(timer);
         }
-        return res.json();
       }
     : async () => {
         throw new Error('Station hardware APIs are excluded from web builds.');
+      },
+  getStationLocalInfo: __ENABLE_DESKTOP_OPERATOR__
+    ? async (token = null) => {
+        const tok = token || getOperatorToken();
+        const res = await fetch(`${STATION_BASE}/api/v1/operator/station/local-info`, {
+          headers: { ...(tok ? { Authorization: `Bearer ${tok}` } : {}) },
+        });
+        if (!res.ok) await _throwMappedHttpError(res, 'Failed reading local station status');
+        return res.json();
+      }
+    : async () => {
+        throw new Error('Station key setup is excluded from web builds.');
+      },
+  setupLocalStation: __ENABLE_DESKTOP_OPERATOR__
+    ? async ({ station_id, operator_username, passphrase, force = false }, token = null) => {
+        const tok = token || getOperatorToken();
+        const res = await fetch(`${STATION_BASE}/api/v1/operator/station/setup`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+          },
+          body: JSON.stringify({
+            station_id,
+            ...(operator_username ? { operator_username } : {}),
+            passphrase,
+            force: Boolean(force),
+          }),
+        });
+        if (!res.ok) await _throwMappedHttpError(res, 'Station key generation failed');
+        return res.json();
+      }
+    : async () => {
+        throw new Error('Station key setup is excluded from web builds.');
+      },
+  unlockStationSession: __ENABLE_DESKTOP_OPERATOR__
+    ? async ({ passphrase, station_id = null }, token = null) => {
+        const tok = token || getOperatorToken();
+        const res = await fetch(`${STATION_BASE}/api/v1/operator/station/unlock`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+          },
+          body: JSON.stringify({ passphrase, ...(station_id ? { station_id } : {}) }),
+        });
+        if (!res.ok) await _throwMappedHttpError(res, 'Station unlock failed');
+        return res.json();
+      }
+    : async () => {
+        throw new Error('Station key setup is excluded from web builds.');
+      },
+  lockStationSession: __ENABLE_DESKTOP_OPERATOR__
+    ? async (token = null) => {
+        const tok = token || getOperatorToken();
+        const res = await fetch(`${STATION_BASE}/api/v1/operator/station/lock`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+          },
+          body: JSON.stringify({}),
+        });
+        if (!res.ok) await _throwMappedHttpError(res, 'Station lock failed');
+        return res.json();
+      }
+    : async () => {
+        throw new Error('Station key setup is excluded from web builds.');
       },
   executeOperatorPrint: __ENABLE_DESKTOP_OPERATOR__
     ? async (
@@ -478,19 +597,40 @@ export const api = {
         token = null,
       ) => {
         const tok = token || getOperatorToken();
+        const stHeaders = await _getOperatorStationHeaders(tok);
         const params = new URLSearchParams();
         if (printerName) params.set('printer_name', printerName);
         params.set('required_sheets', String(Math.max(1, Number(requiredSheets) || 1)));
         params.set('expected_paper_size', String(expectedPaperSize || 'A4'));
         params.set('auto_clean_ram', autoCleanRam ? 'true' : 'false');
+
+        // Forward Ed25519-signed cloud server time payload for anti-rollback clock verification
+        try {
+          const nonceArr = new Uint8Array(12);
+          if (globalThis.crypto?.getRandomValues) {
+            globalThis.crypto.getRandomValues(nonceArr);
+          }
+          const clockNonce = Array.from(nonceArr).map(b => b.toString(16).padStart(2, '0')).join('') || `n-${Date.now()}`;
+          const tRes = await fetch(`${BASE}/api/v1/health/time?nonce=${encodeURIComponent(clockNonce)}`, {
+            headers: { ...(tok ? { Authorization: `Bearer ${tok}` } : {}) },
+          });
+          if (tRes.ok) {
+            const tPayload = await tRes.json();
+            params.set('server_time_payload_json', JSON.stringify(tPayload));
+            params.set('clock_expected_nonce', clockNonce);
+          }
+        } catch {
+          // Proceed to station_agent, which reports fail-closed clock status if required
+        }
+
         const res = await fetch(`${STATION_BASE}/api/v1/operator/readiness?${params.toString()}`, {
           headers: {
-            ...(tok ? { 'Authorization': `Bearer ${tok}` } : {})
+            ...(tok ? { 'Authorization': `Bearer ${tok}` } : {}),
+            ...stHeaders,
           }
         });
         if (!res.ok) {
-          const err = await res.json().catch(() => ({ detail: res.statusText }));
-          throw new Error(err.detail || 'Failed checking workstation & printer readiness');
+          await _throwMappedHttpError(res, 'Failed checking workstation & printer readiness');
         }
         return res.json();
       }
@@ -976,6 +1116,16 @@ export const api = {
     req('POST', `/api/v1/stations/${encodeURIComponent(stationId)}/revoke`, { reason, password }),
   logout: async () => {
     try {
+      if (__ENABLE_DESKTOP_OPERATOR__ && getOperatorToken()) {
+        await fetch(`${STATION_BASE}/api/v1/operator/station/lock`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${getOperatorToken()}`,
+          },
+          body: JSON.stringify({}),
+        }).catch(() => {});
+      }
       await req('POST', '/api/v1/auth/logout', {});
     } finally {
       setCoeToken('');

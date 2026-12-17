@@ -165,6 +165,23 @@ class StationChallengeRequest(BaseModel):
     station_id: str
 
 
+class StationLocalSetupRequest(BaseModel):
+    station_id: str
+    operator_username: Optional[str] = None
+    passphrase: str
+    force: bool = False
+
+
+class StationUnlockRequest(BaseModel):
+    passphrase: str
+    station_id: Optional[str] = None
+
+
+class StationSignAssertionRequest(BaseModel):
+    station_id: str
+    nonce: str
+
+
 class OperatorLoginRequest(BaseModel):
     username: str
     password: str
