@@ -864,9 +864,14 @@ export const api = {
   toggleEmergencyPrintFreeze: (enabled, password, reason) =>
     instReq('POST', '/api/v1/institute-admin/emergency-freeze', { enabled, password, reason }),
   listInstituteUsers: () => instReq('GET', '/api/v1/institute-admin/users'),
+  getAccountsReport: () => instReq('GET', '/api/v1/institute-admin/accounts-report'),
   provisionInstituteUser: (payload) => instReq('POST', '/api/v1/institute-admin/users', payload),
   updateInstituteUser: (username, payload) =>
     instReq('PATCH', `/api/v1/institute-admin/users/${encodeURIComponent(username)}`, payload),
+  resetInstituteUserPassword: (username, new_password) =>
+    instReq('POST', `/api/v1/institute-admin/users/${encodeURIComponent(username)}/reset-password`, { new_password }),
+  deletePilotUser: (username) =>
+    instReq('DELETE', `/api/v1/institute-admin/users/${encodeURIComponent(username)}`),
   forceLogoutInstituteUser: (username) =>
     instReq('POST', `/api/v1/institute-admin/users/${encodeURIComponent(username)}/force-logout`, {}),
   instituteReactivateOperator: (username, reason) =>
