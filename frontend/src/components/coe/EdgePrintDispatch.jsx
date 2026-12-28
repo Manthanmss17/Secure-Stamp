@@ -64,6 +64,7 @@ export default function EdgePrintDispatch({
   const [errorObj, setErrorObj] = useState(null);
 
   const [operators, setOperators] = useState([]);
+  const [stationCoverage, setStationCoverage] = useState(null);
   const [vaultTopics, setVaultTopics] = useState(['General', 'Data Mining & Analytics']);
   const [topicInventory, setTopicInventory] = useState({});
   const [overallVaultStock, setOverallVaultStock] = useState({ easy: 0, medium: 0, hard: 0 });
@@ -126,6 +127,32 @@ export default function EdgePrintDispatch({
   useEffect(() => {
     loadOperators();
   }, [loadOperators]);
+
+  useEffect(() => {
+    if (!serverOnline) return undefined;
+    let active = true;
+    api.getStationEnvelopeCoverage(jobSubject && jobSubject !== 'General' ? [jobSubject] : null)
+      .then(res => { if (active) setStationCoverage(res); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [serverOnline, jobSubject]);
+
+  const selectedOpCoverageIssue = useMemo(() => {
+    if (!stationCoverage || !effectiveOperator.trim()) return '';
+    const opLow = effectiveOperator.trim().toLowerCase();
+    const rows = (stationCoverage.stations || []).filter(s => String(s.operator_username || '').toLowerCase() === opLow);
+    if ((stationCoverage.active_station_count || 0) === 0 || (stationCoverage.total_envelope_questions || 0) === 0) {
+      return '';
+    }
+    if (rows.length === 0) {
+      return `Operator @${opLow} has no ACTIVE enrolled print station yet. Approve a station for this operator (and re-wrap existing questions if needed) before dispatching.`;
+    }
+    if (!rows.some(r => r.fully_covered)) {
+      const worst = rows[0];
+      return `Station ${worst.station_id} is missing encrypted envelopes for ${worst.missing_questions}/${worst.total_envelope_questions} question(s) in this subject. Run Option A re-wrap (${stationCoverage.rewrap_command}) first.`;
+    }
+    return '';
+  }, [stationCoverage, effectiveOperator]);
 
   // Load Vault Topics & Difficulty/ShortNote Stock
   useEffect(() => {
@@ -807,6 +834,11 @@ export default function EdgePrintDispatch({
                     </option>
                   ))}
                 </select>
+                {selectedOpCoverageIssue && (
+                  <div style={{ marginTop: 6, fontSize: 11.5, fontWeight: 700, color: '#991B1B', background: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: 8, padding: '6px 9px' }}>
+                    ⚠️ {selectedOpCoverageIssue}
+                  </div>
+                )}
               </div>
             </div>
 

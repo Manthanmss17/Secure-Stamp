@@ -23,6 +23,17 @@ class TestUploadPipelineAuditFixes(unittest.TestCase):
         self._iso_ctx = isolated_storage_context()
         self._iso_ctx.__enter__()
         server._ensure_rbac_sqlite_tables()
+        import base64
+        from encryption_engine import crypto_core as _cc
+        pk_bytes, sk_bytes = _cc.mlkem_keygen()
+        _cc.scrub_bytearray(sk_bytes)
+        server._db_enroll_station_pubkey(
+            station_id="sta-upload-test",
+            operator_username="op_upload",
+            mlkem_public_key_b64=base64.b64encode(pk_bytes).decode("ascii"),
+            enrolled_by="coe_test",
+            status="ACTIVE",
+        )
         server._db_upsert_institute_user({
             "username": "teacher_upload",
             "full_name": "Upload Teacher",

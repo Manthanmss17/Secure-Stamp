@@ -93,7 +93,12 @@ VAULT_DB_PATH = "./vault.db"
 
 
 def _load_recipient_public_keys(recipient_pks: Optional[Dict[str, bytes]] = None) -> Dict[str, bytes]:
-    """D1(B): Resolve active station public keys (Supabase print_stations -> keys/public_key.json fallback)."""
+    """
+    D1(B) fail-closed station key resolver:
+    Resolves ACTIVE station public keys from Supabase `print_stations` (when configured)
+    or local `print_stations`. Refuses to generate throwaway ephemeral keys so questions
+    can NEVER be encrypted into an unrecoverable vault.
+    """
     if recipient_pks:
         return {str(k).strip().lower(): bytes(v) for k, v in recipient_pks.items()}
 
@@ -118,7 +123,7 @@ def _load_recipient_public_keys(recipient_pks: Optional[Dict[str, bytes]] = None
             conn.row_factory = sqlite3.Row
             tbls = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             if "print_stations" in tbls:
-                for row in conn.execute("SELECT station_id, mlkem_public_key_b64 FROM print_stations WHERE status = 'ACTIVE'").fetchall():
+                for row in conn.execute("SELECT station_id, mlkem_public_key_b64 FROM print_stations WHERE UPPER(status) = 'ACTIVE'").fetchall():
                     sid = str(row["station_id"] or "").strip().lower()
                     if sid and row["mlkem_public_key_b64"]:
                         out[sid] = _cc._b64decode_strict(row["mlkem_public_key_b64"], _cc.MLKEM768_PK_LEN, f"station:{sid}")
@@ -126,7 +131,7 @@ def _load_recipient_public_keys(recipient_pks: Optional[Dict[str, bytes]] = None
         except Exception:
             pass
 
-    if not out:
+    if not out and os.environ.get("ALLOW_LEGACY_PUBLIC_KEY_FALLBACK", "").strip() == "1":
         pk_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keys", "public_key.json")
         if os.path.exists(pk_path):
             with open(pk_path, "r", encoding="utf-8") as fh:
@@ -136,9 +141,10 @@ def _load_recipient_public_keys(recipient_pks: Optional[Dict[str, bytes]] = None
                 out["default"] = _cc._b64decode_strict(pk_b64, _cc.MLKEM768_PK_LEN, "public_key")
 
     if not out:
-        pk_ephem, sk_ephem = _cc.mlkem_keygen()
-        _cc.scrub_bytearray(sk_ephem)
-        out["default"] = pk_ephem
+        raise RuntimeError(
+            "No ACTIVE print station is enrolled. Ask the Print Operator and two COE approvers "
+            "to enroll and activate at least one print station before encrypting or uploading questions."
+        )
     return out
 
 
@@ -1731,21 +1737,22 @@ def _sync_questions_to_supabase_detailed(questions_list: List[Dict[str, Any]], d
         except Exception:
             pass
 
-        if not recipient_pks:
+        if not recipient_pks and os.environ.get("ALLOW_LEGACY_PUBLIC_KEY_FALLBACK", "").strip() == "1":
             pk_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "keys", "public_key.json")
-            if not os.path.exists(pk_path):
-                msg = f"No enrolled D1(B) print_stations public keys and no ML-KEM public key at {pk_path}; cloud sync skipped."
-                print(f"  [☁️ SUPABASE] {msg}")
-                return 0, msg
+            if os.path.exists(pk_path):
+                with open(pk_path, "r", encoding="utf-8") as f:
+                    pk_meta = json.load(f)
+                pk_b64 = pk_meta.get("public_key") or pk_meta.get("pk")
+                if pk_b64:
+                    recipient_pks["default"] = _b64decode_strict(pk_b64, MLKEM768_PK_LEN, "public_key")
 
-            with open(pk_path, "r", encoding="utf-8") as f:
-                pk_meta = json.load(f)
-            pk_b64 = pk_meta.get("public_key") or pk_meta.get("pk")
-            if not pk_b64:
-                msg = f"Public key field missing in {pk_path}; cloud sync skipped."
-                print(f"  [☁️ SUPABASE] {msg}")
-                return 0, msg
-            recipient_pks["default"] = _b64decode_strict(pk_b64, MLKEM768_PK_LEN, "public_key")
+        if not recipient_pks:
+            msg = (
+                "No ACTIVE print station found in Supabase `print_stations`. "
+                "Activate at least one print station before syncing questions to cloud."
+            )
+            print(f"  [☁️ SUPABASE] {msg}")
+            return 0, msg
 
         def _build_records(start_qid: int) -> List[Dict[str, Any]]:
             recs = []

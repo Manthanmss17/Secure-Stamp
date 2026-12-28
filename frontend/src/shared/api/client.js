@@ -1094,6 +1094,14 @@ export const api = {
     instReq('POST', '/api/v1/institute-admin/subject-assignments/bulk', payload),
   getTeacherMySubjects: () =>
     req('GET', '/api/v1/teacher/my-subjects'),
+  getTeacherStationReadiness: () =>
+    req('GET', '/api/v1/teacher/station-readiness'),
+  getStationEnvelopeCoverage: (topics = null) => {
+    const qs = Array.isArray(topics) && topics.length > 0
+      ? `?topics=${encodeURIComponent(topics.join(','))}`
+      : (typeof topics === 'string' && topics.trim() ? `?topics=${encodeURIComponent(topics.trim())}` : '');
+    return req('GET', `/api/v1/stations/coverage${qs}`);
+  },
   getInstituteAuditLogs: (filters = {}) => {
     const params = new URLSearchParams();
     Object.entries(filters || {}).forEach(([k, v]) => {

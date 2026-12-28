@@ -133,6 +133,10 @@ from backend.app.repositories.academic_db import (
     sync_local_state_to_supabase,
 )
 from backend.app.schemas.requests import *  # noqa: F401,F403
+from backend.app.services.station_readiness import (
+    get_active_station_summary,
+    get_station_envelope_coverage,
+)
 from backend.app.services.vault_selection import (
     _authorize_test_paper_preview,
     _blind_vault_counts_summary,
@@ -303,7 +307,25 @@ def list_enrolled_stations(
     if _canonical_role(actor.get("role")) == "INSTITUTE_ADMIN":
         raise HTTPException(status_code=403, detail="Forbidden: Institute Admin cannot access print station cryptographic keys.")
     stations = _db_list_stations(active_only=active_only)
-    return {"status": "SUCCESS", "stations": stations, "count": len(stations)}
+    summary = get_active_station_summary()
+    return {
+        "status": "SUCCESS",
+        "stations": stations,
+        "count": len(stations),
+        "active_station_count": summary["active_station_count"],
+        "backup_station_recommended": summary["backup_station_recommended"],
+    }
+
+
+@router.get("/api/v1/admin/stations/coverage")
+@router.get("/api/v1/stations/coverage")
+def get_stations_envelope_coverage(
+    topics: Optional[str] = None,
+    _coe: Dict[str, Any] = Depends(require_coe),
+):
+    """COE-only route: Reports per-station D1(B) envelope coverage and Option A re-wrap status."""
+    topic_list = [t.strip() for t in (topics or "").split(",") if t.strip()] or None
+    return {"status": "SUCCESS", **get_station_envelope_coverage(topic_list)}
 
 
 @router.post("/api/v1/admin/stations/{station_id}/revoke")
@@ -328,5 +350,16 @@ def revoke_station_public_key(
         )
     except Exception as exc:
         logger.warning("Audit log warning on station revocation: %s", exc)
-    return {"status": "SUCCESS", "station": rev, "rewrap_required": True}
+    summary = get_active_station_summary()
+    return {
+        "status": "SUCCESS",
+        "station": rev,
+        "rewrap_required": True,
+        "active_station_count": summary["active_station_count"],
+        "backup_station_recommended": summary["backup_station_recommended"],
+        "message": (
+            f"Station '{station_id}' revoked. Run Option A re-wrap (`scripts/rotate_and_migrate_d1b.py`) "
+            "from a remaining healthy ACTIVE station to rotate old question keys out."
+        ),
+    }
 

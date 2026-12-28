@@ -133,6 +133,10 @@ from backend.app.repositories.academic_db import (
     sync_local_state_to_supabase,
 )
 from backend.app.schemas.requests import *  # noqa: F401,F403
+from backend.app.services.station_readiness import (
+    get_active_station_summary,
+    require_active_print_station,
+)
 from backend.app.services.vault_selection import (
     _authorize_test_paper_preview,
     _blind_vault_counts_summary,
@@ -155,6 +159,15 @@ from backend.app.services.vault_selection import (
 router = APIRouter()
 
 
+@router.get("/api/v1/teacher/station-readiness")
+def get_teacher_station_readiness(_rbac: Any = Depends(require_coe_or_teacher)):
+    """
+    Returns whether at least one ACTIVE print station exists so teachers may upload questions.
+    Exposes counts and booleans ONLY (never public keys, station IDs, or operator names).
+    """
+    return {"status": "SUCCESS", **get_active_station_summary()}
+
+
 @router.post("/api/v1/upload-paper")
 async def upload_paper(
     file: UploadFile = File(...),
@@ -163,6 +176,7 @@ async def upload_paper(
 ):
     """Upload custom exam paper (PDF or Image) and trigger AI OCR Ingestion."""
     import ingestion as ing
+    require_active_print_station()
 
     filename = file.filename or "uploaded_paper.png"
     ext = os.path.splitext(filename)[1].lower() or ".png"
@@ -211,6 +225,7 @@ def ingest_text_endpoint(
     """Direct Ingestion for written / pasted exam questions from the system."""
     import ingestion as ing
     _enforce_teacher_subject_scope(authorization, req.subject, req.teacher_username)
+    require_active_print_station()
     if not req.content or len(req.content.strip()) < 5:
         raise HTTPException(status_code=400, detail="Question content is too short.")
     
@@ -250,6 +265,7 @@ async def preview_questions_endpoint(
     """
     import ingestion as ing
     _enforce_teacher_subject_scope(authorization, req.subject, req.teacher_username)
+    require_active_print_station()
     if not req.content or len(req.content.strip()) < 5:
         raise HTTPException(status_code=400, detail="Question content is too short to preview.")
 
@@ -351,6 +367,7 @@ async def preview_upload_endpoint(
     Runs extraction in a threadpool so the main asyncio event loop stays 100% responsive for health checks.
     """
     _enforce_teacher_subject_scope(authorization, subject, teacher_username)
+    require_active_print_station()
     upload_list = []
     if files:
         upload_list.extend(files)
@@ -525,6 +542,7 @@ def confirm_vault_endpoint(
         else (req.author_name or actor.get("full_name") or "Faculty")
     )
     _enforce_teacher_subject_scope(authorization, req.subject, eff_author_id)
+    require_active_print_station()
 
     if not req.verified:
         raise HTTPException(

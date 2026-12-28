@@ -133,6 +133,7 @@ from backend.app.repositories.academic_db import (
     sync_local_state_to_supabase,
 )
 from backend.app.schemas.requests import *  # noqa: F401,F403
+from backend.app.services.station_readiness import assert_operator_station_can_print_topics
 from backend.app.services.vault_selection import (
     _authorize_test_paper_preview,
     _blind_vault_counts_summary,
@@ -380,6 +381,12 @@ def assign_print_job(
     if job.get("status") != "pending":
         raise HTTPException(status_code=409, detail=f"Cannot assign job '{job_id}': status is '{job.get('status')}'.")
 
+    matched_station_id = assert_operator_station_can_print_topics(
+        target_op,
+        job.get("topics") or [],
+        station_id=getattr(req, "station_id", None),
+    )
+
     signing_key = os.environ.get("JOB_SIGNING_KEY", "").strip()
     if not signing_key:
         raise HTTPException(status_code=500, detail="JOB_SIGNING_KEY environment variable is not configured.")
@@ -398,10 +405,7 @@ def assign_print_job(
         )
     except Exception as audit_exc:
         logger.warning("Best-effort audit/mirror write warning in coe_admin: %s", audit_exc)
-    return {"status": "SUCCESS", "job": updated_job}
-
-
-@router.get("/api/v1/papers/preview-status")
+    return {"status": "SUCCESS", "job": updated_job, "station_id": matched_station_id}
 def get_test_paper_preview_status(_coe: Dict[str, Any] = Depends(require_coe)):
     """COE-only route: Reports whether ALLOW_TEST_PAPER_PREVIEW=1 is enabled and lists unconsumed out/*.pdf jobs."""
     enabled = _is_test_paper_preview_enabled()
@@ -619,6 +623,13 @@ def create_signed_print_job(
         if resolved_total > 0:
             rt.validate_vault_stock_for_quota(quota, selected_topics)
 
+        # Verify target operator's ACTIVE station holds D1(B) envelopes for all selected questions
+        matched_station_id = assert_operator_station_can_print_topics(
+            eff_operator,
+            selected_topics or ([str(print_job_payload.get("subject"))] if print_job_payload.get("subject") else []),
+            station_id=getattr(req, "station_id", None) or print_job_payload.get("station_id"),
+        )
+
         # Build default sections matching quota if caller omitted sections
         if not sections and resolved_total > 0:
             base_topic = selected_topics[0] if selected_topics else str(print_job_payload.get("subject") or "General")
@@ -697,6 +708,12 @@ def create_signed_print_job(
         )
 
     queue_topics = selected_topics or [str(print_job_payload.get("subject") or "General")]
+    if resolved_total == 0:
+        matched_station_id = assert_operator_station_can_print_topics(
+            eff_operator,
+            queue_topics,
+            station_id=getattr(req, "station_id", None) or print_job_payload.get("station_id"),
+        )
     queue_params: Dict[str, Any] = {
         "job_id": print_job_payload.get("job_id"),
         "exam_title": eff_exam_title,
@@ -728,6 +745,7 @@ def create_signed_print_job(
         "status": "SUCCESS",
         "queued": True,
         "job_id": queue_job["job_id"],
+        "station_id": matched_station_id,
         "job": queue_job,
         "message": f"Print job {queue_job['job_id']} signed and queued for {eff_operator}.",
     }

@@ -26,6 +26,23 @@ export default function IngestionTab({
   const [scopeRestricted, setScopeRestricted] = useState(Boolean(teacherUser?.restrictedScope));
   const [scopeLoading, setScopeLoading] = useState(false);
   const [deptScopeFilter, setDeptScopeFilter] = useState('ALL');
+  // Fail-closed active print station readiness (blocks uploads when 0 active stations exist)
+  const [stationReadiness, setStationReadiness] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    if (!serverOnline) return undefined;
+    api.getTeacherStationReadiness()
+      .then(res => {
+        if (active && res) setStationReadiness(res);
+      })
+      .catch(() => {
+        // Leave null if unauthenticated / offline so backend remains final gate
+      });
+    return () => { active = false; };
+  }, [serverOnline, teacherUser]);
+
+  const noActiveStationBlocked = Boolean(stationReadiness && stationReadiness.uploads_allowed === false);
 
   useEffect(() => {
     let active = true;
@@ -1286,6 +1303,56 @@ export default function IngestionTab({
 
       {wizardError && <ApiErrorAlert error={wizardError} onDismiss={() => setWizardError(null)} />}
 
+      {noActiveStationBlocked && (
+        <div
+          role="alert"
+          style={{
+            background: '#FEF2F2',
+            border: '1.5px solid #FCA5A5',
+            borderRadius: 12,
+            padding: '12px 16px',
+            color: '#991B1B',
+            fontSize: 13,
+            fontWeight: 700,
+            marginBottom: 12,
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 10,
+            flexWrap: 'wrap',
+          }}
+        >
+          <span>
+            🚫 {stationReadiness?.message || 'No print station is active yet. Ask the Print Operator and two COE approvers to activate a print station before uploading questions.'}
+          </span>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={() => api.getTeacherStationReadiness().then(res => setStationReadiness(res)).catch(() => {})}
+            style={{ fontSize: 12, fontWeight: 700, border: '1px solid #FCA5A5', borderRadius: 8, padding: '5px 10px', color: '#991B1B' }}
+          >
+            ↻ Re-Check
+          </button>
+        </div>
+      )}
+
+      {!noActiveStationBlocked && stationReadiness?.backup_station_recommended && (
+        <div
+          style={{
+            background: '#FFFBEB',
+            border: '1px solid #FCD34D',
+            borderRadius: 10,
+            padding: '8px 14px',
+            color: '#92400E',
+            fontSize: 12,
+            fontWeight: 600,
+            marginBottom: 10,
+          }}
+        >
+          💡 <strong>Tip:</strong> Only 1 print station is active. Recommending a second backup print station so exams can still print and be re-wrapped if one PC fails.
+        </div>
+      )}
+
       {/* ── STEP 1: TEACHER QUESTION AUTHORING & POOL (BENTO 2-COLUMN) ── */}
       {wizardStep === 1 && (
         <div style={{
@@ -2264,7 +2331,7 @@ export default function IngestionTab({
 
             {/* PRIMARY ACTION BUTTON */}
             <button
-              className={`btn btn-primary w-full ${previewLoading || running ? 'btn-disabled' : ''}`}
+              className={`btn btn-primary w-full ${previewLoading || running || noActiveStationBlocked ? 'btn-disabled' : ''}`}
               style={{
                 padding: '14px 20px',
                 fontSize: 14.5,
@@ -2273,9 +2340,12 @@ export default function IngestionTab({
                 boxShadow: '0 4px 14px rgba(30, 64, 175, 0.25)'
               }}
               onClick={openLastGlimpsePreview}
-              disabled={previewLoading || running}
+              disabled={previewLoading || running || noActiveStationBlocked}
+              title={noActiveStationBlocked ? 'Activate at least one print station before uploading questions.' : undefined}
             >
-              {previewLoading
+              {noActiveStationBlocked
+                ? '🚫 Blocked — No Active Print Station'
+                : previewLoading
                 ? '↻  Extracting Questions & Checking Spelling...'
                 : '⚡ Extract & Review Questions — Proceed to Step 2 →'}
             </button>
@@ -3750,12 +3820,16 @@ export default function IngestionTab({
               </button>
               <button
                 type="button"
-                className={`btn btn-primary ${!verifiedChecked || running || unresolvedDupCount > 0 ? 'btn-disabled' : ''}`}
-                disabled={!verifiedChecked || running || unresolvedDupCount > 0}
+                className={`btn btn-primary ${!verifiedChecked || running || unresolvedDupCount > 0 || noActiveStationBlocked ? 'btn-disabled' : ''}`}
+                disabled={!verifiedChecked || running || unresolvedDupCount > 0 || noActiveStationBlocked}
                 onClick={handleConfirmAndVault}
                 style={{ padding: '12px 24px', fontSize: 14, fontWeight: 800 }}
               >
-                {running ? '🔒 Encrypting into Blind Vault...' : '🔒 Confirm & Vault Questions (Zero-Knowledge) →'}
+                {noActiveStationBlocked
+                  ? '🚫 Blocked — No Active Print Station'
+                  : running
+                  ? '🔒 Encrypting into Blind Vault...'
+                  : '🔒 Confirm & Vault Questions (Zero-Knowledge) →'}
               </button>
             </div>
           </div>

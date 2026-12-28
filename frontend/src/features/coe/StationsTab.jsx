@@ -31,6 +31,7 @@ function fmtDate(iso) {
 export default function StationsTab({ currentUser, serverOnline, addLog }) {
   const [stations, setStations] = useState([]);
   const [operators, setOperators] = useState([]);
+  const [coverage, setCoverage] = useState(null);
   const [loading, setLoading] = useState(true);
   const [errorObj, setErrorObj] = useState(null);
 
@@ -63,12 +64,14 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
     setLoading(true);
     setErrorObj(null);
     try {
-      const [stRes, opRes] = await Promise.all([
+      const [stRes, opRes, covRes] = await Promise.all([
         api.listStations(false),
         api.listOperators().catch(() => ({ operators: [] })),
+        api.getStationEnvelopeCoverage().catch(() => null),
       ]);
       setStations(stRes?.stations || []);
       setOperators((opRes?.operators || []).filter(o => o.active));
+      setCoverage(covRes);
     } catch (err) {
       setErrorObj(normalizeThrownError(err));
     } finally {
@@ -268,6 +271,40 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
       </div>
 
       {errorObj && <ApiErrorAlert error={errorObj} onDismiss={() => setErrorObj(null)} />}
+
+      {coverage?.backup_station_recommended && (
+        <div style={{
+          background: '#FFFBEB',
+          border: '1px solid #FCD34D',
+          borderRadius: 12,
+          padding: '10px 14px',
+          fontSize: 12.5,
+          color: '#92400E',
+        }}>
+          💡 <strong>Recommended Rule — Add a Backup Station:</strong> Only <strong>1</strong> print station is currently active. Enroll and approve a second healthy station so exams can still print and old keys can be re-wrapped if one PC fails or is replaced.
+        </div>
+      )}
+
+      {coverage?.needs_rewrap && (
+        <div style={{
+          background: '#FEF2F2',
+          border: '1.5px solid #FCA5A5',
+          borderRadius: 12,
+          padding: '12px 16px',
+          fontSize: 12.5,
+          color: '#991B1B',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 6,
+        }}>
+          <div>
+            <strong>⚠️ Option A Re-Wrap Needed:</strong> One or more newly activated stations are missing encrypted envelopes for older questions. Run this command from an already-authorized ACTIVE station PC to re-wrap existing questions for all active stations:
+          </div>
+          <code className="mono" style={{ fontSize: 11, background: '#FFFFFF', border: '1px solid #FECACA', borderRadius: 6, padding: '6px 8px', wordBreak: 'break-all' }}>
+            {coverage.rewrap_command}
+          </code>
+        </div>
+      )}
 
       {/* ── SECTION A: PROPOSE NEW STATION PUBLIC KEY ── */}
       <form
@@ -600,6 +637,7 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
             {registryStations.map((st) => {
               const upperStatus = String(st.status || '').toUpperCase();
               const meta = STATUS_BADGE[upperStatus] || { tone: 'neutral', label: upperStatus };
+              const covRow = (coverage?.stations || []).find(c => String(c.station_id).toLowerCase() === String(st.station_id).toLowerCase());
               return (
                 <div
                   key={st.station_id}
@@ -616,6 +654,14 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <strong className="mono" style={{ fontSize: 13.5 }}>{st.station_id}</strong>
                       <StatusPill tone={meta.tone} label={meta.label} />
+                      {covRow && covRow.total_envelope_questions > 0 && (
+                        <StatusPill
+                          tone={covRow.fully_covered ? 'success' : 'warning'}
+                          label={covRow.fully_covered
+                            ? `Envelopes: ${covRow.covered_questions}/${covRow.total_envelope_questions}`
+                            : `Missing ${covRow.missing_questions}/${covRow.total_envelope_questions} (Re-wrap)`}
+                        />
+                      )}
                       <span style={{ fontSize: 12, color: '#475569' }}>@{st.operator_username}</span>
                       <span className="mono" style={{ fontSize: 11, color: '#64748B' }}>Key ID: {st.key_id}</span>
                     </div>

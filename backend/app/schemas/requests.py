@@ -111,6 +111,7 @@ class CreatePrintJobRequest(BaseModel):
     operator_note: Optional[str] = ""
     assigned_operator: Optional[str] = None
     operator_id: Optional[str] = None
+    station_id: Optional[str] = None
     print_job: Optional[Dict[str, Any]] = None
     difficulty_quota: Optional[Dict[str, int]] = None
     easy_pct: Optional[float] = None
@@ -263,6 +264,7 @@ class ReactivateOperatorRequest(BaseModel):
 
 class AssignPrintJobRequest(BaseModel):
     assigned_operator: str
+    station_id: Optional[str] = None
 
 
 class ForensicPurgeChallengeRequest(BaseModel):
