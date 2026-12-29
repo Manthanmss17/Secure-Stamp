@@ -161,7 +161,7 @@ def _deserialize_print_job(row: Dict[str, Any]) -> Dict[str, Any]:
         "assigned_operator": str(row.get("assigned_operator") or ""),
         "status": str(row.get("status") or "pending"),
         "signature": str(row.get("signature") or ""),
-        "created_at": str(row.get("created_at") or ""),
+        "created_at": _job_spec_mod._canonicalize_iso_timestamp(str(row.get("created_at") or "")),
         "completed_at": row.get("completed_at"),
     }
     lock_raw = row.get("selected_qids_lock")
@@ -177,9 +177,9 @@ def _deserialize_print_job(row: Dict[str, Any]) -> Dict[str, Any]:
     if row.get("provisioned_by"):
         job_dict["provisioned_by"] = str(row["provisioned_by"]).strip()
     if row.get("not_before"):
-        job_dict["not_before"] = str(row["not_before"]).strip()
+        job_dict["not_before"] = _job_spec_mod._canonicalize_iso_timestamp(str(row["not_before"]).strip())
     if row.get("exp"):
-        job_dict["exp"] = str(row["exp"]).strip()
+        job_dict["exp"] = _job_spec_mod._canonicalize_iso_timestamp(str(row["exp"]).strip())
     if row.get("signature_alg"):
         job_dict["signature_alg"] = str(row["signature_alg"]).strip()
     if isinstance(bp_raw, dict):

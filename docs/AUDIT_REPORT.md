@@ -24,7 +24,7 @@
 <!-- BEGIN:report_metrics -->
 - **Generated Metrics (`scripts/report_metrics.py`):**
   - **Routes (`verify_route_auth.py`):** `147` total (`cloud=132`, `station=15`).
-  - **Offline Test Suite (`tests/`):** `170` discovered (`158` executed offline, `12` env-gated skips: 9 Postgres `DATABASE_URL`, 2 Docker `SECURESTAMP_CONTAINER_IMAGE`, 1 Nginx `SECURESTAMP_TEST_NGINX`).
+  - **Offline Test Suite (`tests/`):** `171` discovered (`159` executed offline, `12` env-gated skips: 9 Postgres `DATABASE_URL`, 2 Docker `SECURESTAMP_CONTAINER_IMAGE`, 1 Nginx `SECURESTAMP_TEST_NGINX`).
   - **Dependencies & Lockfiles:** `requirements.txt` `25/25` pinned (`==`); `requirements.lock.txt` `72` packages / `1903` `--hash=sha256:` entries; `frontend/package-lock.json` `71/71` packages with `integrity`.
   - **Largest Runtime Modules (LOC):** `station_agent/paper_builder.py` (2508), `ingestion.py` (1995), `forensics/geometric_extractor.py` (1849), `station_agent/printer_health.py` (1589), `backend/app/repositories/users_db.py` (1542).
   - **Largest `backend/` Modules (LOC):** max `backend/app/repositories/users_db.py` (`1542` lines); top 5: `backend/app/repositories/users_db.py` (1542), `backend/app/repositories/jobs_blueprints_db.py` (1237), `backend/app/api/v1/institute_admin.py` (1101), `backend/app/core/auth.py` (1076), `backend/app/api/v1/coe.py` (1015).

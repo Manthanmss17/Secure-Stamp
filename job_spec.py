@@ -119,6 +119,25 @@ def compute_job_hmac(job_dict: Dict[str, Any], signing_key: str) -> str:
     return sig.hex()
 
 
+_SIGNED_TIMESTAMP_FIELDS = ("created_at", "exp", "not_before")
+
+
+def _canonicalize_iso_timestamp(val: Any) -> Any:
+    """Restore UTC ISO-8601 format (e.g. Postgres TIMESTAMPTZ stripping trailing microsecond zeros or using 'Z')."""
+    if not isinstance(val, str):
+        return val
+    s = val.strip()
+    if not s:
+        return s
+    try:
+        dt = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.astimezone(datetime.timezone.utc).isoformat()
+    except ValueError:
+        return s
+
+
 def verify_job_hmac(
     job_dict: Dict[str, Any],
     signing_key: str = "",
@@ -191,6 +210,22 @@ def verify_job_hmac(
             pub_key.verify(sig_bytes, canonical_bytes)
             return True
         except InvalidSignature:
+            # Handle Postgres/Supabase TIMESTAMPTZ stripping trailing microsecond zeros (e.g. .317990 -> .31799)
+            norm_payload = dict(payload)
+            changed = False
+            for ts_key in _SIGNED_TIMESTAMP_FIELDS:
+                if ts_key in norm_payload:
+                    norm_val = _canonicalize_iso_timestamp(norm_payload[ts_key])
+                    if norm_val != norm_payload[ts_key]:
+                        norm_payload[ts_key] = norm_val
+                        changed = True
+            if changed:
+                norm_bytes = json.dumps(norm_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                try:
+                    pub_key.verify(sig_bytes, norm_bytes)
+                    return True
+                except InvalidSignature:
+                    return False
             return False
     return False
 

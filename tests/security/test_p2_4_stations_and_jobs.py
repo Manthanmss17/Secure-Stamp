@@ -303,6 +303,40 @@ class TestP24StationsAndJobs(unittest.TestCase):
         nginx_conf = (REPO_ROOT / "deploy" / "nginx.conf").read_text(encoding="utf-8")
         self.assertIn("approve|reject|revoke", nginx_conf)
 
+    def test_verify_job_hmac_handles_postgres_stripped_trailing_zero_timestamp(self):
+        signing_key = TEST_SECRETS["JOB_SIGNING_KEY"]
+        job = job_spec.create_signed_queue_job(
+            {
+                "job_id": "JOB-TS-NORM-1",
+                "exam_title": "Timestamp Canonicalization Test",
+                "topics": ["Crypto"],
+                "total_questions": 2,
+                "difficulty_quota": {"easy": 1, "medium": 1, "hard": 0},
+                "copies": 1,
+                "operator_note": "",
+                "assigned_operator": "op_ts",
+            },
+            signing_key=signing_key,
+            user_id="coe_ts",
+        )
+        job["created_at"] = "2026-12-29T08:35:45.317990+00:00"
+        job["not_before"] = "2026-12-29T08:35:45.317990+00:00"
+        job["exp"] = "2026-12-30T08:35:45.317990+00:00"
+        job["signature"] = job_spec.compute_job_hmac(job, signing_key)
+        self.assertTrue(job_spec.verify_job_hmac(job, signing_key))
+
+        # Simulate Postgres/Supabase stripping trailing zeros and returning 'Z'
+        pg_job = dict(job)
+        pg_job["created_at"] = "2026-12-29T08:35:45.31799+00:00"
+        pg_job["not_before"] = "2026-12-29T08:35:45.31799Z"
+        pg_job["exp"] = "2026-12-30T08:35:45.31799+00:00"
+        self.assertTrue(job_spec.verify_job_hmac(pg_job, signing_key))
+
+        # Tampering with even 1 microsecond digit must still fail immediately
+        tampered = dict(pg_job)
+        tampered["created_at"] = "2026-12-29T08:35:45.317991+00:00"
+        self.assertFalse(job_spec.verify_job_hmac(tampered, signing_key))
+
 
 if __name__ == "__main__":
     unittest.main()
