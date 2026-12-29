@@ -91,6 +91,15 @@ export function mapHttpError(status, payload = {}, opts = {}) {
   }
 
   if (status === 409) {
+    if (low.includes('already logged in')) {
+      return new ApiError({
+        status: 409,
+        code: 'CONCURRENT_SESSION',
+        detail: rawDetail,
+        userMessage: 'This account is already logged in on another device.',
+        nextStep: 'Log out from the other device first, or ask the Institute Admin to click Force Logout.',
+      });
+    }
     return new ApiError({
       status: 409,
       code: 'CONFLICT',

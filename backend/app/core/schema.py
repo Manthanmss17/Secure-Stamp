@@ -465,6 +465,21 @@ def _ensure_rbac_sqlite_tables_unlocked(*, is_postgres: bool = False) -> None:
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS active_sessions (
+                username TEXT PRIMARY KEY,
+                jti TEXT NOT NULL,
+                family_id TEXT NOT NULL DEFAULT '',
+                role TEXT NOT NULL DEFAULT '',
+                client_ip TEXT NOT NULL DEFAULT '',
+                user_agent TEXT NOT NULL DEFAULT '',
+                logged_in_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS station_challenges (
                 nonce TEXT PRIMARY KEY,
                 station_id TEXT NOT NULL,

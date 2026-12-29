@@ -599,6 +599,232 @@ def _verify_csrf_origin_and_token(request: Request, *, used_cookie: bool) -> Non
             raise HTTPException(status_code=403, detail="CSRF token missing or invalid.")
 
 
+def _parse_utc_iso(ts_str: str) -> Optional[datetime.datetime]:
+    raw = str(ts_str or "").strip()
+    if not raw:
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.astimezone(datetime.timezone.utc)
+    except ValueError:
+        return None
+
+
+def get_active_session(username: str) -> Optional[Dict[str, Any]]:
+    """Return active non-expired session metadata for `username` (pruning expired rows)."""
+    uname = (username or "").strip().lower()
+    if not uname:
+        return None
+    _ensure_rbac_sqlite_tables()
+    now_dt = datetime.datetime.now(datetime.timezone.utc)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute(
+            "SELECT * FROM active_sessions WHERE username = ?",
+            (uname,),
+        ).fetchone()
+        if row is None:
+            return None
+        exp_dt = _parse_utc_iso(str(row["expires_at"] or ""))
+        if exp_dt is not None and exp_dt <= now_dt:
+            conn.execute("DELETE FROM active_sessions WHERE username = ?", (uname,))
+            conn.commit()
+            return None
+        return dict(row)
+    except DB_OPERATIONAL_ERRORS:
+        return None
+    finally:
+        conn.close()
+
+
+def assert_no_concurrent_session(
+    username: str,
+    request: Optional[Request],
+    role: str = "",
+) -> None:
+    """Fail closed with HTTP 409 if `username` already holds an active non-expired session on another device."""
+    existing = get_active_session(username)
+    if existing is None:
+        return
+    uname = (username or "").strip().lower()
+    attempted_ip = _resolve_client_ip(request) or "unknown"
+    since_str = str(existing.get("logged_in_at") or "")[:19].replace("T", " ")
+    active_ip = str(existing.get("client_ip") or "unknown")
+    try:
+        _audit_log_mod.append_audit_event(
+            "CONCURRENT_LOGIN_BLOCKED",
+            {
+                "username": uname,
+                "role": _canonical_role(role or existing.get("role") or ""),
+                "attempted_ip": attempted_ip,
+                "active_since": existing.get("logged_in_at"),
+                "active_ip": active_ip,
+            },
+        )
+    except Exception as exc:
+        logger.warning("Audit append failed for CONCURRENT_LOGIN_BLOCKED (%s): %s", uname, exc)
+    raise HTTPException(
+        status_code=409,
+        detail=(
+            f"Account '@{uname}' is already logged in on another device "
+            f"(active since {since_str} UTC from {active_ip}). "
+            "Log out from the other device first, or ask the Institute Admin to use Force Logout."
+        ),
+    )
+
+
+def register_active_session(
+    username: str,
+    token: str,
+    *,
+    role: str = "",
+    request: Optional[Request] = None,
+) -> None:
+    """Record the single active session for `username` from a newly minted JWT."""
+    uname = (username or "").strip().lower()
+    if not uname or not token:
+        return
+    claims = decode_role_token(token)
+    jti = str(claims.get("jti") or "")
+    family_id = str(claims.get("family_id") or "")
+    exp_ts = float(claims.get("exp") or (time.time() + 43200))
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    exp_iso = datetime.datetime.fromtimestamp(exp_ts, tz=datetime.timezone.utc).isoformat()
+    client_ip = _resolve_client_ip(request) or "unknown"
+    user_agent = str((request.headers.get("User-Agent") if request is not None else "") or "")[:180]
+    canon_role = _canonical_role(role or claims.get("role") or "")
+    _ensure_rbac_sqlite_tables()
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
+    try:
+        conn.execute(
+            """
+            INSERT INTO active_sessions (
+                username, jti, family_id, role, client_ip, user_agent, logged_in_at, last_seen_at, expires_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(username) DO UPDATE SET
+                jti = excluded.jti,
+                family_id = excluded.family_id,
+                role = excluded.role,
+                client_ip = excluded.client_ip,
+                user_agent = excluded.user_agent,
+                logged_in_at = excluded.logged_in_at,
+                last_seen_at = excluded.last_seen_at,
+                expires_at = excluded.expires_at
+            """,
+            (uname, jti, family_id, canon_role, client_ip, user_agent, now_iso, now_iso, exp_iso),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def rotate_active_session(username: str, new_token: str) -> None:
+    """Update the active session's JTI/expiry during token refresh."""
+    uname = (username or "").strip().lower()
+    if not uname or not new_token:
+        return
+    claims = decode_role_token(new_token)
+    jti = str(claims.get("jti") or "")
+    family_id = str(claims.get("family_id") or "")
+    exp_ts = float(claims.get("exp") or (time.time() + 43200))
+    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    exp_iso = datetime.datetime.fromtimestamp(exp_ts, tz=datetime.timezone.utc).isoformat()
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
+    try:
+        conn.execute(
+            "UPDATE active_sessions SET jti = ?, family_id = ?, last_seen_at = ?, expires_at = ? WHERE username = ?",
+            (jti, family_id, now_iso, exp_iso, uname),
+        )
+        conn.commit()
+    except DB_OPERATIONAL_ERRORS:
+        pass
+    finally:
+        conn.close()
+
+
+def clear_active_session(username: str) -> None:
+    """Release the active session lock for `username` (logout, force-logout, password change/reset, deactivate)."""
+    uname = (username or "").strip().lower()
+    if not uname:
+        return
+    _ensure_rbac_sqlite_tables()
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
+    try:
+        conn.execute("DELETE FROM active_sessions WHERE username = ?", (uname,))
+        conn.commit()
+    except DB_OPERATIONAL_ERRORS:
+        pass
+    finally:
+        conn.close()
+
+
+def list_active_sessions() -> List[Dict[str, Any]]:
+    """List all currently active non-expired sessions (never exposes JTI/tokens)."""
+    _ensure_rbac_sqlite_tables()
+    now_dt = datetime.datetime.now(datetime.timezone.utc)
+    conn = connect_sqlite(rt.VAULT_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    active: List[Dict[str, Any]] = []
+    expired_users: List[str] = []
+    try:
+        for r in conn.execute("SELECT username, role, client_ip, user_agent, logged_in_at, last_seen_at, expires_at FROM active_sessions ORDER BY last_seen_at DESC").fetchall():
+            exp_dt = _parse_utc_iso(str(r["expires_at"] or ""))
+            if exp_dt is not None and exp_dt <= now_dt:
+                expired_users.append(str(r["username"]))
+                continue
+            active.append({
+                "username": str(r["username"]),
+                "role": str(r["role"] or ""),
+                "client_ip": str(r["client_ip"] or "unknown"),
+                "user_agent": str(r["user_agent"] or ""),
+                "logged_in_at": str(r["logged_in_at"] or ""),
+                "last_seen_at": str(r["last_seen_at"] or ""),
+                "expires_at": str(r["expires_at"] or ""),
+            })
+        if expired_users:
+            for eu in expired_users:
+                conn.execute("DELETE FROM active_sessions WHERE username = ?", (eu,))
+            conn.commit()
+        return active
+    except DB_OPERATIONAL_ERRORS:
+        return []
+    finally:
+        conn.close()
+
+
+def _verify_active_session_jti(username: str, jti: str) -> None:
+    """Enforce that if an active session row is tracked for `username`, this JWT's JTI matches it."""
+    uname = (username or "").strip().lower()
+    if not uname:
+        return
+    sess = get_active_session(uname)
+    if sess is None:
+        return
+    if jti and str(sess.get("jti") or "") and not hmac.compare_digest(str(sess["jti"]), str(jti)):
+        raise HTTPException(
+            status_code=401,
+            detail="Your session is no longer active because another session replaced or ended it. Please log in again.",
+        )
+    # Throttled last_seen_at heartbeat update (at most once per 60s)
+    last_dt = _parse_utc_iso(str(sess.get("last_seen_at") or ""))
+    now_dt = datetime.datetime.now(datetime.timezone.utc)
+    if last_dt is None or (now_dt - last_dt).total_seconds() >= 60:
+        conn = connect_sqlite(rt.VAULT_DB_PATH)
+        try:
+            conn.execute(
+                "UPDATE active_sessions SET last_seen_at = ? WHERE username = ? AND jti = ?",
+                (now_dt.isoformat(), uname, str(sess.get("jti") or "")),
+            )
+            conn.commit()
+        except DB_OPERATIONAL_ERRORS:
+            pass
+        finally:
+            conn.close()
+
+
 def _is_jti_revoked_or_consumed(jti: str, family_id: Optional[str] = None) -> bool:
     clean_jti = (jti or "").strip()
     if not clean_jti:
@@ -740,6 +966,7 @@ def _enforce_role_guard(
         )
 
     uname = str(claims.get("username") or "").strip().lower()
+    _verify_active_session_jti(uname, jti_val)
     if canon_role == "PRINT_OPERATOR":
         op = rt.db_get_operator(uname)
         if not op or not op.get("active", False):

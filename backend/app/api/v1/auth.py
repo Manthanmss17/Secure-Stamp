@@ -69,12 +69,15 @@ from backend.app.core.auth import (
     _set_auth_cookies,
     _validate_user_access_window,
     _verify_csrf_origin_and_token,
+    assert_no_concurrent_session,
+    clear_active_session,
     create_operator_token,
     create_role_token,
     create_station_identity_token,
     decode_role_token,
     hash_operator_password,
     needs_password_rehash,
+    register_active_session,
     require_authenticated_actor,
     require_coe,
     require_coe_or_teacher,
@@ -82,6 +85,7 @@ from backend.app.core.auth import (
     require_operator,
     require_operator_auth_only,
     require_station_approver,
+    rotate_active_session,
     validate_account_password,
     verify_admin_localhost,
     verify_operator_password,
@@ -198,12 +202,14 @@ def governance_portal_login(req: InstituteAuthLoginRequest, request: Request, re
                 raise HTTPException(status_code=403, detail="Account is deactivated. Institute Admin reactivation required.")
             if req.expected_role and _canonical_role(req.expected_role) != "PRINT_OPERATOR":
                 raise HTTPException(status_code=403, detail="Role mismatch for this portal.")
+            assert_no_concurrent_session(uname, request, role="PRINT_OPERATOR")
             _clear_login_failures(request, uname)
             _db_record_user_login(uname)
             if needs_password_rehash(op_hash):
                 _db_rehash_user_password(uname, req.password, update_operator=True, update_institute_user=False)
             op_tok_ver = int(op.get("token_version") or 1)
             tok = create_operator_token(uname, op.get("full_name", uname), token_version=op_tok_ver)
+            register_active_session(uname, tok, role="PRINT_OPERATOR", request=request)
             _set_auth_cookies(response, tok, request=request)
             return {
                 "status": "SUCCESS",
@@ -228,9 +234,6 @@ def governance_portal_login(req: InstituteAuthLoginRequest, request: Request, re
         raise HTTPException(status_code=403, detail=f"Account role '{canon_role}' cannot sign in as '{req.expected_role}'.")
 
     _validate_user_access_window(u_row, token_claims=None)
-    _clear_login_failures(request, uname)
-    _db_record_user_login(uname)
-
     token_role = "operator" if canon_role == "PRINT_OPERATOR" else canon_role
     if canon_role == "PRINT_OPERATOR":
         op = rt.db_get_operator(uname)
@@ -238,6 +241,10 @@ def governance_portal_login(req: InstituteAuthLoginRequest, request: Request, re
             raise HTTPException(status_code=403, detail="Print Operator account is locked/deactivated. Institute Admin reactivation required.")
     else:
         op = None
+
+    assert_no_concurrent_session(uname, request, role=canon_role)
+    _clear_login_failures(request, uname)
+    _db_record_user_login(uname)
 
     if needs_password_rehash(stored_hash):
         _db_rehash_user_password(
@@ -253,6 +260,7 @@ def governance_portal_login(req: InstituteAuthLoginRequest, request: Request, re
         full_name=u_row.get("full_name", uname),
         token_version=int(u_row.get("token_version") or 1),
     )
+    register_active_session(uname, token, role=canon_role, request=request)
     _set_auth_cookies(response, token, request=request)
     try:
         _al.append_audit_event(
@@ -299,6 +307,7 @@ def refresh_authenticated_session(
         token_version=tok_ver,
         family_id=family_id,
     )
+    rotate_active_session(uname, new_tok)
     _set_auth_cookies(response, new_tok, request=request)
     return {
         "status": "SUCCESS",
@@ -327,6 +336,7 @@ def logout_authenticated_session(
             claims = decode_role_token(tok)
             uname = str(claims.get("username") or "").strip().lower()
             _record_consumed_refresh_jti(str(claims.get("jti") or ""), uname, str(claims.get("family_id") or ""))
+            clear_active_session(uname)
             if claims.get("family_id"):
                 _revoke_refresh_family_on_reuse(uname, str(claims.get("family_id")))
             else:
@@ -367,6 +377,7 @@ def change_authenticated_password(
 
     new_hash = hash_operator_password(req.new_password)
     new_ver = _db_change_user_password(uname, new_hash)
+    clear_active_session(uname)
     claims = actor.get("_claims") or {}
     if claims.get("jti"):
         _record_consumed_refresh_jti(str(claims["jti"]), uname, str(claims.get("family_id") or ""))
@@ -395,13 +406,14 @@ def operator_login(req: OperatorLoginRequest, request: Request, response: Respon
     if not verify_operator_password(req.password or "", stored_hash):
         _record_login_failure(request, uname)
         raise HTTPException(status_code=401, detail="Invalid operator username or password.")
-    _clear_login_failures(request, uname)
-    _db_record_user_login(uname)
     u_row = _db_get_institute_user(uname)
     tok_ver = int(op.get("token_version") or 1)
     if u_row is not None:
         _validate_user_access_window(u_row, token_claims=None)
         tok_ver = max(tok_ver, int(u_row.get("token_version") or 1))
+    assert_no_concurrent_session(uname, request, role="PRINT_OPERATOR")
+    _clear_login_failures(request, uname)
+    _db_record_user_login(uname)
     must_change = bool(op.get("must_change_password")) or bool((u_row or {}).get("must_change_password"))
     if needs_password_rehash(stored_hash):
         _db_rehash_user_password(
@@ -411,6 +423,7 @@ def operator_login(req: OperatorLoginRequest, request: Request, response: Respon
             update_institute_user=(u_row is not None),
         )
     token = create_operator_token(op["username"], op.get("full_name", op["username"]), token_version=tok_ver)
+    register_active_session(uname, token, role="PRINT_OPERATOR", request=request)
     _set_auth_cookies(response, token, request=request)
     return {
         "status": "SUCCESS",

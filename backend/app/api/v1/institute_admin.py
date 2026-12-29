@@ -63,11 +63,13 @@ from backend.app.core.auth import (
     _record_consumed_refresh_jti,
     _record_login_failure,
     _set_auth_cookies,
+    clear_active_session,
     create_operator_token,
     create_role_token,
     create_station_identity_token,
     decode_role_token,
     hash_operator_password,
+    list_active_sessions,
     needs_password_rehash,
     require_authenticated_actor,
     require_coe,
@@ -414,6 +416,8 @@ def update_governance_user(
         updated_payload["token_version"] = int(updated_payload.get("token_version") or 1) + 1
 
     saved = _db_upsert_institute_user(updated_payload)
+    if req.is_active is False:
+        clear_active_session(uname)
     try:
         _al.append_audit_event(
             "USER_UPDATED_BY_INSTITUTE_ADMIN",
@@ -464,6 +468,13 @@ def delete_pilot_governance_user(
     return {"status": "SUCCESS", **res}
 
 
+@router.get("/api/v1/institute-admin/sessions")
+def list_governance_active_sessions(_admin: Dict[str, Any] = Depends(require_institute_admin)):
+    """Institute Admin route: View all currently active user sessions (IP, device, login time; never tokens)."""
+    sessions = list_active_sessions()
+    return {"status": "SUCCESS", "sessions": sessions, "count": len(sessions)}
+
+
 @router.post("/api/v1/institute-admin/users/{username}/force-logout")
 def force_logout_governance_user(
     username: str,
@@ -492,6 +503,7 @@ def force_logout_governance_user(
     new_ver = int(existing.get("token_version") or 1) + 1
     existing["token_version"] = new_ver
     saved = _db_upsert_institute_user(existing)
+    clear_active_session(uname)
     try:
         _al.append_audit_event(
             "USER_FORCE_LOGGED_OUT",
@@ -520,6 +532,7 @@ def reset_governance_user_password(
     validate_account_password(req.new_password, username=uname)
     new_hash = hash_operator_password(req.new_password)
     new_ver = _db_change_user_password(uname, new_hash, must_change_password=True)
+    clear_active_session(uname)
     try:
         _al.append_audit_event(
             "USER_PASSWORD_RESET_BY_INSTITUTE_ADMIN",

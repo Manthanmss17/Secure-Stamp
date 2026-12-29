@@ -47,6 +47,7 @@ _TABLE_PRIMARY_KEYS: Dict[str, Tuple[str, ...]] = {
     "print_stations": ("station_id",),
     "revoked_session_jtis": ("jti",),
     "revoked_refresh_families": ("family_id",),
+    "active_sessions": ("username",),
     "server_time_nonces": ("nonce",),
     "forensic_purge_challenges": ("challenge_id",),
     "consumed_test_previews": ("job_id",),
