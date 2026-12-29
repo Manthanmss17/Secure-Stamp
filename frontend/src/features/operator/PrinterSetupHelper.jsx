@@ -1,4 +1,5 @@
 import React from 'react';
+import { Printer, RefreshCw } from 'lucide-react';
 import { StatusPill } from '../../shared/ui/FeedbackUi';
 
 export default function PrinterSetupHelper({ printers = [], loading = false, onRefresh }) {
@@ -6,20 +7,21 @@ export default function PrinterSetupHelper({ printers = [], loading = false, onR
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div style={{
         background: '#FFFFFF',
-        border: '1px solid #E2E8F0',
-        borderRadius: 16,
+        border: '1px solid var(--rule)',
+        borderRadius: 6,
         padding: '18px 20px',
         display: 'flex',
         flexDirection: 'column',
-        gap: 10,
+        gap: 12,
       }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: 15.5, fontWeight: 800, color: '#0F172A' }}>
-              🖨️ Windows Printer &amp; Spooler Security Helper
+            <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, fontFamily: 'var(--font-display)', color: 'var(--ink)', display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+              <Printer size={17} strokeWidth={1.75} aria-hidden="true" />
+              <span>Windows Printer &amp; Spooler Security Helper</span>
             </h3>
-            <div style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
-              Inspects local Windows queues returned by <code>station_agent</code> and explains exact steps to satisfy <code>docs/PRINTER_SECURITY.md</code>.
+            <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
+              Inspects local Windows queues returned by <code className="docket-mono">station_agent</code> and explains exact steps to satisfy <code className="docket-mono">docs/PRINTER_SECURITY.md</code>.
             </div>
           </div>
           <button
@@ -27,13 +29,14 @@ export default function PrinterSetupHelper({ printers = [], loading = false, onR
             className="btn btn-ghost"
             onClick={onRefresh}
             disabled={loading}
-            style={{ fontSize: 12, fontWeight: 700, padding: '7px 12px', border: '1px solid #CBD5E1', borderRadius: 8 }}
+            style={{ fontSize: 12, fontWeight: 700, padding: '7px 12px', border: '1px solid var(--field-border)', borderRadius: 4 }}
           >
-            {loading ? 'Scanning Windows Queues (up to 90s)...' : '↻ Scan Windows Printers'}
+            <RefreshCw size={13} strokeWidth={1.75} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
+            <span>{loading ? 'Scanning Windows Queues (up to 90s)...' : 'Scan Windows Printers'}</span>
           </button>
         </div>
 
-        <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 12, padding: '12px 14px', fontSize: 12, color: '#334155', lineHeight: 1.55 }}>
+        <div style={{ background: 'var(--paper-elevated)', border: '1px solid var(--rule)', borderRadius: 4, padding: '12px 14px', fontSize: 12, color: 'var(--ink)', lineHeight: 1.55 }}>
           <strong>Mandatory Exam-Cell Windows Queue Settings:</strong>
           <ol style={{ margin: '6px 0 0 18px', padding: 0 }}>
             <li>Open <strong>Bluetooth &amp; devices → Printers &amp; scanners → Printer properties → Ports</strong>: bind to Direct <code>USB001</code> or a static <strong>Standard TCP/IP Port</strong> (never <code>WSD</code> or a shared <code>\\server\printer</code> UNC queue).</li>
@@ -66,9 +69,9 @@ export default function PrinterSetupHelper({ printers = [], loading = false, onR
                 <div
                   key={p.name}
                   style={{
-                    border: `1.5px solid ${issues.length > 0 ? '#FCD34D' : '#A7F3D0'}`,
-                    background: issues.length > 0 ? '#FFFBEB' : '#F0FDF4',
-                    borderRadius: 12,
+                    border: `1.5px solid ${issues.length > 0 ? 'var(--warning)' : 'var(--success)'}`,
+                    background: issues.length > 0 ? 'var(--warning-tint)' : 'var(--success-tint)',
+                    borderRadius: 4,
                     padding: '12px 14px',
                     display: 'flex',
                     flexDirection: 'column',

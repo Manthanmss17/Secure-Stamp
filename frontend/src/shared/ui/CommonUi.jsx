@@ -1,15 +1,9 @@
 import React, { useRef, useEffect } from 'react';
+import { UiIcon } from '../../components/UiIcon';
 
-export const Icon = ({ name, size = 18, className = '' }) => {
-  const icons = {
-    shield: '🛡️', key: '🔑', lock: '🔒', camera: '📷', printer: '🖨️',
-    chip: '💾', server: '🌐', fire: '🔥', clock: '⏰', database: '🗄️',
-    bolt: '⚡', check: '✅', cross: '❌', warning: '⚠️', eye: '👁️',
-    usb: '🔌', spin: '↻', wave: '〰️', trash: '🗑️', cpu: '🔬',
-    noise: '📡', paper: '📄', zap: '⚡', scan: '🔎',
-  };
-  return <span className={className} style={{ fontSize: size }}>{icons[name] || '●'}</span>;
-};
+export const Icon = ({ name, size = 18, className = '' }) => (
+  <UiIcon name={name} size={size} className={className} />
+);
 
 // ── HELPERS ───────────────────────────────────────────────────────────────────
 export const now = () => new Date().toLocaleTimeString('en-US', { hour12: false });

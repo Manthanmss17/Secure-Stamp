@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { FlaskConical, ListChecks, Users } from 'lucide-react';
 import { api } from '../api';
 
 export default function PilotModeBanner({
@@ -31,22 +32,23 @@ export default function PilotModeBanner({
     <div
       role="status"
       style={{
-        background: 'linear-gradient(90deg, #FEF3C7 0%, #FFFBEB 100%)',
-        border: '1.5px solid #F59E0B',
-        borderRadius: 12,
-        padding: '10px 16px',
+        background: 'var(--warning-tint)',
+        border: '1.5px solid var(--warning)',
+        borderRadius: 6,
+        padding: '10px 14px',
         marginBottom: 12,
         display: 'flex',
         justifyContent: 'space-between',
         alignItems: 'center',
         flexWrap: 'wrap',
         gap: 10,
-        color: '#78350F',
+        color: 'var(--warning)',
       }}
     >
-      <div style={{ fontSize: 12.5, lineHeight: 1.45 }}>
-        <strong>🧪 PILOT MODE ACTIVE ({pilotMode.pilot_count} pilot account{pilotMode.pilot_count === 1 ? '' : 's'} detected)</strong>{' '}
-        — Use synthetic / dummy non-exam papers only. Live-exam verdict remains <strong>NO-GO</strong> until all pilot accounts and volumes are cleaned up.
+      <div style={{ fontSize: 12.5, lineHeight: 1.45, display: 'inline-flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+        <FlaskConical size={15} strokeWidth={1.75} aria-hidden="true" />
+        <strong>PILOT MODE ACTIVE ({pilotMode.pilot_count} pilot account{pilotMode.pilot_count === 1 ? '' : 's'} detected)</strong>
+        <span>— Use synthetic / dummy non-exam papers only. Live-exam verdict remains <strong>NO-GO</strong> until all pilot accounts and volumes are cleaned up.</span>
       </div>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         {onOpenChecklist && (
@@ -54,9 +56,10 @@ export default function PilotModeBanner({
             type="button"
             className="btn btn-ghost"
             onClick={onOpenChecklist}
-            style={{ fontSize: 11.5, fontWeight: 800, padding: '5px 10px', borderRadius: 8, border: '1px solid #D97706', color: '#92400E', background: '#FFFFFF' }}
+            style={{ fontSize: 11.5, fontWeight: 700, padding: '5px 10px', borderRadius: 4, border: '1px solid var(--warning)', color: 'var(--warning)', background: '#FFFFFF' }}
           >
-            📋 Setup Checklist
+            <ListChecks size={13} strokeWidth={1.75} aria-hidden="true" />
+            <span>Setup Checklist</span>
           </button>
         )}
         {onOpenAccountsReport && (
@@ -64,9 +67,10 @@ export default function PilotModeBanner({
             type="button"
             className="btn btn-ghost"
             onClick={onOpenAccountsReport}
-            style={{ fontSize: 11.5, fontWeight: 800, padding: '5px 10px', borderRadius: 8, border: '1px solid #D97706', color: '#92400E', background: '#FFFFFF' }}
+            style={{ fontSize: 11.5, fontWeight: 700, padding: '5px 10px', borderRadius: 4, border: '1px solid var(--warning)', color: 'var(--warning)', background: '#FFFFFF' }}
           >
-            👥 View Accounts Report →
+            <Users size={13} strokeWidth={1.75} aria-hidden="true" />
+            <span>View Accounts Report →</span>
           </button>
         )}
       </div>

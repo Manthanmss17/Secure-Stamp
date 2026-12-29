@@ -116,10 +116,9 @@ export default function PrintOperatorsTab({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       <div style={{
         background: '#FFFFFF',
-        borderRadius: 16,
-        border: '1px solid #E2E8F0',
+        borderRadius: 6,
+        border: '1px solid var(--rule)',
         padding: '20px 22px',
-        boxShadow: '0 4px 16px -2px rgba(15, 37, 71, 0.04)',
         display: 'flex',
         flexDirection: 'column',
         gap: 16,
@@ -127,14 +126,14 @@ export default function PrintOperatorsTab({
         {/* Header + Cloud Controls */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <span style={{ background: '#ECFDF5', color: '#047857', fontWeight: 800, fontSize: 12, padding: '4px 10px', borderRadius: 8 }}>
+            <span className="docket-mono" style={{ background: 'var(--success-tint)', color: 'var(--success)', border: '1px solid var(--success)', fontWeight: 500, fontSize: 11, padding: '3px 9px', borderRadius: 4 }}>
               RBAC QUEUE
             </span>
             <div>
-              <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800, color: '#0F172A' }}>
+              <h3 style={{ margin: 0, fontSize: 17, fontWeight: 700, fontFamily: 'var(--font-display)', color: 'var(--ink)' }}>
                 Print Operators (Isolated Print Room Logins)
               </h3>
-              <p style={{ margin: '2px 0 0', fontSize: 12, color: '#64748B' }}>
+              <p style={{ margin: '2px 0 0', fontSize: 12, color: 'var(--muted)' }}>
                 Generate Print Operator IDs with password-wrapped ML-KEM-768 keys and zero access to vault questions or COE blueprint controls.
               </p>
             </div>
@@ -142,15 +141,16 @@ export default function PrintOperatorsTab({
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             <span
+              className="docket-mono"
               title={opCloudSync.sync_error || 'Synced with Supabase Cloud'}
               style={{
-                padding: '4px 10px',
-                borderRadius: 999,
-                fontSize: 11.5,
-                fontWeight: 800,
-                background: opCloudSync.storage_backend === 'supabase' ? '#ECFDF5' : '#FEF3C7',
-                color: opCloudSync.storage_backend === 'supabase' ? '#047857' : '#92400E',
-                border: `1px solid ${opCloudSync.storage_backend === 'supabase' ? '#6EE7B7' : '#F59E0B'}`,
+                padding: '3px 9px',
+                borderRadius: 4,
+                fontSize: 10.5,
+                fontWeight: 500,
+                background: opCloudSync.storage_backend === 'supabase' ? 'var(--success-tint)' : 'var(--warning-tint)',
+                color: opCloudSync.storage_backend === 'supabase' ? 'var(--success)' : 'var(--warning)',
+                border: `1px solid ${opCloudSync.storage_backend === 'supabase' ? 'var(--success)' : 'var(--warning)'}`,
               }}
             >
               {opCloudSync.storage_backend === 'supabase'
@@ -291,7 +291,7 @@ export default function PrintOperatorsTab({
                           fontSize: 10,
                           fontWeight: 800,
                           padding: '1px 6px',
-                          borderRadius: 999,
+                          borderRadius: 4,
                           background: Number(op.security_violations) > 3 ? '#FEE2E2' : '#FEF3C7',
                           color: Number(op.security_violations) > 3 ? '#991B1B' : '#92400E',
                         }}>

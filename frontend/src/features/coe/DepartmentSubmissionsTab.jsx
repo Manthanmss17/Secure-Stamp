@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { AlertTriangle, FileCheck2, Inbox, Lock, RefreshCw, Search, Zap } from 'lucide-react';
 import { api } from '../../shared/api';
 import { ACADEMIC_CURRICULUM } from '../../shared/ui/AcademicHierarchy';
 
@@ -105,46 +106,36 @@ export default function DepartmentSubmissionsTab({ addLog, onSelectSubmission })
   const totalMarks = filteredSubmissions.reduce((acc, s) => acc + (s.total_marks || 0), 0);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      {/* Top Banner Card */}
-      <div className="glass-card" style={{ padding: '22px 26px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 14 }}>
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4 }}>
-            <span style={{ fontSize: 26 }}>📋</span>
-            <h2 style={{ fontSize: 19, fontWeight: 800, color: 'var(--text-primary)', margin: 0 }}>
-              Department Details &amp; Faculty Submissions Matrix
-            </h2>
-            <span className="badge badge-cyan" style={{ fontSize: 11 }}>
-              CONTROLLER AUDIT CONSOLE
-            </span>
-          </div>
-          <p style={{ fontSize: 12.5, color: 'var(--text-muted)', margin: 0 }}>
-            Track question paper submissions by <strong>Department</strong>, <strong>Class</strong>, <strong>Semester</strong>, and <strong>Paper Setter</strong>.
-          </p>
-        </div>
-        <div style={{ display: 'flex', gap: 10 }}>
-          <button className="btn btn-ghost" onClick={fetchSubmissions} disabled={loading} style={{ fontSize: 12 }}>
-            <span>↻</span> Refresh Submissions
-          </button>
-        </div>
-      </div>
-
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {/* Cascading Filter Bar */}
-      <div className="glass-card" style={{ padding: '16px 20px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, flexWrap: 'wrap', gap: 10 }}>
-          <div style={{ fontSize: 13, fontWeight: 800, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span>🔍</span> Filter Submissions by Academic Hierarchy:
+      <div className="glass-card" style={{ padding: '14px 18px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, flexWrap: 'wrap', gap: 10, borderBottom: '1px solid var(--rule)', paddingBottom: 10 }}>
+          <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ink)', fontFamily: 'var(--font-display)', display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <Search size={15} strokeWidth={1.75} aria-hidden="true" />
+            <span>Filter Submissions by Academic Hierarchy</span>
           </div>
-          <div style={{ fontSize: 12, color: 'var(--cyan)', fontWeight: 700 }}>
-            Showing {filteredSubmissions.length} of {submissions.length} Paper Submissions
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <span className="docket-mono" style={{ fontSize: 11.5, color: 'var(--rosette)', fontWeight: 500 }}>
+              Showing {filteredSubmissions.length} of {submissions.length} Paper Submissions
+            </span>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={fetchSubmissions}
+              disabled={loading}
+              style={{ fontSize: 11.5, padding: '5px 10px' }}
+            >
+              <RefreshCw size={13} strokeWidth={1.75} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
+              <span>Refresh Submissions</span>
+            </button>
           </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: 10 }}>
           {/* Department Filter */}
           <div>
-            <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: 4 }}>
-              🏢 Department:
+            <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--muted)', display: 'block', marginBottom: 4 }}>
+              Department
             </label>
             <select
               className="compact-select"
@@ -164,8 +155,8 @@ export default function DepartmentSubmissionsTab({ addLog, onSelectSubmission })
 
           {/* Class / Year Filter */}
           <div>
-            <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: 4 }}>
-              🎓 Class / Year:
+            <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--muted)', display: 'block', marginBottom: 4 }}>
+              Class / Year
             </label>
             <select
               className="compact-select"
@@ -182,8 +173,8 @@ export default function DepartmentSubmissionsTab({ addLog, onSelectSubmission })
 
           {/* Semester Filter */}
           <div>
-            <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: 4 }}>
-              📑 Semester:
+            <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--muted)', display: 'block', marginBottom: 4 }}>
+              Semester
             </label>
             <select
               className="compact-select"
@@ -200,92 +191,47 @@ export default function DepartmentSubmissionsTab({ addLog, onSelectSubmission })
 
           {/* Search by Faculty Name or Subject */}
           <div>
-            <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--text-muted)', display: 'block', marginBottom: 4 }}>
-              👩‍🏫 Search Faculty / Subject:
+            <label style={{ fontSize: 11, fontWeight: 700, color: 'var(--muted)', display: 'block', marginBottom: 4 }}>
+              Search Faculty / Subject
             </label>
             <input
               type="text"
-              placeholder="e.g. Prof. Patil, Sharma, AI &amp; DS..."
+              className="inp"
+              placeholder="e.g. Prof. Patil, AI & DS..."
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
               style={{
                 width: '100%',
-                padding: '7px 12px',
-                borderRadius: 10,
-                border: '1px solid var(--border)',
-                background: 'var(--bg-deep)',
-                color: 'var(--text-primary)',
-                fontSize: 12
+                padding: '6px 10px',
+                borderRadius: 4,
+                fontSize: 12,
               }}
             />
           </div>
         </div>
       </div>
 
-      {/* 4 Summary Stat Tiles */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 14 }}>
-        <div className="stat-card" style={{ background: '#FFFFFF', border: '1px solid #E2E8F0' }}>
-          <div className="stat-icon-wrap" style={{ background: 'rgba(56, 189, 248, 0.12)', color: '#0284C7' }}>
-            <span>📁</span>
-          </div>
-          <div className="stat-info">
-            <span className="stat-value text-blue">{filteredSubmissions.length}</span>
-            <span className="stat-label">Paper Submissions</span>
-          </div>
-        </div>
-
-        <div className="stat-card" style={{ background: '#FFFFFF', border: '1px solid #E2E8F0' }}>
-          <div className="stat-icon-wrap" style={{ background: 'rgba(16, 185, 129, 0.12)', color: '#059669' }}>
-            <span>📝</span>
-          </div>
-          <div className="stat-info">
-            <span className="stat-value text-green">{totalQuestions}</span>
-            <span className="stat-label">Total Vaulted Questions</span>
-          </div>
-        </div>
-
-        <div className="stat-card" style={{ background: '#FFFFFF', border: '1px solid #E2E8F0' }}>
-          <div className="stat-icon-wrap" style={{ background: 'rgba(139, 92, 246, 0.12)', color: '#7C3AED' }}>
-            <span>🎯</span>
-          </div>
-          <div className="stat-info">
-            <span className="stat-value text-violet">{totalMarks}M</span>
-            <span className="stat-label">Total Marks in Pool</span>
-          </div>
-        </div>
-
-        <div className="stat-card" style={{ background: '#FFFFFF', border: '1px solid #E2E8F0' }}>
-          <div className="stat-icon-wrap" style={{ background: 'rgba(244, 63, 94, 0.12)', color: '#E11D48' }}>
-            <span>🔒</span>
-          </div>
-          <div className="stat-info">
-            <span className="stat-value text-rose">100%</span>
-            <span className="stat-label">AES-256 Cryptographic Proof</span>
-          </div>
-        </div>
-      </div>
-
-      {/* Submissions Registry Table */}
+      {/* Submissions Registry Table (6 columns, 1280×720 fit) */}
       {loading ? (
-        <div className="glass-card" style={{ textAlign: 'center', padding: 50 }}>
-          <div style={{ fontSize: 32, marginBottom: 12 }}>↻</div>
-          <div style={{ color: 'var(--text-muted)', fontSize: 14 }}>Loading university department submissions...</div>
+        <div className="glass-card" style={{ textAlign: 'center', padding: 44 }}>
+          <RefreshCw size={26} strokeWidth={1.75} className="animate-spin" style={{ marginBottom: 10, color: 'var(--rosette)' }} aria-hidden="true" />
+          <div style={{ color: 'var(--muted)', fontSize: 13.5 }}>Loading university department submissions...</div>
         </div>
       ) : error ? (
-        <div className="glass-card" style={{ textAlign: 'center', padding: 40, border: '1px solid rgba(239,68,68,0.4)' }}>
-          <div style={{ fontSize: 32, marginBottom: 12 }}>⚠️</div>
-          <div style={{ color: 'var(--pink)', fontSize: 14, fontWeight: 600 }}>{error}</div>
-          <button className="btn btn-primary" onClick={fetchSubmissions} style={{ marginTop: 16 }}>
+        <div className="glass-card" style={{ textAlign: 'center', padding: 36, border: '1.5px solid var(--stamp)', background: 'var(--stamp-tint)' }}>
+          <AlertTriangle size={28} strokeWidth={1.75} style={{ marginBottom: 10, color: 'var(--stamp)' }} aria-hidden="true" />
+          <div style={{ color: 'var(--stamp)', fontSize: 14, fontWeight: 700 }}>{error}</div>
+          <button className="btn btn-primary" onClick={fetchSubmissions} style={{ marginTop: 14 }}>
             Retry Fetch
           </button>
         </div>
       ) : filteredSubmissions.length === 0 ? (
-        <div className="glass-card" style={{ textAlign: 'center', padding: '50px 20px' }}>
-          <div style={{ fontSize: 44, marginBottom: 16 }}>🗄️</div>
-          <h3 style={{ fontSize: 16, fontWeight: 700, color: 'var(--text-primary)', marginBottom: 8 }}>
+        <div className="glass-card" style={{ textAlign: 'center', padding: '44px 20px' }}>
+          <Inbox size={32} strokeWidth={1.75} style={{ marginBottom: 12, color: 'var(--muted)' }} aria-hidden="true" />
+          <h3 style={{ fontSize: 16, fontWeight: 700, color: 'var(--ink)', fontFamily: 'var(--font-display)', marginBottom: 6 }}>
             No Submissions Found for Selected Filter
           </h3>
-          <p style={{ color: 'var(--text-muted)', fontSize: 13, maxWidth: 440, margin: '0 auto 20px' }}>
+          <p style={{ color: 'var(--muted)', fontSize: 13, maxWidth: 440, margin: '0 auto 18px' }}>
             No question paper submissions match the selected Department, Semester, Class, or Search criteria.
           </p>
           <button
@@ -305,84 +251,71 @@ export default function DepartmentSubmissionsTab({ addLog, onSelectSubmission })
           <table className="vault-table">
             <thead>
               <tr>
-                <th>Department</th>
-                <th>Class &amp; Sem</th>
+                <th>Department &amp; Class</th>
                 <th>Subject</th>
-                <th>Paper Setter / Subject Teacher</th>
-                <th>Questions &amp; Marks</th>
-                <th>Submission Time</th>
-                <th>Vault Status</th>
-                <th style={{ textAlign: 'right' }}>Controller Action</th>
+                <th>Faculty Setter</th>
+                <th>Pool</th>
+                <th>Vault &amp; Timestamp</th>
+                <th style={{ textAlign: 'right' }}>Action</th>
               </tr>
             </thead>
             <tbody>
               {filteredSubmissions.map((sub, idx) => (
                 <tr key={idx}>
                   <td>
-                    <div style={{ fontWeight: 700, color: 'var(--text-primary)', fontSize: 13 }}>
+                    <div style={{ fontWeight: 700, color: 'var(--ink)', fontSize: 12.5 }}>
                       {(sub.department || 'Department of Information Technology').replace('Department of ', '')}
                     </div>
-                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                      VPPCOE &amp; VA
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 3, flexWrap: 'wrap' }}>
+                      <span className="badge badge-cyan docket-mono" style={{ fontSize: 10, padding: '1px 5px' }}>
+                        {sub.class_year || 'BE'}
+                      </span>
+                      <span style={{ fontSize: 11, color: 'var(--muted)' }}>
+                        {sub.semester || 'Semester VII'}
+                      </span>
                     </div>
                   </td>
                   <td>
-                    <span className="badge badge-cyan" style={{ fontSize: 11, marginRight: 6 }}>
-                      {sub.class_year || 'BE'}
-                    </span>
-                    <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
-                      {sub.semester || 'Semester VII'}
-                    </span>
-                  </td>
-                  <td>
-                    <div style={{ fontWeight: 800, color: 'var(--cyan)', fontSize: 13 }}>
+                    <div style={{ fontWeight: 700, color: 'var(--rosette)', fontSize: 13 }}>
                       {sub.subject}
                     </div>
                   </td>
                   <td>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                      <span style={{ fontSize: 20 }}>
-                        {sub.author_id === 'TR-101' ? '👩‍🏫' : sub.author_id === 'TR-102' ? '👨‍🏫' : '🧑‍🎓'}
+                    <div style={{ fontWeight: 700, color: 'var(--ink)', fontSize: 12.5 }}>
+                      {sub.author_name}
+                    </div>
+                    <div className="docket-mono" style={{ fontSize: 10.5, color: 'var(--muted)' }}>
+                      {sub.author_id}
+                    </div>
+                  </td>
+                  <td>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 3, alignItems: 'flex-start' }}>
+                      <span className="badge badge-emerald docket-mono" style={{ fontSize: 10, padding: '1px 6px' }}>
+                        {sub.questions_count} Qs
                       </span>
-                      <div>
-                        <div style={{ fontWeight: 700, color: 'var(--text-primary)', fontSize: 13 }}>
-                          {sub.author_name}
-                        </div>
-                        <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                          ID: <span className="mono">{sub.author_id}</span> · Faculty Setter
-                        </div>
-                      </div>
+                      <span className="docket-mono" style={{ fontSize: 11, fontWeight: 500, color: 'var(--warning)' }}>
+                        {sub.total_marks}M Total
+                      </span>
                     </div>
                   </td>
                   <td>
-                    <span className="badge badge-emerald" style={{ fontSize: 11 }}>
-                      {sub.questions_count} Questions
+                    <span className="badge badge-violet docket-mono" style={{ fontSize: 9.5, padding: '2px 6px', marginBottom: 3 }}>
+                      <Lock size={11} strokeWidth={1.75} aria-hidden="true" />
+                      <span>AES-256 SEALED</span>
                     </span>
-                    <span style={{ marginLeft: 6, fontSize: 12, fontWeight: 800, color: 'var(--amber)' }}>
-                      {sub.total_marks}M
-                    </span>
-                  </td>
-                  <td>
-                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                      {sub.submitted_at ? new Date(sub.submitted_at).toLocaleDateString() : 'Today'}
+                    <div className="docket-mono" style={{ fontSize: 10, color: 'var(--muted)' }}>
+                      {sub.submitted_at ? `${new Date(sub.submitted_at).toLocaleDateString()} · ${new Date(sub.submitted_at).toLocaleTimeString()}` : 'Recent'}
                     </div>
-                    <div style={{ fontSize: 10.5, color: 'var(--text-muted)', fontFamily: 'monospace' }}>
-                      {sub.submitted_at ? new Date(sub.submitted_at).toLocaleTimeString() : '10:15:00'}
-                    </div>
-                  </td>
-                  <td>
-                    <span className="badge badge-violet" style={{ fontSize: 11, padding: '3px 8px' }}>
-                      🔒 AES-256 SEALED
-                    </span>
                   </td>
                   <td style={{ textAlign: 'right' }}>
                     <button
                       type="button"
                       className="btn btn-primary"
-                      style={{ padding: '6px 14px', fontSize: 12, borderRadius: 10 }}
+                      style={{ padding: '6px 11px', fontSize: 11.5, borderRadius: 4, background: 'var(--release-gradient)' }}
                       onClick={() => onSelectSubmission && onSelectSubmission(sub)}
                     >
-                      ⚡ Select &amp; Prepare Exam
+                      <Zap size={13} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Select &amp; Prepare</span>
                     </button>
                   </td>
                 </tr>
@@ -391,6 +324,10 @@ export default function DepartmentSubmissionsTab({ addLog, onSelectSubmission })
           </table>
         </div>
       )}
+      <div className="docket-mono" style={{ fontSize: 10.5, color: 'var(--muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
+        <FileCheck2 size={13} strokeWidth={1.75} aria-hidden="true" />
+        <span>Filtered Pool Summary: {totalQuestions} vaulted questions · {totalMarks} marks total · 100% AES-256-GCM sealed</span>
+      </div>
     </div>
   );
 }

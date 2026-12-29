@@ -687,7 +687,7 @@ export default function DepartmentsTab({ serverOnline }) {
                               onClick={() => setLeftSemFilter(sem)}
                               style={{
                                 padding: '3px 8px',
-                                borderRadius: 999,
+                                borderRadius: 4,
                                 fontSize: 10.5,
                                 fontWeight: 700,
                                 border: `1px solid ${active ? '#1E3A8A' : '#CBD5E1'}`,
@@ -961,7 +961,7 @@ export default function DepartmentsTab({ serverOnline }) {
                     onClick={() => toggleDeptChip(d.dept_code)}
                     style={{
                       padding: '6px 12px',
-                      borderRadius: 999,
+                      borderRadius: 4,
                       border: `1px solid ${active ? '#1E3A8A' : '#CBD5E1'}`,
                       background: active ? '#1E3A8A' : '#FFFFFF',
                       color: active ? '#FFFFFF' : '#334155',
@@ -1115,7 +1115,7 @@ export default function DepartmentsTab({ serverOnline }) {
                           <span
                             style={{
                               padding: '2px 8px',
-                              borderRadius: 999,
+                              borderRadius: 4,
                               fontSize: 11,
                               fontWeight: 800,
                               background: bs.bg,
@@ -1358,7 +1358,7 @@ export default function DepartmentsTab({ serverOnline }) {
                           alignItems: 'center',
                           gap: 6,
                           padding: '4px 9px',
-                          borderRadius: 999,
+                          borderRadius: 4,
                           fontSize: 11.5,
                           fontWeight: 700,
                           background: bs.bg,

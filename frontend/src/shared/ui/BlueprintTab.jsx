@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { LayoutGrid } from 'lucide-react';
 import { api } from '../api';
 import { BUILTIN_PATTERN_PRESETS, normalizePatternShape } from '../patternUtils';
 import { CoePatternBuilderLazy as CoePatternBuilder } from '../../features/lazyPortals';
@@ -47,20 +48,21 @@ export default function BlueprintTab({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       <div className="glass-card" style={{ padding: '16px 20px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
         <div>
-          <h2 style={{ fontSize: 18, fontWeight: 800, margin: 0, color: 'var(--text-primary)' }}>
-            📐 Paper Pattern &amp; Preview
+          <h2 style={{ fontSize: 18, fontWeight: 700, fontFamily: 'var(--font-display)', margin: 0, color: 'var(--ink)', display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <LayoutGrid size={17} strokeWidth={1.75} aria-hidden="true" />
+            <span>Paper Pattern &amp; Preview</span>
           </h2>
-          <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: '4px 0 0' }}>
+          <p style={{ fontSize: 12, color: 'var(--muted)', margin: '4px 0 0' }}>
             Configure exam presets, header photo, grid &amp; CO/Bloom&apos;s columns, question blocks, and inspect the live print-ready preview.
           </p>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ fontSize: 12, fontWeight: 700, color: '#334155' }}>Target Subject:</span>
+          <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink)' }}>Target Subject:</span>
           <select
             className="inp"
             value={subject}
             onChange={e => setSubject(e.target.value)}
-            style={{ fontSize: 12.5, fontWeight: 700, padding: '6px 10px', borderRadius: 8 }}
+            style={{ fontSize: 12.5, fontWeight: 700, padding: '6px 10px', borderRadius: 4 }}
           >
             {subjectChoices.map(s => (
               <option key={s} value={s}>{s}</option>

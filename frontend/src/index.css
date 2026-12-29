@@ -1,307 +1,269 @@
-/* ============================================================
-   PROJECT SECURESTAMP - MULTI-THEME GLOBAL STYLES
+﻿/* ============================================================
+   PROJECT SECURESTAMP â€” CUSTODY DOCKET DESIGN SYSTEM TOKENS
    ============================================================ */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Outfit:wght@300;400;500;600;700;800&family=Fira+Code:wght@300;400;500;600&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Tinos:ital,wght@0,400;0,700;1,400&display=swap');
 
-/* ============================================================
-   DEFAULT THEME: MODERN EDTECH / MINT & SLATE (Inspired by Learn-e / Studyhub)
-   ============================================================ */
-:root, [data-theme="edtech"], [data-theme="securestamp"] {
-  --theme-name: 'securestamp';
-  --bg-void:    #F1F5F9;   /* Clean Academic Canvas */
-  --bg-deep:    #E2E8F0;   /* Soft Sapphire-tinted Depth */
-  --bg-panel:   #FFFFFF;   /* Pure White Floating Cards */
-  --bg-card:    #FFFFFF;   /* Crisp White Card */
-  --bg-glass:   #FFFFFF;   /* Pure White Surfaces */
-  --bg-glass-h: #F8FAFC;   /* Delicate Card Hover */
-
-  --primary:    #1E40AF;   /* Royal Sapphire Blue - Project SecureStamp Brand */
-  --primary-h:  #1D4ED8;   /* Vibrant University Blue Hover */
-  --forest:     #047857;   /* Clean Forest Green */
-  --forest-h:   #065F46;
-
-  --cyan:       #0284C7;   /* Academic Sky Blue */
-  --emerald:    #059669;   /* Cryptographic Verification Green */
-  --pink:       #EF4444;   /* Alert Crimson */
-  --amber:      #D97706;   /* University Crest Amber Gold */
-  --violet:     #6366F1;   /* Modern Indigo / Violet */
-  --blue:       #2563EB;   /* Royal Blue */
-
-  /* Pastel Institutional Accents */
-  --bento-coral:    #FEF2F2;
-  --bento-coral-b:  #FECACA;
-  --bento-coral-t:  #991B1B;
-
-  --bento-mint:     #ECFDF5;
-  --bento-mint-b:   #A7F3D0;
-  --bento-mint-t:   #065F46;
-
-  --bento-lavender: #EEF2FF;
-  --bento-lavender-b: #C7D2FE;
-  --bento-lavender-t: #1E40AF;
-
-  --bento-amber:    #FFFBEB;
-  --bento-amber-b:  #FDE68A;
-  --bento-amber-t:  #92400E;
-
-  --text-primary:   #0F2547;   /* Deep Scholarly Navy (Prestigious, NOT harsh pitch black) */
-  --text-secondary: #334E68;   /* Slate Blue Secondary */
-  --text-muted:     #627D98;   /* Soft Steel Muted */
-
-  --border:      #CBD5E1;   /* Crisp Academic Border */
-  --border-glow: rgba(30, 64, 175, 0.25);
-  --shadow-card: 0 10px 30px rgba(30, 64, 175, 0.05), 0 2px 8px rgba(15, 23, 42, 0.03);
-  --shadow-glow: 0 0 25px rgba(30, 64, 175, 0.15);
-  --transition:  all 0.22s cubic-bezier(0.4, 0, 0.2, 1);
-
-  --pill-active-bg:    #1E40AF;   /* Royal Sapphire Pill Active */
-  --pill-active-color: #FFFFFF;
-
-  --radius-sm: 10px;
-  --radius-md: 16px;
-  --radius-lg: 22px;
-  --radius-xl: 30px;
-}
-
-/* Theme 1b: Warm EdTech Bento / Cream & Terracotta */
-[data-theme="light"], [data-theme="bento"] {
-  --theme-name: 'bento';
-  --bg-void:    #FAF7F2;   /* Soft Warm Linen / Milk Canvas */
-  --bg-deep:    #F2ECE1;   /* Warm Sand / Oat surface */
-  --bg-panel:   #FFFFFF;   /* Crisp White Card */
-  --bg-card:    #FFFFFF;   /* Clean White Card */
-  --bg-glass:   #F9F6F0;   /* Delicate Warm Tint */
-  --bg-glass-h: #F0EAE1;   /* Warm Sand Hover */
-
-  --primary:    #EA580C;   /* Warm Terracotta / Burnt Orange */
-  --primary-h:  #C2410C;   /* Deep Terracotta */
-  --forest:     #244F3B;   /* Deep Forest Olive from Template 1 & 3 */
-  --forest-h:   #1A3D2D;
-
-  --cyan:       #EA580C;   /* Primary accent - Warm Terracotta */
-  --emerald:    #166534;   /* Deep Campus Green from Template 1 & 4 */
-  --pink:       #DC2626;   /* Rose / Crimson */
-  --amber:      #D97706;   /* Warm Honey / Amber */
-  --violet:     #7C3AED;   /* Soft Royal Plum */
-  --blue:       #2563EB;   /* Classic Academic Indigo */
-
-  /* Pastel Bento Card Tints */
-  --bento-coral:    #FFF1ED;
-  --bento-coral-b:  #FED7AA;
-  --bento-coral-t:  #9A3412;
-
-  --bento-mint:     #ECFDF5;
-  --bento-mint-b:   #A7F3D0;
-  --bento-mint-t:   #166534;
-
-  --bento-lavender: #F5F3FF;
-  --bento-lavender-b: #DDD6FE;
-  --bento-lavender-t: #6B21A8;
-
-  --bento-amber:    #FEF9C3;
-  --bento-amber-b:  #FDE047;
-  --bento-amber-t:  #854D0E;
-
-  --text-primary:   #1C1917;   /* Rich Dark Espresso / Stone */
-  --text-secondary: #44403C;   /* Warm Charcoal */
-  --text-muted:     #78716C;   /* Warm Earthy Muted */
-
-  --border:      #E7E1D7;   /* Subtle warm stone border */
-  --border-glow: rgba(234, 88, 12, 0.28);
-  --shadow-card: 0 8px 30px rgba(70, 50, 30, 0.05), 0 2px 6px rgba(70, 50, 30, 0.03);
-  --shadow-glow: 0 0 25px rgba(234, 88, 12, 0.12);
-  --transition:  all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-
-  --pill-active-bg:    #1C1917;
-  --pill-active-color: #FFFFFF;
-
-  --radius-sm: 10px;
-  --radius-md: 16px;
-  --radius-lg: 24px;
-  --radius-xl: 32px;
-}
-
-/* Theme 2: Velvet Sapphire / Deep Indigo (Modern Dark - NOT black!) */
-[data-theme="indigo"] {
-  --theme-name: 'indigo';
-  --bg-void:    #0C1028;
-  --bg-deep:    #12183B;
-  --bg-panel:   #18204D;
-  --bg-card:    rgba(24, 32, 77, 0.88);
-  --bg-glass:   rgba(255, 255, 255, 0.06);
-  --bg-glass-h: rgba(255, 255, 255, 0.10);
-
-  --cyan:     #38BDF8;
-  --emerald:  #34D399;
-  --pink:     #FB7185;
-  --amber:    #FBBF24;
-  --violet:   #A78BFA;
-  --blue:     #60A5FA;
-
-  --text-primary:   #F8FAFC;
-  --text-secondary: #CBD5E1;
-  --text-muted:     #94A3B8;
-
-  --pill-active-bg:    #FFFFFF;
-  --pill-active-color: #0C1028;
-
-  --border:      rgba(148, 163, 184, 0.2);
-  --border-glow: rgba(99, 102, 241, 0.4);
-  --shadow-card: 0 16px 40px rgba(8, 11, 30, 0.6);
-  --shadow-glow: 0 0 25px rgba(99, 102, 241, 0.3);
-}
-
-/* Theme 3: Campus Teal / Emerald Academy */
-[data-theme="emerald"] {
-  --theme-name: 'emerald';
-  --bg-void:    #041D1A;
-  --bg-deep:    #072824;
-  --bg-panel:   #0B3731;
-  --bg-card:    rgba(11, 55, 49, 0.88);
-  --bg-glass:   rgba(255, 255, 255, 0.06);
-  --bg-glass-h: rgba(255, 255, 255, 0.10);
-
-  --cyan:     #2DD4BF;
-  --emerald:  #10B981;
-  --pink:     #F43F5E;
-  --amber:    #F59E0B;
-  --violet:   #A78BFA;
-  --blue:     #38BDF8;
-
-  --text-primary:   #F0FDF4;
-  --text-secondary: #A7F3D0;
-  --text-muted:     #6EE7B7;
-
-  --pill-active-bg:    #FFFFFF;
-  --pill-active-color: #042F2E;
-
-  --border:      rgba(45, 212, 191, 0.25);
-  --border-glow: rgba(16, 185, 129, 0.4);
-  --shadow-card: 0 16px 40px rgba(3, 18, 16, 0.6);
-  --shadow-glow: 0 0 25px rgba(16, 185, 129, 0.3);
-}
-
-/* Theme 4: Classical Cyber Dark */
+:root,
+[data-theme="edtech"],
+[data-theme="securestamp"],
+[data-theme="light"],
+[data-theme="bento"],
+[data-theme="indigo"],
+[data-theme="emerald"],
 [data-theme="dark"] {
-  --theme-name: 'dark';
-  --bg-void:    #090D1A;
-  --bg-deep:    #0F1528;
-  --bg-panel:   #151C33;
-  --bg-card:    rgba(21, 28, 51, 0.85);
-  --bg-glass:   rgba(255, 255, 255, 0.05);
-  --bg-glass-h: rgba(255, 255, 255, 0.08);
+  --theme-name: 'custody-docket';
 
-  --cyan:     #00F2FE;
-  --emerald:  #10B981;
-  --pink:     #F43F5E;
-  --amber:    #F59E0B;
-  --violet:   #8B5CF6;
-  --blue:     #3B82F6;
+  /* Core Custody Docket Palette */
+  --paper: #F4F3EE;
+  --paper-elevated: #FAF9F5;
+  --ink: #172554;
+  --muted: #4B5575;
+  --rule: #B9BED0;
+  --rule-soft: #C9CDDA;
+  --field-border: #6B7391;
+  --stamp: #A8201A;
+  --stamp-tint: #FDF2F2;
+  --success: #166534;
+  --success-tint: #ECFDF5;
+  --warning: #92400E;
+  --warning-tint: #FEF3C7;
+  --rosette: #1D4E89;
 
-  --text-primary:   #F3F4F6;
-  --text-secondary: #9CA3AF;
-  --text-muted:     #6B7280;
+  --surface: #FFFFFF;
+  --surface-subtle: #FAF9F5;
+  --glass-bg: #FFFFFF;
+  --glass-border: #172554;
+  --glass-shadow: 0 2px 6px rgba(23, 37, 84, 0.06);
+  --release-top: #273256;
+  --release-bottom: #0B4FCE;
+  --release-gradient: linear-gradient(180deg, #273256 0%, #0B4FCE 100%);
 
-  --pill-active-bg:    #FFFFFF;
-  --pill-active-color: #090D1A;
+  /* Archival Paper Token Mapping (no frosted blur) */
+  --bg-void: var(--paper);
+  --bg-deep: var(--paper-elevated);
+  --bg-panel: var(--surface);
+  --bg-card: var(--surface);
+  --bg-glass: var(--surface);
+  --bg-glass-h: var(--paper-elevated);
 
-  --border:      rgba(255, 255, 255, 0.1);
-  --border-glow: rgba(0, 242, 254, 0.2);
-  --shadow-card: 0 12px 35px rgba(0, 0, 0, 0.5);
-  --shadow-glow: 0 0 20px rgba(0, 242, 254, 0.2);
+  --primary: var(--ink);
+  --primary-h: var(--rosette);
+  --forest: #14532D;
+  --forest-h: #166534;
+
+  --cyan: var(--rosette);
+  --emerald: #14532D;
+  --pink: var(--stamp);
+  --amber: #854D0E;
+  --violet: var(--ink);
+  --blue: var(--rosette);
+  --indigo: var(--ink);
+  --rose: var(--stamp);
+
+  /* Clean Archival Status Tints */
+  --bento-coral: #FEF2F2;
+  --bento-coral-b: #FECACA;
+  --bento-coral-t: #A8201A;
+
+  --bento-mint: #ECFDF5;
+  --bento-mint-b: #A7F3D0;
+  --bento-mint-t: #14532D;
+
+  --bento-lavender: #EFF6FF;
+  --bento-lavender-b: #B9BED0;
+  --bento-lavender-t: #172554;
+
+  --bento-amber: #FFFBEB;
+  --bento-amber-b: #FDE68A;
+  --bento-amber-t: #854D0E;
+
+  --text-primary: var(--ink);
+  --text-secondary: var(--muted);
+  --text-muted: var(--muted);
+
+  --border: var(--rule);
+  --border-subtle: var(--rule-soft);
+  --border-bright: var(--ink);
+  --border-glow: rgba(23, 37, 84, 0.25);
+  --shadow-card: 0 10px 30px rgba(23, 37, 84, 0.08);
+  --shadow-glow: none;
+  --transition: all 0.16s ease;
+
+  --pill-active-bg: var(--ink);
+  --pill-active-color: #FFFFFF;
+
+  --font-sans: 'Tinos', Georgia, 'Times New Roman', serif;
+  --font-display: 'Tinos', Georgia, 'Times New Roman', serif;
+  --font-condensed: 'Tinos', Georgia, 'Times New Roman', serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 6px;
+  --radius-xl: 6px;
 }
 
-*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-html { scroll-behavior: smooth; }
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  scroll-behavior: smooth;
+  overflow-x: clip;
+}
 
 body {
-  font-family: 'Inter', system-ui, sans-serif;
-  background: var(--bg-void);
-  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  background-color: var(--paper);
+  color: var(--ink);
   min-height: 100vh;
-  overflow-x: hidden;
-  line-height: 1.6;
-  transition: background 0.3s ease, color 0.3s ease;
-}
-
-/* Background subtle ambient mint & sky glow (Learn-e / Studyhub style) */
-body::before {
-  content: '';
-  position: fixed; inset: 0;
-  background:
-    radial-gradient(circle at 12% 14%, rgba(220, 252, 231, 0.55) 0%, transparent 45%),
-    radial-gradient(circle at 88% 18%, rgba(224, 242, 254, 0.55) 0%, transparent 45%);
-  pointer-events: none; z-index: 0;
+  overflow-x: clip;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
 }
 
 body::after {
   content: '';
-  position: fixed; top: 0; left: 0; right: 0; bottom: 0;
-  background:
-    linear-gradient(var(--border) 1px, transparent 1px),
-    linear-gradient(90deg, var(--border) 1px, transparent 1px);
-  background-size: 64px 64px;
-  opacity: 0.025;
-  pointer-events: none; z-index: 0;
+  position: fixed;
+  top: -170px;
+  right: -240px;
+  width: 760px;
+  height: 760px;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.24;
+  background-repeat: no-repeat;
+  background-size: contain;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-380 -380 760 760' fill='none' stroke='%231D4E89' stroke-width='0.75'%3E%3Cellipse rx='360' ry='130' transform='rotate(0)'/%3E%3Cellipse rx='360' ry='130' transform='rotate(10)'/%3E%3Cellipse rx='360' ry='130' transform='rotate(20)'/%3E%3Cellipse rx='360' ry='130' transform='rotate(30)'/%3E%3Cellipse rx='360' ry='130' transform='rotate(40)'/%3E%3Cellipse rx='360' ry='130' transform='rotate(50)'/%3E%3Cellipse rx='360' ry='130' transform='rotate(60)'/%3E%3Cellipse rx='360' ry='130' transform='rotate(70)'/%3E%3Cellipse rx='360' ry='130' transform='rotate(80)'/%3E%3Cellipse rx='360' ry='130' transform='rotate(90)'/%3E%3Cellipse rx='360' ry='130' transform='rotate(100)'/%3E%3Cellipse rx='360' ry='130' transform='rotate(110)'/%3E%3Cellipse rx='360' ry='130' transform='rotate(120)'/%3E%3Cellipse rx='360' ry='130' transform='rotate(130)'/%3E%3Cellipse rx='360' ry='130' transform='rotate(140)'/%3E%3Cellipse rx='360' ry='130' transform='rotate(150)'/%3E%3Cellipse rx='360' ry='130' transform='rotate(160)'/%3E%3Cellipse rx='360' ry='130' transform='rotate(170)'/%3E%3C/svg%3E");
 }
 
-@keyframes nebula {
-  from { transform: translate(0,0) scale(1); opacity:.5; }
-  to   { transform: translate(4%,6%) scale(1.1); opacity:.9; }
+@media print {
+  body {
+    background: #FFFFFF !important;
+  }
+  body::after {
+    display: none !important;
+  }
 }
 
-#root { position: relative; z-index: 1; }
+#root {
+  position: relative;
+  z-index: 1;
+  min-height: 100vh;
+  overflow-x: clip;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+:is(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+/* Custody Docket Archival Classes */
+[hidden] { display: none !important; }
+.docket-double-rule { border-bottom: 3px double var(--ink, #172554); }
+.docket-slip-active {
+  background: var(--surface, #FFFFFF);
+  border: 2px solid var(--ink, #172554);
+  border-radius: 6px;
+  box-shadow: 6px 6px 0 var(--ink, #172554);
+}
+.docket-stamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--stamp, #A8201A);
+  border: 2px double var(--stamp, #A8201A);
+  border-radius: 4px;
+  background: var(--stamp-tint, #FDF2F2);
+  transform: rotate(-3deg);
+  line-height: 1.2;
+  flex-shrink: 0;
+}
+.docket-stamp-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--stamp, #A8201A);
+  border: 2px solid var(--stamp, #A8201A);
+  border-radius: 4px;
+  background: var(--stamp-tint, #FDF2F2);
+  flex-shrink: 0;
+}
+.docket-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Utility Helpers */
+.inline-flex { display: inline-flex; }
+.items-center { align-items: center; }
+.justify-center { justify-content: center; }
+.gap-1 { gap: 4px; }
+.gap-1\.5 { gap: 6px; }
+.gap-2 { gap: 8px; }
+.w-full { width: 100%; }
+.animate-spin { animation: spin 1s linear infinite; }
 
 /* Scrollbar */
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: var(--bg-deep); }
-::-webkit-scrollbar-thumb { background: var(--border); border-radius: 99px; }
-::-webkit-scrollbar-thumb:hover { background: var(--violet); }
+::-webkit-scrollbar-thumb { background: var(--rule); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--ink); }
 
-/* Animations */
+/* Keyframes */
 @keyframes pulse-anim {
-  0%,100% { opacity:1; transform:scale(1); }
-  50%      { opacity:.4; transform:scale(.75); }
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.75); }
 }
 @keyframes spin { to { transform: rotate(360deg); } }
-@keyframes blink { 0%,100%{ opacity:1; } 50%{ opacity:.2; } }
+@keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.2; } }
 @keyframes fadeSlideIn {
-  from { opacity:0; transform:translateY(10px); }
-  to   { opacity:1; transform:translateY(0); }
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 @keyframes paper-feed {
-  from { opacity:0; transform:translateY(-4px); }
-  to   { opacity:1; transform:translateY(0); }
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 @keyframes entropy-char {
-  0%  { opacity:0; color: var(--pink); }
-  50% { opacity:1; color: var(--cyan); }
-  100%{ color: var(--cyan); }
+  0% { opacity: 0; color: var(--stamp); }
+  50% { opacity: 1; color: var(--rosette); }
+  100% { color: var(--ink); }
 }
 @keyframes shred-fall {
-  0%   { opacity:1; transform:translateY(-20px) rotate(0deg); }
-  100% { opacity:0; transform:translateY(200px) rotate(720deg); }
-}
-@keyframes ring-glow {
-  0%,100% { box-shadow: 0 0 40px var(--border-glow), inset 0 0 40px rgba(0,242,254,.08); }
-  50%      { box-shadow: 0 0 60px var(--border-glow), inset 0 0 60px rgba(0,242,254,.15); }
+  0% { opacity: 1; transform: translateY(-20px) rotate(0deg); }
+  100% { opacity: 0; transform: translateY(200px) rotate(720deg); }
 }
 
-/* Accessibility & Semantic Focus Tokens (P2.1) */
+/* Pre-pilot Accessibility & Pilot Mode Tokens */
 :root {
   --pilot-bg: #FFFBEB;
   --pilot-border: #FCD34D;
   --pilot-text: #92400E;
-}
-
-button:focus-visible,
-a:focus-visible,
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible,
-[tabindex]:focus-visible {
-  outline: 2px solid #2563EB;
-  outline-offset: 2px;
 }
 
 .sr-only {

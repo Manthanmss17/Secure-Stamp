@@ -1,4 +1,21 @@
 import React, { useEffect } from 'react';
+import {
+  Activity,
+  BookOpen,
+  ClipboardList,
+  Database,
+  FileText,
+  FolderLock,
+  Landmark,
+  LayoutGrid,
+  ListChecks,
+  Lock,
+  LogOut,
+  Printer,
+  SearchCheck,
+  ShieldCheck,
+  Users,
+} from 'lucide-react';
 import { Toaster, toast } from 'react-hot-toast';
 import { ErrorBoundary, Terminal } from '../../shared/ui/CommonUi';
 import BlueprintTab from '../../shared/ui/BlueprintTab';
@@ -59,16 +76,16 @@ export default function CoePortal({
   const isApproverOnly = unameLower.includes('approver') || String(currentUser?.role || '').toUpperCase() === 'STATION_APPROVER';
 
   const allAdminTabs = [
-    { id: 'checklist',   label: 'Setup Checklist',         title: 'Setup Checklist',         icon: '📋' },
-    { id: 'submissions', label: 'Department Submissions',    title: 'Department Submissions',    icon: '📁' },
-    { id: 'blueprint',   label: 'Paper Pattern & Preview',   title: 'Paper Pattern & Preview',   icon: '📐' },
-    { id: 'vault',       label: 'Blind Vault Registry',   title: 'Blind Vault Registry',   icon: '🔐' },
-    { id: 'entropy',     label: 'Entropy & Server',       title: 'Entropy & Server',       icon: '🎲' },
-    { id: 'stations',    label: 'Print Stations (PKI)',   title: 'Print Stations (PKI)',   icon: '🛡️' },
-    { id: 'edge',        label: 'Edge Print Node',        title: 'Edge Print Node',        icon: '🖨️' },
-    { id: 'operators',   label: 'Print Operators',        title: 'Print Operators',        icon: '👤' },
-    { id: 'queue',       label: 'Queued Print Jobs',      title: 'Queued Print Jobs',      icon: '📋' },
-    { id: 'forensics',   label: 'Backtracking Engine',    title: 'Backtracking Engine',    icon: '🔍' },
+    { id: 'checklist',   label: 'Setup Checklist',        title: 'Setup Checklist',        Icon: ListChecks },
+    { id: 'submissions', label: 'Department Submissions', title: 'Department Submissions', Icon: FolderLock },
+    { id: 'blueprint',   label: 'Paper Pattern & Preview',title: 'Paper Pattern & Preview',Icon: LayoutGrid },
+    { id: 'vault',       label: 'Blind Vault Registry',   title: 'Blind Vault Registry',   Icon: Lock },
+    { id: 'entropy',     label: 'Entropy & Server',       title: 'Entropy & Server',       Icon: Activity },
+    { id: 'stations',    label: 'Print Stations (PKI)',   title: 'Print Stations (PKI)',   Icon: ShieldCheck },
+    { id: 'edge',        label: 'Edge Print Node',        title: 'Edge Print Node',        Icon: Printer },
+    { id: 'operators',   label: 'Print Operators',        title: 'Print Operators',        Icon: Users },
+    { id: 'queue',       label: 'Queued Print Jobs',      title: 'Queued Print Jobs',      Icon: ClipboardList },
+    { id: 'forensics',   label: 'Backtracking Engine',    title: 'Backtracking Engine',    Icon: SearchCheck },
   ];
   const adminTabs = isApproverOnly
     ? allAdminTabs.filter(t => t.id === 'stations')
@@ -82,84 +99,82 @@ export default function CoePortal({
 
   const effectiveTab = isApproverOnly ? 'stations' : activeTab;
   return (
-    <div className="app-wrapper academic-theme" style={{ minHeight: '100vh', background: '#F8FAFC', padding: '16px 20px', fontFamily: '"Inter", sans-serif' }}>
+    <div className="academic-shell">
       <Toaster
-        position="top-right"
+        position="bottom-right"
         toastOptions={{
           style: {
             background: '#FFFFFF',
-            color: '#0F2547',
-            border: '1px solid #E2E8F0',
-            boxShadow: '0 10px 25px -5px rgba(15, 37, 71, 0.08)',
-            borderRadius: '12px',
-            fontSize: '13px'
+            color: '#172554',
+            border: '1px solid #172554',
+            boxShadow: '4px 4px 0 #172554',
+            borderRadius: '4px',
+            fontFamily: 'var(--font-sans)',
+            fontWeight: 600,
+            fontSize: '13px',
           },
-          success: { iconTheme: { primary: '#059669', secondary: '#FFFFFF' } },
-          error: { iconTheme: { primary: '#DC2626', secondary: '#FFFFFF' } },
+          success: { iconTheme: { primary: '#166534', secondary: '#FFFFFF' } },
+          error: { iconTheme: { primary: '#A8201A', secondary: '#FFFFFF' } },
         }}
       />
 
-      <div className="academic-shell">
-        {/* ── LEFT SIDEBAR (CRISP WHITE COLUMN) ── */}
+        {/* ── LEFT SIDEBAR (CUSTODY DOCKET) ── */}
         <aside className="academic-sidebar">
           <div>
             <div className="academic-brand">
-              <div className="academic-brand-icon">🛡️</div>
-              <div>
+              <div className="academic-brand-icon">
+                <ShieldCheck size={20} strokeWidth={1.75} aria-hidden="true" />
+              </div>
+              <div style={{ minWidth: 0 }}>
                 <div className="academic-brand-text">SecureStamp</div>
-                <div style={{ fontSize: 9.5, color: '#2563EB', fontWeight: 800, letterSpacing: '0.04em', textTransform: 'uppercase' }}>
-                  ● Examination &amp; Evaluation Cell
+                <div className="docket-mono" style={{ fontSize: 9, color: 'var(--rosette)', fontWeight: 500, letterSpacing: '0.05em', textTransform: 'uppercase' }}>
+                  Examination &amp; Evaluation Cell
                 </div>
               </div>
             </div>
 
-            <div className="academic-user-card" style={{ borderLeft: '3px solid #2563EB' }}>
-              <div className="academic-user-avatar" style={{ background: 'linear-gradient(135deg, #1E40AF 0%, #3B82F6 100%)', color: '#FFF' }}>
-                🏛️
+            <div className="academic-user-card" style={{ borderLeft: '3px solid var(--ink)' }}>
+              <div className="academic-user-avatar" style={{ background: 'var(--ink)', color: '#FFFFFF' }}>
+                <Landmark size={16} strokeWidth={1.75} aria-hidden="true" />
               </div>
-              <div style={{ overflow: 'hidden' }}>
+              <div style={{ overflow: 'hidden', minWidth: 0 }}>
                 <div className="academic-user-name" title={currentUser.name}>
                   {currentUser.name}
                 </div>
-                <div className="academic-user-role" style={{ color: '#2563EB', display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <span>{isApproverOnly ? 'Station Approver' : 'Chief Controller'} · {currentUser.id}</span>
+                <div className="academic-user-role docket-mono">
+                  {isApproverOnly ? 'APPROVER' : 'COE'} · {currentUser.id}
                 </div>
               </div>
             </div>
 
-            <nav className="academic-nav">
-              {adminTabs.map(t => (
-                <button
-                  key={t.id}
-                  type="button"
-                  className={`academic-nav-item ${effectiveTab === t.id ? 'active' : ''}`}
-                  onClick={() => setActiveTab(t.id)}
-                >
-                  <span className="academic-nav-icon">{t.icon}</span>
-                  <span>{t.title}</span>
-                </button>
-              ))}
+            <nav className="academic-nav" style={{ gap: 2 }}>
+              {adminTabs.map(t => {
+                const TabIcon = t.Icon;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    className={`academic-nav-item ${effectiveTab === t.id ? 'active' : ''}`}
+                    style={{ minHeight: 35, padding: '6px 10px', fontSize: 12.5 }}
+                    onClick={() => setActiveTab(t.id)}
+                  >
+                    <TabIcon size={16} strokeWidth={1.75} className="academic-nav-icon" aria-hidden="true" />
+                    <span>{t.title}</span>
+                  </button>
+                );
+              })}
             </nav>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ padding: '10px 12px', background: '#F8FAFC', borderRadius: '12px', border: '1px solid #E2E8F0', fontSize: 11, color: '#64748B' }}>
-              <div style={{ fontWeight: 800, color: '#0F2547', marginBottom: 2 }}>
-                🏛️ Institutional Authority
-              </div>
-              <div>Vasantdada Patil Pratishthan's College of Engineering and Visual Arts</div>
-            </div>
-
-            <button
-              type="button"
-              className="academic-logout-btn"
-              onClick={handleLogout}
-              title="Sign Out of COE Portal"
-            >
-              <span>🚪</span>
-              <span>Logout</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            className="academic-logout-btn"
+            onClick={handleLogout}
+            title="Sign Out of COE Portal"
+          >
+            <LogOut size={16} strokeWidth={1.75} aria-hidden="true" />
+            <span>Logout</span>
+          </button>
         </aside>
 
         {/* ── CENTER MAIN CONTENT ── */}
@@ -180,20 +195,21 @@ export default function CoePortal({
             </h1>
             <div className="academic-topbar-right" style={{ gap: 8, flexWrap: 'wrap' }}>
               <span
+                className="docket-mono"
                 title={cloudSync.sync_error || 'Connected to Supabase Cloud'}
                 style={{
                   padding: '4px 10px',
-                  borderRadius: 999,
-                  fontSize: 11.5,
-                  fontWeight: 800,
-                  background: cloudSync.storage_backend === 'supabase' ? '#ECFDF5' : '#FEF3C7',
-                  color: cloudSync.storage_backend === 'supabase' ? '#047857' : '#92400E',
-                  border: `1px solid ${cloudSync.storage_backend === 'supabase' ? '#6EE7B7' : '#F59E0B'}`,
+                  borderRadius: 4,
+                  fontSize: 11,
+                  fontWeight: 500,
+                  background: cloudSync.storage_backend === 'supabase' ? 'var(--success-tint)' : 'var(--warning-tint)',
+                  color: cloudSync.storage_backend === 'supabase' ? 'var(--success)' : 'var(--warning)',
+                  border: `1px solid ${cloudSync.storage_backend === 'supabase' ? 'var(--success)' : 'var(--warning)'}`,
                 }}
               >
                 {cloudSync.storage_backend === 'supabase'
-                  ? '☁️ Synced to Supabase Cloud'
-                  : '⚠️ Local Offline Mode — Not Shared Across PCs'}
+                  ? 'Synced to Supabase Cloud'
+                  : 'Local Offline Mode'}
               </span>
               <span className={`badge ${serverOnline ? 'badge-online' : 'badge-offline'}`}>
                 <span className="pulse-dot" />
@@ -219,16 +235,17 @@ export default function CoePortal({
           <div className="academic-hero-card">
             <div className="academic-hero-left">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
-                <span className="academic-hero-badge" style={{ background: '#EFF6FF', color: '#1D4ED8' }}>
-                  🏛️ Controller of Examinations (COE) Console
+                <span className="academic-hero-badge">
+                  <Landmark size={14} strokeWidth={1.75} aria-hidden="true" />
+                  <span>Controller of Examinations (COE) Console</span>
                 </span>
-                <span style={{ fontSize: 11.5, color: '#059669', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <span className="pulse-dot" style={{ background: '#10B981', width: 6, height: 6 }} /> Active Exam Cycle SH-2026
+                <span className="docket-mono" style={{ fontSize: 11, color: 'var(--success)', fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <span className="pulse-dot" style={{ background: 'var(--success)', width: 6, height: 6 }} /> Active Exam Cycle SH-2026
                 </span>
               </div>
 
               <h2 className="academic-hero-title">
-                Welcome back, {currentUser?.name || 'Dr. Exam Controller'} 🏛️
+                Welcome back, {currentUser?.name || 'Dr. Exam Controller'}
               </h2>
               <p className="academic-hero-sub">
                 Examination &amp; Evaluation Cell · Vasantdada Patil Pratishthan's College of Engineering and Visual Arts
@@ -242,49 +259,23 @@ export default function CoePortal({
                   className="academic-hero-btn"
                   onClick={() => setActiveTab('edge')}
                 >
-                  <span>🖨️</span>
+                  <Printer size={16} strokeWidth={1.75} aria-hidden="true" />
                   <span>Edge Print Authorizations</span>
                 </button>
                 <button
                   type="button"
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    padding: '10px 18px',
-                    background: '#FFFFFF',
-                    color: '#1E293B',
-                    borderRadius: '12px',
-                    border: '1px solid #CBD5E1',
-                    fontSize: '13px',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    boxShadow: '0 2px 6px rgba(0,0,0,0.03)'
-                  }}
+                  className="btn btn-ghost"
                   onClick={() => setActiveTab('blueprint')}
                 >
-                  <span>📐</span>
+                  <LayoutGrid size={16} strokeWidth={1.75} aria-hidden="true" />
                   <span>Paper Pattern &amp; Preview</span>
                 </button>
                 <button
                   type="button"
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    padding: '10px 18px',
-                    background: '#FFFFFF',
-                    color: '#1E293B',
-                    borderRadius: '12px',
-                    border: '1px solid #CBD5E1',
-                    fontSize: '13px',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    boxShadow: '0 2px 6px rgba(0,0,0,0.03)'
-                  }}
+                  className="btn btn-ghost"
                   onClick={() => setActiveTab('submissions')}
                 >
-                  <span>📁</span>
+                  <FolderLock size={16} strokeWidth={1.75} aria-hidden="true" />
                   <span>Department Matrix</span>
                 </button>
               </div>
@@ -292,40 +283,41 @@ export default function CoePortal({
 
             {/* Right Dossier / Status Pill */}
             <div className="academic-hero-dossier">
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid #E2E8F0', paddingBottom: 8 }}>
-                <span style={{ fontSize: 12, fontWeight: 800, color: '#0F2547' }}>
-                  🛡️ Institutional Authority &amp; Cloud Vault
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--rule)', paddingBottom: 8 }}>
+                <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <ShieldCheck size={15} strokeWidth={1.75} aria-hidden="true" />
+                  <span>Institutional Authority &amp; Cloud Vault</span>
                 </span>
-                <span style={{ fontSize: 11, color: '#059669', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <span className="pulse-dot" style={{ background: '#10B981', width: 6, height: 6 }} /> Active Status
+                <span className="docket-mono" style={{ fontSize: 10.5, color: 'var(--success)', fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <span className="pulse-dot" style={{ background: 'var(--success)', width: 6, height: 6 }} /> Active
                 </span>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, fontSize: 11.5 }}>
-                <div style={{ background: '#FFFFFF', padding: '8px 10px', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
-                  <div style={{ color: '#64748B', fontSize: 10 }}>Cloud Vault</div>
-                  <div style={{ fontWeight: 800, color: '#0F2547' }}>Supabase PostgreSQL</div>
+                <div style={{ background: '#FFFFFF', padding: '8px 10px', borderRadius: 4, border: '1px solid var(--rule)' }}>
+                  <div style={{ color: 'var(--muted)', fontSize: 10 }}>Cloud Vault</div>
+                  <div style={{ fontWeight: 700, color: 'var(--ink)' }}>Supabase PostgreSQL</div>
                 </div>
-                <div style={{ background: '#FFFFFF', padding: '8px 10px', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
-                  <div style={{ color: '#64748B', fontSize: 10 }}>Quantum Shield</div>
-                  <div style={{ fontWeight: 800, color: '#0F2547' }}>ML-KEM-768 + AES</div>
+                <div style={{ background: '#FFFFFF', padding: '8px 10px', borderRadius: 4, border: '1px solid var(--rule)' }}>
+                  <div style={{ color: 'var(--muted)', fontSize: 10 }}>Quantum Shield</div>
+                  <div className="docket-mono" style={{ fontWeight: 500, color: 'var(--ink)', fontSize: 11 }}>ML-KEM-768 + AES</div>
                 </div>
-                <div style={{ background: '#FFFFFF', padding: '8px 10px', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
-                  <div style={{ color: '#64748B', fontSize: 10 }}>Blind Server</div>
-                  <div style={{ fontWeight: 800, color: '#059669' }}>Zero Plaintext</div>
+                <div style={{ background: '#FFFFFF', padding: '8px 10px', borderRadius: 4, border: '1px solid var(--rule)' }}>
+                  <div style={{ color: 'var(--muted)', fontSize: 10 }}>Blind Server</div>
+                  <div style={{ fontWeight: 700, color: 'var(--success)' }}>Zero Plaintext</div>
                 </div>
-                <div style={{ background: '#FFFFFF', padding: '8px 10px', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
-                  <div style={{ color: '#64748B', fontSize: 10 }}>Exam Authority</div>
-                  <div style={{ fontWeight: 800, color: '#0F2547' }}>VPPCOE COE-CHIEF</div>
+                <div style={{ background: '#FFFFFF', padding: '8px 10px', borderRadius: 4, border: '1px solid var(--rule)' }}>
+                  <div style={{ color: 'var(--muted)', fontSize: 10 }}>Exam Authority</div>
+                  <div className="docket-mono" style={{ fontWeight: 500, color: 'var(--ink)', fontSize: 11 }}>VPPCOE COE-CHIEF</div>
                 </div>
               </div>
             </div>
           </div>
 
           {/* COE Global Activity Metrics Bar */}
-          <div className="academic-activity-bar" style={{ marginTop: 0, marginBottom: 6 }}>
+          <div className="academic-activity-bar" style={{ marginTop: 0, marginBottom: 4 }}>
             <div className="academic-activity-item">
               <div className="academic-activity-icon-box green">
-                <span>📝</span>
+                <FileText size={18} strokeWidth={1.75} aria-hidden="true" />
               </div>
               <div>
                 <div className="academic-activity-label">Vault Questions</div>
@@ -334,7 +326,7 @@ export default function CoePortal({
             </div>
             <div className="academic-activity-item">
               <div className="academic-activity-icon-box purple">
-                <span>💻</span>
+                <BookOpen size={18} strokeWidth={1.75} aria-hidden="true" />
               </div>
               <div>
                 <div className="academic-activity-label">Active Subjects</div>
@@ -343,7 +335,7 @@ export default function CoePortal({
             </div>
             <div className="academic-activity-item">
               <div className="academic-activity-icon-box amber">
-                <span>📑</span>
+                <FolderLock size={18} strokeWidth={1.75} aria-hidden="true" />
               </div>
               <div>
                 <div className="academic-activity-label">Department Submissions</div>
@@ -352,7 +344,7 @@ export default function CoePortal({
             </div>
             <div className="academic-activity-item">
               <div className="academic-activity-icon-box blue">
-                <span>☁️</span>
+                <Database size={18} strokeWidth={1.75} aria-hidden="true" />
               </div>
               <div>
                 <div className="academic-activity-label">Supabase Cloud Vault</div>
@@ -361,11 +353,11 @@ export default function CoePortal({
             </div>
             <div className="academic-activity-item">
               <div className="academic-activity-icon-box rose">
-                <span>🛡️</span>
+                <ShieldCheck size={18} strokeWidth={1.75} aria-hidden="true" />
               </div>
               <div>
                 <div className="academic-activity-label">Security Proof</div>
-                <div className="academic-activity-val">100% AES-256</div>
+                <div className="academic-activity-val docket-mono">100% AES-256</div>
               </div>
             </div>
           </div>
@@ -515,7 +507,6 @@ export default function CoePortal({
             </>
           )}
         </main>
-      </div>
     </div>
   );
 }

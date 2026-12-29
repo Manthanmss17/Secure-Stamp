@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { RefreshCw, ScrollText, Trash2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api } from '../../shared/api';
 
@@ -397,13 +398,13 @@ export default function ForensicBacktrackingTab({ serverOnline, addLog, currentU
               <span>⏳ {traceStage || 'Processing leaked document...'}</span>
               <span style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>{traceProgress}%</span>
             </div>
-            <div style={{ width: '100%', height: 8, background: '#DBEAFE', borderRadius: 999, overflow: 'hidden' }}>
+            <div style={{ width: '100%', height: 8, background: '#DBEAFE', borderRadius: 4, overflow: 'hidden' }}>
               <div
                 style={{
                   width: `${Math.max(8, traceProgress)}%`,
                   height: '100%',
                   background: 'linear-gradient(90deg, #2563EB, #3B82F6, #0EA5E9)',
-                  borderRadius: 999,
+                  borderRadius: 4,
                   transition: 'width 0.25s ease-out',
                 }}
               />
@@ -425,7 +426,7 @@ export default function ForensicBacktrackingTab({ serverOnline, addLog, currentU
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                 <span className="mono" style={{ fontSize: 13, fontWeight: 800, color: '#0F172A' }}>{activeReport.investigation_id}</span>
-                <span style={{ background: statusMeta.bg, color: statusMeta.color, border: `1px solid ${statusMeta.border}`, padding: '4px 12px', borderRadius: 999, fontSize: 12, fontWeight: 800 }}>
+                <span style={{ background: statusMeta.bg, color: statusMeta.color, border: `1px solid ${statusMeta.border}`, padding: '4px 12px', borderRadius: 4, fontSize: 12, fontWeight: 800 }}>
                   {finalAttribution.attributed ? 'Attribution status: VERIFIED' : 'Unable to establish reliable attribution.'}
                 </span>
               </div>
@@ -491,16 +492,17 @@ export default function ForensicBacktrackingTab({ serverOnline, addLog, currentU
       )}
 
       {/* ── INVESTIGATION HISTORY WITH FILTERS ── */}
-      <div style={{ background: '#FFFFFF', borderRadius: 16, border: '1px solid #E2E8F0', padding: '18px 22px', boxShadow: '0 4px 16px -2px rgba(15, 37, 71, 0.04)', display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div style={{ background: '#FFFFFF', borderRadius: 6, border: '1px solid var(--rule)', padding: '18px 22px', display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-          <h3 style={{ margin: 0, fontSize: 15, fontWeight: 800, color: '#0F172A' }}>
-            📜 Forensic Investigation History ({historyItems.length})
+          <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, fontFamily: 'var(--font-display)', color: 'var(--ink)', display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <ScrollText size={16} strokeWidth={1.75} aria-hidden="true" />
+            <span>Forensic Investigation History ({historyItems.length})</span>
           </h3>
           <div style={{ display: 'flex', gap: 8 }}>
             <button
               type="button"
               className="btn btn-ghost"
-              style={{ fontSize: 12, padding: '6px 12px', border: '1px solid #CBD5E1', borderRadius: 8 }}
+              style={{ fontSize: 12, padding: '6px 12px', border: '1px solid var(--field-border)', borderRadius: 4 }}
               onClick={() => setFilters({ verification_status: '', exam_title: '', subject: '', batch_id: '', fingerprint_id: '', date_from: '', date_to: '' })}
             >
               Reset Filters
@@ -508,21 +510,23 @@ export default function ForensicBacktrackingTab({ serverOnline, addLog, currentU
             <button
               type="button"
               className="btn btn-ghost"
-              style={{ fontSize: 12, padding: '6px 12px', border: '1px solid #FECACA', color: '#DC2626', background: '#FFF1F2', borderRadius: 8 }}
+              style={{ fontSize: 12, padding: '6px 12px', border: '1px solid var(--stamp)', color: 'var(--stamp)', background: 'var(--stamp-tint)', borderRadius: 4 }}
               onClick={handleClearHistory}
               disabled={historyItems.length === 0 || historyLoading || !serverOnline}
               title="Delete stored investigation history records"
             >
-              🗑 {filters.verification_status ? `Delete All ${filters.verification_status}` : 'Clear History'}
+              <Trash2 size={13} strokeWidth={1.75} aria-hidden="true" />
+              <span>{filters.verification_status ? `Delete All ${filters.verification_status}` : 'Clear History'}</span>
             </button>
             <button
               type="button"
               className="btn btn-ghost"
-              style={{ fontSize: 12, padding: '6px 12px', border: '1px solid #CBD5E1', borderRadius: 8 }}
+              style={{ fontSize: 12, padding: '6px 12px', border: '1px solid var(--field-border)', borderRadius: 4 }}
               onClick={loadForensicData}
               disabled={historyLoading || !serverOnline}
             >
-              {historyLoading ? '↻ Loading...' : '↻ Refresh'}
+              <RefreshCw size={13} strokeWidth={1.75} className={historyLoading ? 'animate-spin' : ''} aria-hidden="true" />
+              <span>{historyLoading ? 'Loading...' : 'Refresh'}</span>
             </button>
           </div>
         </div>
@@ -609,7 +613,7 @@ export default function ForensicBacktrackingTab({ serverOnline, addLog, currentU
                   <div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span className="mono" style={{ fontSize: 12, fontWeight: 800, color: '#2563EB' }}>{item.investigation_id}</span>
-                      <span style={{ background: sm.bg, color: sm.color, border: `1px solid ${sm.border}`, padding: '2px 8px', borderRadius: 999, fontSize: 10.5, fontWeight: 800 }}>
+                      <span style={{ background: sm.bg, color: sm.color, border: `1px solid ${sm.border}`, padding: '2px 8px', borderRadius: 4, fontSize: 10.5, fontWeight: 800 }}>
                         {itemAttr ? 'VERIFIED' : 'Unable to establish reliable attribution.'}
                       </span>
                       <span style={{ fontSize: 12, fontWeight: 700, color: '#0F172A' }}>{item.original_filename}</span>

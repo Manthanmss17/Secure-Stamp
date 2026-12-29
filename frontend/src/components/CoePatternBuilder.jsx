@@ -468,14 +468,14 @@ export default function CoePatternBuilder({
               fontSize: 11,
               fontWeight: 700,
               padding: '2px 8px',
-              borderRadius: 999,
+              borderRadius: 4,
               background: presetsBackend === 'supabase' ? '#ECFDF5' : '#FEF3C7',
               color: presetsBackend === 'supabase' ? '#047857' : '#92400E',
               border: `1px solid ${presetsBackend === 'supabase' ? '#6EE7B7' : '#FCD34D'}`,
             }}>
               {presetsBackend === 'supabase' ? '☁️ Cloud Presets Synced' : '💾 Local Presets'}
             </span>
-            <span style={{ fontSize: 11.5, fontWeight: 700, color: '#1D4ED8', background: '#EFF6FF', padding: '3px 10px', borderRadius: 999, border: '1px solid #BFDBFE' }}>
+            <span style={{ fontSize: 11.5, fontWeight: 700, color: '#1D4ED8', background: '#EFF6FF', padding: '3px 10px', borderRadius: 4, border: '1px solid #BFDBFE' }}>
               {formatPatternSummaryChip(safePattern)}
             </span>
             {shortNoteAvailableCount !== null && (
@@ -486,7 +486,7 @@ export default function CoePatternBuilder({
                   color: shortNoteAvailableCount > 0 ? '#065F46' : '#991B1B',
                   background: shortNoteAvailableCount > 0 ? '#ECFDF5' : '#FEF2F2',
                   padding: '3px 10px',
-                  borderRadius: 999,
+                  borderRadius: 4,
                   border: `1px solid ${shortNoteAvailableCount > 0 ? '#A7F3D0' : '#FECACA'}`,
                 }}
                 title="Short-note tagged questions available in Vault for SHORT_NOTE_GROUP sections"
@@ -1008,7 +1008,7 @@ export default function CoePatternBuilder({
                     padding: '3px 8px',
                     fontSize: 10.5,
                     fontWeight: 600,
-                    borderRadius: 999,
+                    borderRadius: 4,
                     border: '1px solid #CBD5E1',
                     background: '#F8FAFC',
                     color: '#334155',
@@ -1036,9 +1036,9 @@ export default function CoePatternBuilder({
 
           {/* Mode Toggle: Interactive Blueprint vs Custom JSON Editor */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-            <div style={{ display: 'inline-flex', background: '#F1F5F9', padding: 3, borderRadius: 10, border: '1px solid #CBD5E1' }}>
+            <div style={{ display: 'inline-flex', background: 'var(--paper-elevated)', padding: 3, borderRadius: 4, border: '1px solid var(--rule)' }}>
               {[
-                { id: 'interactive', label: '🧩 Interactive Blueprint' },
+                { id: 'interactive', label: 'Interactive Blueprint' },
                 { id: 'json', label: '{ } Custom JSON Editor' },
               ].map(tab => (
                 <button
@@ -1048,12 +1048,12 @@ export default function CoePatternBuilder({
                   style={{
                     padding: '6px 11px',
                     fontSize: 11.5,
-                    fontWeight: 800,
-                    borderRadius: 8,
+                    fontWeight: 700,
+                    borderRadius: 4,
                     border: 'none',
                     cursor: 'pointer',
-                    background: editorMode === tab.id ? '#2563EB' : 'transparent',
-                    color: editorMode === tab.id ? '#FFFFFF' : '#334155',
+                    background: editorMode === tab.id ? 'var(--ink)' : 'transparent',
+                    color: editorMode === tab.id ? '#FFFFFF' : 'var(--muted)',
                   }}
                 >
                   {tab.label}

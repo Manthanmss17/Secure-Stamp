@@ -1,4 +1,12 @@
 import React, { useState } from 'react';
+import { Building2, BookOpen, Calendar, Cpu, Globe, Laptop, Monitor, Radio, SlidersHorizontal, Zap } from 'lucide-react';
+
+const DEPT_ICON_MAP = {
+  IT: Laptop,
+  CE: Monitor,
+  AIDS: Cpu,
+  EXTC: Radio,
+};
 
 export const ACADEMIC_CURRICULUM = {
   "Department of Information Technology": {
@@ -197,37 +205,39 @@ export function AcademicHierarchySelector({
   };
 
   return (
-    <div className="glass-card academic-hierarchy-card" style={{ border: '1px solid rgba(139, 92, 246, 0.3)', background: 'var(--bg-glass)', marginBottom: 16 }}>
+    <div className="glass-card academic-hierarchy-card" style={{ border: '1px solid var(--rule)', background: 'var(--surface)', marginBottom: 16 }}>
       {/* ── Header with View Switcher & Action ── */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 14 }}>
         <div>
-          <h3 style={{ fontSize: 16, fontWeight: 800, color: 'var(--text-primary)', margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span>{title}</span>
-            <span className="badge badge-cyan" style={{ fontSize: 10 }}>COE CURRICULUM CONTROLLER</span>
+          <h3 style={{ fontSize: 16, fontWeight: 700, fontFamily: 'var(--font-display)', color: 'var(--ink)', margin: 0, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span>{title.replace(/^[^\w\s]+ /, '')}</span>
+            <span className="badge badge-cyan docket-mono" style={{ fontSize: 10 }}>COE CURRICULUM</span>
           </h3>
-          <p style={{ fontSize: 12, color: 'var(--text-muted)', margin: '4px 0 0' }}>
+          <p style={{ fontSize: 12, color: 'var(--muted)', margin: '3px 0 0' }}>
             {subtitle}
           </p>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           {/* Mode Switcher: Sliding Rail vs Compact Bar */}
-          <div style={{ display: 'flex', background: 'rgba(0,0,0,0.22)', padding: 3, borderRadius: 10, border: '1px solid var(--border)' }}>
+          <div style={{ display: 'flex', background: 'var(--paper-elevated)', padding: 3, borderRadius: 4, border: '1px solid var(--rule)' }}>
             <button
               type="button"
               className={`filter-btn ${viewMode === 'sliding' ? 'active' : ''}`}
-              style={{ fontSize: 11, padding: '4px 10px', borderRadius: 8 }}
+              style={{ fontSize: 11, padding: '4px 10px', borderRadius: 4, display: 'inline-flex', alignItems: 'center', gap: 4 }}
               onClick={() => setViewMode('sliding')}
             >
-              🎛️ Sliding Bars & Boxes
+              <SlidersHorizontal size={12} strokeWidth={1.75} aria-hidden="true" />
+              <span>Bars &amp; Boxes</span>
             </button>
             <button
               type="button"
               className={`filter-btn ${viewMode === 'compact' ? 'active' : ''}`}
-              style={{ fontSize: 11, padding: '4px 10px', borderRadius: 8 }}
+              style={{ fontSize: 11, padding: '4px 10px', borderRadius: 4, display: 'inline-flex', alignItems: 'center', gap: 4 }}
               onClick={() => setViewMode('compact')}
             >
-              ⚡ 1-Line Dropdowns
+              <Zap size={12} strokeWidth={1.75} aria-hidden="true" />
+              <span>Dropdowns</span>
             </button>
           </div>
 
@@ -235,15 +245,17 @@ export function AcademicHierarchySelector({
             <button
               className={`filter-btn ${isAllSelected ? 'active' : ''}`}
               onClick={onToggleAll}
-              style={{ fontSize: 11.5, padding: '6px 12px' }}
+              style={{ fontSize: 11.5, padding: '5px 10px', display: 'inline-flex', alignItems: 'center', gap: 4 }}
             >
-              🌐 All Vault Subjects
+              <Globe size={12} strokeWidth={1.75} aria-hidden="true" />
+              <span>All Vault Subjects</span>
             </button>
           )}
 
           {onActionClick && (
-            <button className="btn btn-primary" onClick={onActionClick} style={{ padding: '6px 14px', fontSize: 12 }}>
-              <span>⚡</span> {actionButtonText || 'Apply Selection'}
+            <button className="btn btn-primary" onClick={onActionClick} style={{ padding: '6px 12px', fontSize: 12 }}>
+              <Zap size={13} strokeWidth={1.75} aria-hidden="true" />
+              <span>{(actionButtonText || 'Apply Selection').replace(/^[^\w\s]+ /, '')}</span>
             </button>
           )}
         </div>
@@ -255,16 +267,18 @@ export function AcademicHierarchySelector({
           {/* 1. Department Sliding Track */}
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-              <span className="academic-step-title" style={{ color: 'var(--cyan)', margin: 0 }}>
-                🏢 Select Department:
+              <span className="academic-step-title" style={{ color: 'var(--ink)', margin: 0, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <Building2 size={13} strokeWidth={1.75} aria-hidden="true" />
+                <span>Select Department</span>
               </span>
-              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                Active: <strong style={{ color: 'var(--text-primary)' }}>{selectedDept.replace('Department of ', '')}</strong>
+              <span style={{ fontSize: 11, color: 'var(--muted)' }}>
+                Active: <strong style={{ color: 'var(--ink)' }}>{selectedDept.replace('Department of ', '')}</strong>
               </span>
             </div>
-            <div className="sliding-pill-rail">
+            <div className="sliding-pill-rail" style={{ flexWrap: 'wrap' }}>
               {Object.entries(ACADEMIC_CURRICULUM).map(([deptName, d]) => {
                 const isSelected = selectedDept === deptName && !isAllSelected;
+                const DeptIcon = DEPT_ICON_MAP[d.code] || Building2;
                 return (
                   <button
                     key={deptName}
@@ -272,9 +286,9 @@ export function AcademicHierarchySelector({
                     onClick={() => handleDeptSelect(deptName)}
                     className={`sliding-rail-item ${isSelected ? 'active-dept' : ''}`}
                   >
-                    <span style={{ fontSize: 16 }}>{d.icon}</span>
-                    <span style={{ fontWeight: 800 }}>{deptName.replace('Department of ', '')}</span>
-                    <span style={{ fontSize: 10, opacity: 0.75, padding: '2px 6px', background: 'rgba(255,255,255,0.06)', borderRadius: 4 }}>
+                    <DeptIcon size={14} strokeWidth={1.75} aria-hidden="true" />
+                    <span style={{ fontWeight: 700 }}>{deptName.replace('Department of ', '')}</span>
+                    <span className="docket-mono" style={{ fontSize: 10, padding: '1px 6px', background: '#EAECF3', color: '#172554', border: '1px solid #B9BED0', borderRadius: 4 }}>
                       {d.code}
                     </span>
                   </button>
@@ -288,10 +302,11 @@ export function AcademicHierarchySelector({
             {/* Year Timeline Track */}
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                <span className="academic-step-title" style={{ color: 'var(--amber)', margin: 0 }}>
-                  📅 Academic Year:
+                <span className="academic-step-title" style={{ color: 'var(--warning)', margin: 0, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <Calendar size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span>Academic Year</span>
                 </span>
-                <span style={{ fontSize: 11, color: 'var(--amber)', fontWeight: 700 }}>
+                <span className="docket-mono" style={{ fontSize: 11, color: 'var(--warning)', fontWeight: 500 }}>
                   {selectedYear}
                 </span>
               </div>
@@ -306,7 +321,7 @@ export function AcademicHierarchySelector({
                       onClick={() => handleYearSelect(yr)}
                       className={`timeline-step-btn ${isSelected ? 'selected' : ''}`}
                     >
-                      <span style={{ fontWeight: 800, fontSize: 12 }}>{shortLabel}</span>
+                      <span style={{ fontWeight: 700, fontSize: 12 }}>{shortLabel}</span>
                       <span style={{ fontSize: 9.5, opacity: 0.8 }}>{yr.split(' ')[0]}</span>
                     </button>
                   );
@@ -317,14 +332,15 @@ export function AcademicHierarchySelector({
             {/* Semester Sliding Rail */}
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                <span className="academic-step-title" style={{ color: 'var(--emerald)', margin: 0 }}>
-                  📑 Semester ({selectedYear}):
+                <span className="academic-step-title" style={{ color: 'var(--success)', margin: 0, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <BookOpen size={13} strokeWidth={1.75} aria-hidden="true" />
+                  <span>Semester ({selectedYear})</span>
                 </span>
-                <span style={{ fontSize: 11, color: 'var(--emerald)', fontWeight: 700 }}>
+                <span className="docket-mono" style={{ fontSize: 11, color: 'var(--success)', fontWeight: 500 }}>
                   {selectedSem}
                 </span>
               </div>
-              <div className="sliding-pill-rail" style={{ padding: 4 }}>
+              <div className="sliding-pill-rail" style={{ padding: 4, flexWrap: 'wrap' }}>
                 {availableSems.map(sm => {
                   const isSelected = selectedSem === sm && !isAllSelected;
                   return (
@@ -335,7 +351,6 @@ export function AcademicHierarchySelector({
                       className={`sliding-rail-item ${isSelected ? 'active-sem' : ''}`}
                       style={{ flex: 1, justifyContent: 'center' }}
                     >
-                      <span>📑</span>
                       <span>{sm}</span>
                     </button>
                   );
@@ -347,11 +362,11 @@ export function AcademicHierarchySelector({
           {/* 3. Subjects Bento Boxes Grid */}
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-              <span className="academic-step-title" style={{ color: 'var(--violet)', margin: 0 }}>
-                📚 Subject Bento Boxes in {selectedSem}
+              <span className="academic-step-title" style={{ color: 'var(--ink)', margin: 0 }}>
+                Subjects in {selectedSem}
               </span>
-              <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                {allDisplaySubjects.length} subjects available · Tap card to select
+              <span style={{ fontSize: 11, color: 'var(--muted)' }}>
+                {allDisplaySubjects.length} subjects available · Select card
               </span>
             </div>
 
@@ -368,30 +383,29 @@ export function AcademicHierarchySelector({
                     className={`bento-subject-card ${isSelected ? 'selected' : inVault ? 'has-vault' : ''}`}
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6, marginBottom: 8 }}>
-                      <div style={{ fontSize: 13, fontWeight: 800, color: isSelected ? 'var(--text-primary)' : inVault ? 'var(--emerald)' : 'var(--text-secondary)', lineHeight: 1.35 }}>
-                        <span style={{ marginRight: 6 }}>{isSelected ? '🎯' : inVault ? '📘' : '📖'}</span>
+                      <div style={{ fontSize: 13, fontWeight: 700, color: isSelected ? 'var(--ink)' : inVault ? 'var(--success)' : 'var(--muted)', lineHeight: 1.35 }}>
                         {subj}
                       </div>
                       {isSelected && (
-                        <span className="badge badge-cyan" style={{ fontSize: 9.5, padding: '2px 6px', fontWeight: 800, flexShrink: 0 }}>
+                        <span className="badge badge-cyan docket-mono" style={{ fontSize: 9.5, padding: '1px 6px', flexShrink: 0 }}>
                           ACTIVE
                         </span>
                       )}
                     </div>
 
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: 8, borderTop: '1px solid rgba(255,255,255,0.06)' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', paddingTop: 7, borderTop: '1px solid var(--rule)' }}>
                       {inVault ? (
-                        <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--emerald)', display: 'flex', alignItems: 'center', gap: 4 }}>
-                          <span className="pulse-dot" style={{ background: '#10B981', width: 6, height: 6 }} />
+                        <span className="docket-mono" style={{ fontSize: 10.5, fontWeight: 500, color: 'var(--success)', display: 'flex', alignItems: 'center', gap: 4 }}>
+                          <span className="pulse-dot" style={{ background: 'var(--success)', width: 6, height: 6 }} />
                           {stats.count} Qs ({stats.marks}M)
                         </span>
                       ) : (
-                        <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-                          ⚪ 0 Qs in Vault
+                        <span className="docket-mono" style={{ fontSize: 10, color: 'var(--muted)' }}>
+                          0 Qs in Vault
                         </span>
                       )}
-                      <span style={{ fontSize: 10.5, fontWeight: 700, color: isSelected ? 'var(--violet)' : 'var(--text-muted)' }}>
-                        {isSelected ? 'Selected ✓' : 'Select →'}
+                      <span style={{ fontSize: 10.5, fontWeight: 700, color: isSelected ? 'var(--ink)' : 'var(--muted)' }}>
+                        {isSelected ? 'Selected' : 'Select →'}
                       </span>
                     </div>
                   </div>
@@ -406,7 +420,7 @@ export function AcademicHierarchySelector({
       {viewMode === 'compact' && (
         <div className="compact-hierarchy-bar">
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--cyan)' }}>🏢 Dept:</span>
+            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink)' }}>Dept:</span>
             <select
               className="compact-select"
               value={selectedDept}
@@ -419,7 +433,7 @@ export function AcademicHierarchySelector({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--amber)' }}>📅 Year:</span>
+            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink)' }}>Year:</span>
             <select
               className="compact-select"
               value={selectedYear}
@@ -432,7 +446,7 @@ export function AcademicHierarchySelector({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--emerald)' }}>📑 Sem:</span>
+            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink)' }}>Sem:</span>
             <select
               className="compact-select"
               value={selectedSem}
@@ -445,7 +459,7 @@ export function AcademicHierarchySelector({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 220 }}>
-            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--violet)' }}>📚 Subject:</span>
+            <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink)' }}>Subject:</span>
             <select
               className="compact-select"
               style={{ flex: 1 }}
@@ -472,35 +486,35 @@ export function AcademicHierarchySelector({
           alignItems: 'center',
           justifyContent: 'space-between',
           flexWrap: 'wrap',
-          gap: 12,
-          marginTop: 16,
-          padding: '12px 18px',
-          background: 'rgba(0,0,0,0.22)',
-          borderRadius: 14,
-          border: '1px solid rgba(255,255,255,0.08)',
+          gap: 10,
+          marginTop: 14,
+          padding: '10px 14px',
+          background: 'var(--paper-elevated)',
+          borderRadius: 4,
+          border: '1px solid var(--rule)',
           fontSize: 12
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>Active Exam Target:</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+          <span style={{ color: 'var(--muted)', fontWeight: 700 }}>Active Exam Target:</span>
           <span className="badge badge-cyan">{selectedDept.replace('Department of ', '')}</span>
-          <span style={{ color: 'var(--text-muted)' }}>›</span>
+          <span style={{ color: 'var(--muted)' }}>›</span>
           <span className="badge badge-amber">{selectedYear}</span>
-          <span style={{ color: 'var(--text-muted)' }}>›</span>
+          <span style={{ color: 'var(--muted)' }}>›</span>
           <span className="badge badge-emerald">{selectedSem}</span>
-          <span style={{ color: 'var(--text-muted)' }}>›</span>
-          <strong style={{ color: 'var(--cyan)', fontWeight: 800, fontSize: 13 }}>{selectedSubject}</strong>
+          <span style={{ color: 'var(--muted)' }}>›</span>
+          <strong style={{ color: 'var(--ink)', fontWeight: 700, fontSize: 13 }}>{selectedSubject}</strong>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
           {getSubjectStats(selectedSubject).count > 0 ? (
-            <span style={{ color: 'var(--emerald)', fontWeight: 700, fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span className="pulse-dot" style={{ background: '#10B981' }} />
-              ✓ {getSubjectStats(selectedSubject).count} questions ({getSubjectStats(selectedSubject).marks} marks) ready in vault
+            <span className="docket-mono" style={{ color: 'var(--success)', fontWeight: 500, fontSize: 11, display: 'flex', alignItems: 'center', gap: 5 }}>
+              <span className="pulse-dot" style={{ background: 'var(--success)' }} />
+              {getSubjectStats(selectedSubject).count} questions ({getSubjectStats(selectedSubject).marks}M) ready
             </span>
           ) : (
-            <span style={{ color: 'var(--amber)', fontSize: 11.5 }}>
-              ⚠️ No questions uploaded yet for this subject
+            <span style={{ color: 'var(--warning)', fontSize: 11.5, fontWeight: 700 }}>
+              No questions uploaded yet for this subject
             </span>
           )}
           {onActionClick && (
@@ -508,9 +522,10 @@ export function AcademicHierarchySelector({
               type="button"
               className="btn btn-primary"
               onClick={onActionClick}
-              style={{ padding: '6px 14px', fontSize: 11.5 }}
+              style={{ padding: '6px 12px', fontSize: 11.5 }}
             >
-              <span>⚡</span> {actionButtonText || `Prepare Exam for ${selectedSubject}`}
+              <Zap size={13} strokeWidth={1.75} aria-hidden="true" />
+              <span>{(actionButtonText || `Prepare Exam for ${selectedSubject}`).replace(/^[^\w\s]+ /, '')}</span>
             </button>
           )}
         </div>

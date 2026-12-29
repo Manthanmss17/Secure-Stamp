@@ -511,7 +511,7 @@ export default function EdgePrintDispatch({
               {shortNoteAvailable !== null && (
                 <span style={{
                   padding: '4px 10px',
-                  borderRadius: 999,
+                  borderRadius: 4,
                   fontSize: 11,
                   fontWeight: 800,
                   background: shortNoteAvailable > 0 ? '#ECFDF5' : '#FEF3C7',
@@ -552,7 +552,7 @@ export default function EdgePrintDispatch({
                     }}
                     style={{
                       padding: '4px 10px',
-                      borderRadius: 999,
+                      borderRadius: 4,
                       fontSize: 11.5,
                       fontWeight: 700,
                       border: active ? '1.5px solid #2563EB' : '1px solid #CBD5E1',
@@ -668,7 +668,7 @@ export default function EdgePrintDispatch({
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
                 <span style={{
                   padding: '5px 11px',
-                  borderRadius: 999,
+                  borderRadius: 4,
                   fontSize: 11.5,
                   fontWeight: 800,
                   background: '#EFF6FF',

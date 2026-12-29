@@ -86,7 +86,7 @@ export default function ChangePasswordScreen({
         alignItems: 'center',
         justifyContent: 'center',
         padding: forced ? 24 : 0,
-        background: forced ? 'var(--bg-void, #F1F5F9)' : 'transparent',
+        background: forced ? 'var(--paper)' : 'transparent',
       }}
     >
       <div
@@ -97,23 +97,23 @@ export default function ChangePasswordScreen({
           width: '100%',
           maxWidth: 500,
           background: '#FFFFFF',
-          borderRadius: 18,
-          border: forced ? '2px solid #F59E0B' : '1px solid #E2E8F0',
-          padding: 26,
-          boxShadow: '0 20px 50px rgba(15, 23, 42, 0.14)',
+          borderRadius: 6,
+          border: forced ? '2px solid #92400E' : '2px solid #172554',
+          padding: 24,
+          boxShadow: '6px 6px 0 #172554',
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 14 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, marginBottom: 14, borderBottom: '3px double #172554', paddingBottom: 12 }}>
           <div>
             <StatusPill
               variant={forced ? 'warn' : 'neutral'}
               label={forced ? 'FIRST-LOGIN PASSWORD CHANGE REQUIRED' : 'UPDATE PASSWORD'}
             />
-            <h2 id="ss-chgpwd-title" style={{ margin: '10px 0 4px', fontSize: 19, fontWeight: 900, color: '#0F172A' }}>
+            <h2 id="ss-chgpwd-title" style={{ margin: '10px 0 4px', fontSize: 20, fontWeight: 700, color: '#172554', fontFamily: 'var(--font-display)' }}>
               Set Your Personal Account Password
             </h2>
-            <p style={{ margin: 0, fontSize: 12.5, color: '#475569' }}>
-              Signed in as <strong>@{user?.id || user?.username}</strong> ({user?.academicRole || user?.role}). All prior temporary tokens are invalidated when you save.
+            <p style={{ margin: 0, fontSize: 12.5, color: 'var(--muted)' }}>
+              Signed in as <strong className="docket-mono">@{user?.id || user?.username}</strong> ({user?.academicRole || user?.role}). All prior temporary tokens are invalidated when you save.
             </p>
           </div>
           {forced && onLogout && (
@@ -122,9 +122,10 @@ export default function ChangePasswordScreen({
               onClick={onLogout}
               style={{
                 padding: '6px 10px',
-                borderRadius: 8,
-                border: '1px solid #CBD5E1',
+                borderRadius: 4,
+                border: '1px solid #6B7391',
                 background: '#FFFFFF',
+                color: '#172554',
                 fontWeight: 700,
                 fontSize: 12,
                 cursor: 'pointer',
@@ -197,9 +198,9 @@ export default function ChangePasswordScreen({
               listStyle: 'none',
               margin: 0,
               padding: '10px 12px',
-              borderRadius: 10,
-              background: '#F8FAFC',
-              border: '1px solid #E2E8F0',
+              borderRadius: 4,
+              background: '#FAF9F5',
+              border: '1px solid #B9BED0',
               fontSize: 12,
               display: 'flex',
               flexDirection: 'column',
@@ -207,7 +208,7 @@ export default function ChangePasswordScreen({
             }}
           >
             {ruleRows.map((r) => (
-              <li key={r.label} style={{ color: r.ok ? '#166534' : '#64748B', fontWeight: r.ok ? 700 : 500 }}>
+              <li key={r.label} style={{ color: r.ok ? '#166534' : '#4B5575', fontWeight: r.ok ? 700 : 400 }}>
                 <span aria-hidden="true">{r.ok ? '✓ ' : '○ '}</span>
                 {r.label}
               </li>
@@ -222,9 +223,10 @@ export default function ChangePasswordScreen({
                 disabled={submitting}
                 style={{
                   padding: '9px 14px',
-                  borderRadius: 8,
-                  border: '1px solid #CBD5E1',
+                  borderRadius: 4,
+                  border: '1px solid #6B7391',
                   background: '#FFFFFF',
+                  color: '#172554',
                   fontWeight: 700,
                   cursor: 'pointer',
                 }}

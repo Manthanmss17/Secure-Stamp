@@ -593,59 +593,102 @@ export default function LivePrintConsole({
             className="btn btn-ghost"
             disabled={printingActive}
             onClick={onBack}
-            style={{ fontSize: 12.5, fontWeight: 800, padding: '7px 14px', borderRadius: 9, border: '1px solid #CBD5E1' }}
+            style={{ fontSize: 12, fontWeight: 700, padding: '7px 12px', borderRadius: 4, border: '1px solid var(--field-border)' }}
           >
             ← Back to Print Queue
           </button>
           <div>
-            <div style={{ fontSize: 11, fontWeight: 800, color: '#64748B' }}>{job.job_id}</div>
-            <div style={{ fontSize: 16, fontWeight: 900, color: '#0F172A' }}>{job.exam_title}</div>
+            <div className="docket-mono" style={{ fontSize: 11, fontWeight: 500, color: 'var(--rosette)' }}>{job.job_id}</div>
+            <div style={{ fontSize: 17, fontWeight: 700, fontFamily: 'var(--font-display)', color: 'var(--ink)' }}>{job.exam_title}</div>
           </div>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <span style={{
-            background: '#EFF6FF',
-            color: '#1D4ED8',
-            border: '1px solid #BFDBFE',
-            padding: '5px 11px',
-            borderRadius: 999,
-            fontSize: 11.5,
-            fontWeight: 800,
+          <span className="docket-mono" style={{
+            background: 'var(--paper-elevated)',
+            color: 'var(--ink)',
+            border: '1px solid var(--rule)',
+            padding: '4px 10px',
+            borderRadius: 4,
+            fontSize: 10.5,
+            fontWeight: 500,
           }}>
-            📐 {coePaperSize} · {formatDuplexLabel(coeDuplexMode)} (COE Locked • 100% Scale • 300 DPI)
+            {coePaperSize} · {formatDuplexLabel(coeDuplexMode)} (COE Locked · 100% · 300 DPI)
           </span>
           <button
             type="button"
             disabled={readinessLoading || printingActive}
             onClick={() => scanStationReadiness(false)}
             style={{
-              background: '#F8FAFC',
-              color: '#334155',
-              border: '1px solid #CBD5E1',
-              borderRadius: 9,
+              background: 'var(--paper-elevated)',
+              color: 'var(--ink)',
+              border: '1px solid var(--field-border)',
+              borderRadius: 4,
               padding: '6px 12px',
               fontSize: 12,
-              fontWeight: 800,
+              fontWeight: 700,
               cursor: 'pointer',
             }}
           >
-            {readinessLoading ? '↻ Scanning...' : '↻ Re-Scan Hardware'}
+            {readinessLoading ? 'Scanning...' : 'Re-Scan Hardware'}
           </button>
         </div>
       </div>
 
+      {/* 5-Stage Horizontal Chain of Custody Pipeline */}
+      {(() => {
+        const isDonePrint = progressData?.status === 'PRINTED' || progressData?.status === 'completed' || job?.status === 'completed';
+        const isReadinessReady = Boolean(readinessReport?.all_passed || readinessReport?.ready) || printingActive || isDonePrint;
+        const stages = [
+          { code: '01 · ENCRYPTED', label: 'Sealed Envelope', state: 'done', note: 'Done' },
+          { code: '02 · ASSIGNED', label: 'Operator Assigned', state: 'done', note: 'Done' },
+          { code: '03 · READINESS', label: 'Station Preflight', state: isReadinessReady ? 'done' : 'active', note: isReadinessReady ? 'Verified' : 'Waiting for you' },
+          { code: '04 · SILENT PRINT', label: 'Direct GDI Output', state: isDonePrint ? 'done' : printingActive ? 'active' : 'future', note: isDonePrint ? 'Done' : printingActive ? 'Printing' : 'Not started' },
+          { code: '05 · RAM SCRUB', label: 'Zeroization Proof', state: isDonePrint ? 'done' : 'future', note: isDonePrint ? 'Wiped' : 'Pending' },
+        ];
+        return (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 10 }}>
+            {stages.map(st => {
+              const borderColor = st.state === 'done' ? '#172554' : st.state === 'active' ? '#A8201A' : '#C9CDDA';
+              const textColor = st.state === 'done' ? '#172554' : st.state === 'active' ? '#A8201A' : '#4B5575';
+              return (
+                <div
+                  key={st.code}
+                  style={{
+                    background: '#FFFFFF',
+                    border: '1px solid #B9BED0',
+                    borderTop: `4px solid ${borderColor}`,
+                    borderRadius: 4,
+                    padding: '9px 11px',
+                  }}
+                >
+                  <div className="docket-mono" style={{ fontSize: 9.5, fontWeight: 500, color: textColor, letterSpacing: '0.05em' }}>
+                    {st.code}
+                  </div>
+                  <div style={{ fontSize: 12.5, fontWeight: 700, fontFamily: 'var(--font-display)', color: '#172554', marginTop: 2 }}>
+                    {st.label}
+                  </div>
+                  <div style={{ fontSize: 10.5, color: st.state === 'active' ? '#A8201A' : '#4B5575', marginTop: 1 }}>
+                    {st.note}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        );
+      })()}
+
       {/* Account Disabled Lockout Banner (> 3 Security Violations) */}
       {violationStats.disabled && (
         <div style={{
-          background: '#7F1D1D',
-          border: '2px solid #DC2626',
-          borderRadius: 14,
-          padding: '18px 20px',
+          background: '#A8201A',
+          border: '2px solid #172554',
+          borderRadius: 6,
+          padding: '16px 20px',
           color: '#FFFFFF',
         }}>
-          <div style={{ fontSize: 16, fontWeight: 900 }}>
-            ⛔ OPERATOR ID AUTOMATICALLY DISABLED ({violationStats.count} Violations Logged)
+          <div style={{ fontSize: 16, fontWeight: 700, fontFamily: 'var(--font-display)' }}>
+            OPERATOR ID AUTOMATICALLY DISABLED ({violationStats.count} Violations Logged)
           </div>
           <div style={{ fontSize: 13, marginTop: 4, opacity: 0.95 }}>
             Your Print Operator account exceeded the maximum 3 workspace security violations. Active printing has been aborted and OS spooler purged. Contact the COE to review audit logs and reactivate your ID.
@@ -656,11 +699,11 @@ export default function LivePrintConsole({
       {/* Continuous Violation Lockdown Alert */}
       {violation && !violationStats.disabled && (
         <div style={{
-          background: '#FEF2F2',
-          border: '2px solid #EF4444',
-          borderRadius: 14,
+          background: '#FDF2F2',
+          border: '2px solid #A8201A',
+          borderRadius: 6,
           padding: '14px 18px',
-          color: '#991B1B',
+          color: '#A8201A',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
@@ -668,13 +711,13 @@ export default function LivePrintConsole({
           gap: 12,
         }}>
           <div>
-            <div style={{ fontSize: 14, fontWeight: 900 }}>
-              🚨 Workspace Security Strike {violationStats.count} / {violationStats.maxAllowed} ({violation.type})
+            <div style={{ fontSize: 14, fontWeight: 700, fontFamily: 'var(--font-display)' }}>
+              Workspace Security Strike {violationStats.count} / {violationStats.maxAllowed} ({violation.type})
             </div>
             <div style={{ fontSize: 12.5, fontWeight: 600, marginTop: 2 }}>
               {violation.detail}
             </div>
-            <div style={{ fontSize: 11.5, fontWeight: 800, color: '#B91C1C', marginTop: 4 }}>
+            <div style={{ fontSize: 11.5, fontWeight: 700, color: '#A8201A', marginTop: 4 }}>
               Warning: Exceeding {violationStats.maxAllowed} violations ({violationStats.remaining} warning(s) remaining) will automatically DISABLE your Print Operator ID! (Note: Browser sandboxing detects Alt+Tab / PrintScreen violations and auto-stops capture apps, though OS keys cannot be blocked at kernel level.)
             </div>
           </div>
@@ -738,7 +781,7 @@ export default function LivePrintConsole({
                 fontSize: 10.5,
                 fontWeight: 800,
                 padding: '2px 8px',
-                borderRadius: 999,
+                borderRadius: 4,
                 background: spoolerZeroRetentionOk ? '#DCFCE7' : '#FEE2E2',
                 color: spoolerZeroRetentionOk ? '#166534' : '#991B1B',
               }}>
@@ -816,7 +859,7 @@ export default function LivePrintConsole({
               background: '#ECFDF5',
               border: '1px solid #A7F3D0',
               padding: '3px 9px',
-              borderRadius: 999,
+              borderRadius: 4,
             }}>
               🛡️ Auto Printer DRAM Flush Enforced After Print
             </span>
@@ -858,7 +901,7 @@ export default function LivePrintConsole({
                   <div key={chk.id} style={{ background: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: 8, padding: '8px 10px', fontSize: 12 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                       <span style={{ fontWeight: 800, color: '#0F172A' }}>{chk.label}</span>
-                      <span style={{ background: st.bg, color: st.fg, padding: '2px 8px', borderRadius: 999, fontSize: 10, fontWeight: 800 }}>
+                      <span style={{ background: st.bg, color: st.fg, padding: '2px 8px', borderRadius: 4, fontSize: 10, fontWeight: 800 }}>
                         {st.label}
                       </span>
                     </div>
@@ -1006,7 +1049,7 @@ export default function LivePrintConsole({
               background: isCompleted ? '#DCFCE7' : isWaitingForRam ? '#FEF3C7' : progressData?.status === 'PREVIEW_READY' ? '#FEF3C7' : printingActive ? '#DBEAFE' : isInterrupted ? '#FEF3C7' : '#F1F5F9',
               color: isCompleted ? '#166534' : isWaitingForRam ? '#B45309' : progressData?.status === 'PREVIEW_READY' ? '#92400E' : printingActive ? '#1D4ED8' : isInterrupted ? '#92400E' : '#475569',
               padding: '4px 10px',
-              borderRadius: 999,
+              borderRadius: 4,
               fontSize: 11,
               fontWeight: 900,
               textTransform: 'uppercase',
@@ -1053,7 +1096,7 @@ export default function LivePrintConsole({
               </span>
               <span>{pctCopies}%</span>
             </div>
-            <div style={{ height: 10, background: '#E2E8F0', borderRadius: 999, overflow: 'hidden' }}>
+            <div style={{ height: 10, background: '#E2E8F0', borderRadius: 4, overflow: 'hidden' }}>
               <div style={{
                 width: `${pctCopies}%`,
                 height: '100%',
@@ -1094,7 +1137,7 @@ export default function LivePrintConsole({
                 <span style={{ fontSize: 13.5, fontWeight: 900, color: '#92400E' }}>
                   ⏳ Between-Copy RAM Pause Watchdog Active (Pause #{ramWatchdog.pause_count || 1})
                 </span>
-                <span style={{ fontSize: 11.5, fontWeight: 800, background: '#FEF3C7', color: '#B45309', padding: '2px 8px', borderRadius: 999, border: '1px solid #F59E0B' }}>
+                <span style={{ fontSize: 11.5, fontWeight: 800, background: '#FEF3C7', color: '#B45309', padding: '2px 8px', borderRadius: 4, border: '1px solid #F59E0B' }}>
                   {Math.round(Number(ramWatchdog.wait_elapsed_sec || 0))}s / {Math.round(Number(ramWatchdog.wait_timeout_sec || 120))}s
                 </span>
               </div>

@@ -1,4 +1,16 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import {
+  AlertTriangle,
+  Ban,
+  CheckCircle2,
+  Lightbulb,
+  Lock,
+  RefreshCw,
+  Send,
+  ShieldCheck,
+  Upload,
+  X,
+} from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api } from '../../shared/api';
 import { normalizeThrownError } from '../../shared/api/errorMapper';
@@ -251,34 +263,37 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
       {/* Two-person PKI trust explanation banner */}
       <div style={{
-        background: 'linear-gradient(135deg, #EFF6FF 0%, #F8FAFC 100%)',
-        border: '1px solid #BFDBFE',
-        borderRadius: 14,
+        background: 'var(--paper-elevated)',
+        border: '1px solid var(--ink)',
+        borderTop: '3px double var(--ink)',
+        borderRadius: 6,
         padding: '14px 18px',
         display: 'flex',
         flexDirection: 'column',
         gap: 6,
       }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-          <div style={{ fontSize: 14, fontWeight: 800, color: '#1E3A8A' }}>
-            🔐 Print Station Enrollment & Two-Person Key Approval
+          <div style={{ fontSize: 15.5, fontWeight: 700, fontFamily: 'var(--font-display)', color: 'var(--ink)', display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+            <Lock size={16} strokeWidth={1.75} aria-hidden="true" />
+            <span>Print Station Enrollment &amp; Two-Person Key Approval</span>
           </div>
           <button
             type="button"
             className="btn btn-ghost"
             onClick={loadStationsAndOps}
             disabled={loading || !serverOnline}
-            style={{ fontSize: 12, fontWeight: 700, padding: '6px 12px', border: '1px solid #93C5FD', borderRadius: 8 }}
+            style={{ fontSize: 12, fontWeight: 700, padding: '6px 12px', border: '1px solid var(--field-border)', borderRadius: 4 }}
           >
-            {loading ? '↻ Refreshing...' : '↻ Refresh Stations'}
+            <RefreshCw size={13} strokeWidth={1.75} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
+            <span>{loading ? 'Refreshing...' : 'Refresh Stations'}</span>
           </button>
         </div>
-        <div style={{ fontSize: 12.5, color: '#334155', lineHeight: 1.5 }}>
-          Private keys never leave the Print Station. Propose only the exported public bundle (<code>.pub.json</code>), then a
+        <div style={{ fontSize: 12.5, color: 'var(--ink)', lineHeight: 1.5 }}>
+          Private keys never leave the Print Station. Propose only the exported public bundle (<code className="docket-mono">.pub.json</code>), then a
           <strong> different</strong> COE / Institute Admin reviewer must read the 64-character SHA-256 fingerprint off the station console,
           type it in full, and re-enter their password within <strong>24 hours</strong>.
         </div>
-        <div style={{ fontSize: 11.5, color: '#64748B' }}>
+        <div className="docket-mono" style={{ fontSize: 11, color: 'var(--muted)' }}>
           Signed in as <strong>@{actorUsername || 'coe'}</strong> · Future hardening: dedicated <code>STATION_APPROVER</code> permission &amp; college-LAN IP restriction at proxy.
         </div>
       </div>
@@ -287,33 +302,42 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
 
       {coverage?.backup_station_recommended && (
         <div style={{
-          background: '#FFFBEB',
-          border: '1px solid #FCD34D',
-          borderRadius: 12,
+          background: 'var(--warning-tint)',
+          border: '1px solid var(--warning)',
+          borderRadius: 4,
           padding: '10px 14px',
           fontSize: 12.5,
-          color: '#92400E',
+          color: 'var(--warning)',
+          display: 'flex',
+          alignItems: 'flex-start',
+          gap: 8,
         }}>
-          💡 <strong>Recommended Rule — Add a Backup Station:</strong> Only <strong>1</strong> print station is currently active. Enroll and approve a second healthy station so exams can still print and old keys can be re-wrapped if one PC fails or is replaced.
+          <Lightbulb size={15} strokeWidth={1.75} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+          <span>
+            <strong>Recommended Rule — Add a Backup Station:</strong> Only <strong>1</strong> print station is currently active. Enroll and approve a second healthy station so exams can still print and old keys can be re-wrapped if one PC fails or is replaced.
+          </span>
         </div>
       )}
 
       {coverage?.needs_rewrap && (
         <div style={{
-          background: '#FEF2F2',
-          border: '1.5px solid #FCA5A5',
-          borderRadius: 12,
+          background: 'var(--stamp-tint)',
+          border: '1.5px solid var(--stamp)',
+          borderRadius: 4,
           padding: '12px 16px',
           fontSize: 12.5,
-          color: '#991B1B',
+          color: 'var(--stamp)',
           display: 'flex',
           flexDirection: 'column',
           gap: 6,
         }}>
-          <div>
-            <strong>⚠️ Option A Re-Wrap Needed:</strong> One or more newly activated stations are missing encrypted envelopes for older questions. Run this command from an already-authorized ACTIVE station PC to re-wrap existing questions for all active stations:
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 7 }}>
+            <AlertTriangle size={15} strokeWidth={1.75} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+            <span>
+              <strong>Option A Re-Wrap Needed:</strong> One or more newly activated stations are missing encrypted envelopes for older questions. Run this command from an already-authorized ACTIVE station PC to re-wrap existing questions for all active stations:
+            </span>
           </div>
-          <code className="mono" style={{ fontSize: 11, background: '#FFFFFF', border: '1px solid #FECACA', borderRadius: 6, padding: '6px 8px', wordBreak: 'break-all' }}>
+          <code className="docket-mono" style={{ fontSize: 11, background: '#FFFFFF', border: '1px solid var(--stamp)', borderRadius: 4, padding: '6px 8px', wordBreak: 'break-all', color: 'var(--ink)' }}>
             {coverage.rewrap_command}
           </code>
         </div>
@@ -324,8 +348,8 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
         onSubmit={handlePropose}
         style={{
           background: '#FFFFFF',
-          border: '1px solid #E2E8F0',
-          borderRadius: 16,
+          border: '1px solid var(--rule)',
+          borderRadius: 6,
           padding: '18px 20px',
           display: 'flex',
           flexDirection: 'column',
@@ -334,11 +358,11 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: 15, fontWeight: 800, color: '#0F172A' }}>
+            <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, fontFamily: 'var(--font-display)', color: 'var(--ink)' }}>
               1. Propose Station Public Key Bundle
             </h3>
-            <div style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
-              Upload a <code>.pub.json</code> exported from the Desktop Print Operator &ldquo;Set Up This Station&rdquo; screen or paste JSON below.
+            <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
+              Upload a <code className="docket-mono">.pub.json</code> exported from the Desktop Print Operator &ldquo;Set Up This Station&rdquo; screen or paste JSON below.
             </div>
           </div>
           <label
@@ -347,16 +371,17 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
               alignItems: 'center',
               gap: 6,
               padding: '7px 12px',
-              borderRadius: 8,
-              border: '1px solid #CBD5E1',
-              background: '#F8FAFC',
-              color: '#0F172A',
+              borderRadius: 4,
+              border: '1px solid var(--field-border)',
+              background: 'var(--paper-elevated)',
+              color: 'var(--ink)',
               fontSize: 12,
               fontWeight: 700,
               cursor: 'pointer',
             }}
           >
-            📁 Upload .pub.json
+            <Upload size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span>Upload .pub.json</span>
             <input
               type="file"
               accept=".json,.pub.json,application/json"
@@ -373,15 +398,16 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
           <textarea
             id="station-bundle-json"
             rows={3}
-            className="inp mono"
+            className="inp docket-mono"
             value={bundleJsonText}
             onChange={(e) => applyParsedBundle(e.target.value)}
             placeholder='{"station_id":"sta-pilot-01","operator_username":"pilot-operator-1","mlkem_public_key_b64":"...","station_auth_pubkey_b64":"..."}'
-            style={{ width: '100%', fontSize: 11.5, padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1', background: '#F8FAFC' }}
+            style={{ width: '100%', fontSize: 11.5, padding: '8px 10px', borderRadius: 4 }}
           />
           {bundleParseErr && (
-            <div style={{ marginTop: 6, fontSize: 12, fontWeight: 700, color: '#B91C1C' }}>
-              ⚠️ {bundleParseErr}
+            <div style={{ marginTop: 6, fontSize: 12, fontWeight: 700, color: 'var(--stamp)', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <AlertTriangle size={13} strokeWidth={1.75} aria-hidden="true" />
+              <span>{bundleParseErr}</span>
             </div>
           )}
         </div>
@@ -394,12 +420,12 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
             <input
               id="station-prop-id"
               type="text"
-              className="inp mono"
+              className="inp docket-mono"
               value={stationId}
               onChange={(e) => setStationId(e.target.value)}
               placeholder="sta-pilot-01"
               required
-              style={{ width: '100%', fontSize: 12.5, padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1' }}
+              style={{ width: '100%', fontSize: 12.5, padding: '8px 10px', borderRadius: 4 }}
             />
           </div>
           <div>
@@ -414,7 +440,7 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
               value={operatorUsername}
               onChange={(e) => setOperatorUsername(e.target.value)}
               placeholder="pilot-operator-1"
-              style={{ width: '100%', fontSize: 12.5, padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1' }}
+              style={{ width: '100%', fontSize: 12.5, padding: '8px 10px', borderRadius: 4 }}
             />
             <datalist id="station-operators-datalist">
               {operators.map(op => (
@@ -439,7 +465,7 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
               onChange={(e) => setMlkemPubB64(e.target.value)}
               placeholder="Base64 encoded 1184-byte ML-KEM-768 public key"
               required
-              style={{ width: '100%', fontSize: 11.5, padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1' }}
+              style={{ width: '100%', fontSize: 11.5, padding: '8px 10px', borderRadius: 4 }}
             />
           </div>
           <div>
@@ -449,19 +475,19 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
             <input
               id="station-prop-ed25519"
               type="text"
-              className="inp mono"
+              className="inp docket-mono"
               value={authPubB64}
               onChange={(e) => setAuthPubB64(e.target.value)}
               placeholder="Base64 encoded 32-byte Ed25519 public key"
-              style={{ width: '100%', fontSize: 11.5, padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1' }}
+              style={{ width: '100%', fontSize: 11.5, padding: '8px 10px', borderRadius: 4 }}
             />
           </div>
         </div>
 
         {parsedFingerprint && (
-          <div style={{ fontSize: 12, background: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: 8, padding: '8px 12px' }}>
+          <div style={{ fontSize: 12, background: 'var(--paper-elevated)', border: '1px solid var(--rule)', borderRadius: 4, padding: '8px 12px' }}>
             <strong>Bundle SHA-256 Fingerprint:</strong>{' '}
-            <code className="mono">{parsedFingerprint}</code>
+            <code className="docket-mono">{parsedFingerprint}</code>
           </div>
         )}
 
@@ -471,14 +497,18 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
             style={{
               fontSize: 12,
               fontWeight: 700,
-              background: '#FEF2F2',
-              border: '1.5px solid #FCA5A5',
-              color: '#991B1B',
-              borderRadius: 8,
+              background: 'var(--stamp-tint)',
+              border: '1.5px solid var(--stamp)',
+              color: 'var(--stamp)',
+              borderRadius: 4,
               padding: '8px 12px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
             }}
           >
-            🚫 Station <code className="mono">{activeDuplicateMatch.station_id}</code> is already <strong>ACTIVE</strong> and approved. Duplicate enrollment is blocked — revoke it first if you need to replace its keys.
+            <Ban size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span>Station <code className="docket-mono">{activeDuplicateMatch.station_id}</code> is already <strong>ACTIVE</strong> and approved. Duplicate enrollment is blocked — revoke it first if you need to replace its keys.</span>
           </div>
         )}
 
@@ -487,22 +517,23 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
             type="submit"
             className="btn btn-primary"
             disabled={proposing || !serverOnline || !stationId.trim() || !mlkemPubB64.trim() || Boolean(activeDuplicateMatch)}
-            style={{ padding: '9px 18px', fontSize: 13, fontWeight: 800, borderRadius: 10 }}
+            style={{ padding: '9px 16px', fontSize: 13, fontWeight: 700, borderRadius: 4, background: 'var(--release-gradient)' }}
           >
-            {proposing ? 'Proposing...' : activeDuplicateMatch ? '🚫 Already Active' : '📨 Submit Enrollment Proposal'}
+            {activeDuplicateMatch ? <Ban size={14} strokeWidth={1.75} aria-hidden="true" /> : <Send size={14} strokeWidth={1.75} aria-hidden="true" />}
+            <span>{proposing ? 'Proposing...' : activeDuplicateMatch ? 'Already Active' : 'Submit Enrollment Proposal'}</span>
           </button>
         </div>
       </form>
 
       {/* ── SECTION B: PENDING SECOND-PERSON APPROVALS ── */}
-      <div style={{ background: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: 16, padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <h3 style={{ margin: 0, fontSize: 15, fontWeight: 800, color: '#0F172A' }}>
+      <div style={{ background: '#FFFFFF', border: '1px solid var(--rule)', borderRadius: 6, padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, fontFamily: 'var(--font-display)', color: 'var(--ink)' }}>
           2. Pending Approvals ({pendingStations.length})
         </h3>
         {loading && stations.length === 0 ? (
           <LoadingSkeleton rows={2} />
         ) : pendingStations.length === 0 ? (
-          <EmptyState icon="⏳" title="No pending station proposals" description="Submitted station public bundles awaiting out-of-band fingerprint verification will appear here." />
+          <EmptyState icon="" title="No pending station proposals" description="Submitted station public bundles awaiting out-of-band fingerprint verification will appear here." />
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {pendingStations.map((st) => {
@@ -512,9 +543,9 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
                 <div
                   key={st.station_id}
                   style={{
-                    border: `1.5px solid ${isExpired ? '#FCA5A5' : '#FCD34D'}`,
-                    background: isExpired ? '#FFF1F2' : '#FFFBEB',
-                    borderRadius: 12,
+                    border: `1.5px solid ${isExpired ? 'var(--stamp)' : 'var(--warning)'}`,
+                    background: isExpired ? 'var(--stamp-tint)' : 'var(--warning-tint)',
+                    borderRadius: 4,
                     padding: '14px 16px',
                     display: 'flex',
                     flexDirection: 'column',
@@ -523,10 +554,10 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <strong className="mono" style={{ fontSize: 14, color: '#0F172A' }}>{st.station_id}</strong>
+                      <strong className="docket-mono" style={{ fontSize: 14, color: 'var(--ink)' }}>{st.station_id}</strong>
                       <StatusPill tone={isExpired ? 'danger' : 'warning'} label={isExpired ? 'EXPIRED (>24h)' : 'PENDING APPROVAL'} />
-                      <span style={{ fontSize: 12, color: '#475569' }}>
-                        Operator: <strong>@{st.operator_username}</strong>
+                      <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+                        Operator: <strong className="docket-mono">@{st.operator_username}</strong>
                       </span>
                     </div>
                     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -540,9 +571,10 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
                           setTypedFingerprint('');
                           setApprovePassword('');
                         }}
-                        style={{ padding: '6px 14px', fontSize: 12, fontWeight: 800, borderRadius: 8 }}
+                        style={{ padding: '6px 14px', fontSize: 12, fontWeight: 700, borderRadius: 4 }}
                       >
-                        {isSelfProposer ? '🚫 Self-Approval Blocked' : '✅ Verify & Approve'}
+                        {isSelfProposer ? <Ban size={13} strokeWidth={1.75} aria-hidden="true" /> : <CheckCircle2 size={13} strokeWidth={1.75} aria-hidden="true" />}
+                        <span>{isSelfProposer ? 'Self-Approval Blocked' : 'Verify & Approve'}</span>
                       </button>
                       <button
                         type="button"
@@ -552,19 +584,20 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
                           setActionReason('');
                           setActionPassword('');
                         }}
-                        style={{ padding: '6px 12px', fontSize: 12, fontWeight: 700, borderRadius: 8, border: '1px solid #FCA5A5', color: '#B91C1C' }}
+                        style={{ padding: '6px 12px', fontSize: 12, fontWeight: 700, borderRadius: 4, border: '1px solid var(--stamp)', color: 'var(--stamp)', background: 'var(--stamp-tint)' }}
                       >
-                        ✖ Reject
+                        <X size={13} strokeWidth={1.75} aria-hidden="true" />
+                        <span>Reject</span>
                       </button>
                     </div>
                   </div>
-                  <div style={{ fontSize: 12, color: '#475569', display: 'flex', flexWrap: 'wrap', gap: 14 }}>
-                    <span>Proposed by: <strong>@{st.enrolled_by}</strong></span>
+                  <div style={{ fontSize: 12, color: 'var(--muted)', display: 'flex', flexWrap: 'wrap', gap: 14 }}>
+                    <span>Proposed by: <strong className="docket-mono">@{st.enrolled_by}</strong></span>
                     <span>Proposed at: {fmtDate(st.enrolled_at)}</span>
                     <span>Expires at: {fmtDate(st.expires_at)}</span>
                   </div>
                   {isSelfProposer && !isExpired && (
-                    <div style={{ fontSize: 12, fontWeight: 700, color: '#92400E' }}>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--warning)' }}>
                       Signed in as proposer (@{actorUsername}). Ask a different COE or Institute Admin reviewer to verify the fingerprint on the station screen and approve.
                     </div>
                   )}
@@ -580,9 +613,10 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
             onSubmit={handleApproveSubmit}
             style={{
               marginTop: 8,
-              background: '#F8FAFC',
-              border: '2px solid #2563EB',
-              borderRadius: 12,
+              background: 'var(--paper-elevated)',
+              border: '2px solid var(--ink)',
+              boxShadow: '4px 4px 0 var(--ink)',
+              borderRadius: 6,
               padding: '16px 18px',
               display: 'flex',
               flexDirection: 'column',
@@ -590,14 +624,14 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong style={{ fontSize: 14, color: '#1E3A8A' }}>
-                Out-of-Band Verification for <span className="mono">{approveTarget.station_id}</span>
+              <strong style={{ fontSize: 14.5, fontFamily: 'var(--font-display)', color: 'var(--ink)' }}>
+                Out-of-Band Verification for <span className="docket-mono">{approveTarget.station_id}</span>
               </strong>
               <button type="button" className="btn btn-ghost" onClick={() => setApproveTarget(null)} style={{ fontSize: 12 }}>
                 Cancel
               </button>
             </div>
-            <div style={{ fontSize: 12, color: '#475569' }}>
+            <div style={{ fontSize: 12, color: 'var(--muted)' }}>
               Read the 64-character SHA-256 fingerprint displayed on the station screen and type it below (spaces or colons are ignored), then re-enter your password.
             </div>
             <div>
@@ -607,7 +641,7 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
               <input
                 id="approve-fp-input"
                 type="text"
-                className="inp mono"
+                className="inp docket-mono"
                 value={typedFingerprint}
                 onChange={(e) => setTypedFingerprint(e.target.value)}
                 placeholder="Type all 64 hex characters from the station screen..."
@@ -616,13 +650,13 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
                   width: '100%',
                   fontSize: 12.5,
                   padding: '8px 10px',
-                  borderRadius: 8,
-                  border: `1.5px solid ${fpCompare?.matched ? '#10B981' : fpCompare?.typedLength > 0 ? '#F59E0B' : '#CBD5E1'}`,
+                  borderRadius: 4,
+                  border: `1.5px solid ${fpCompare?.matched ? 'var(--success)' : fpCompare?.typedLength > 0 ? 'var(--warning)' : 'var(--field-border)'}`,
                 }}
               />
-              <div style={{ marginTop: 4, fontSize: 11.5, fontWeight: 700, color: fpCompare?.matched ? '#047857' : '#64748B' }}>
+              <div className="docket-mono" style={{ marginTop: 4, fontSize: 11, fontWeight: 500, color: fpCompare?.matched ? 'var(--success)' : 'var(--muted)' }}>
                 {fpCompare?.matched
-                  ? '✅ Exact 64/64 fingerprint match'
+                  ? 'Exact 64/64 fingerprint match'
                   : `Entered ${fpCompare?.typedLength || 0}/64 hex chars${!fpCompare?.isHex ? ' (non-hex character detected)' : ''}`}
               </div>
             </div>
@@ -638,7 +672,7 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
                 onChange={(e) => setApprovePassword(e.target.value)}
                 placeholder="Confirm identity with your password"
                 required
-                style={{ width: '100%', maxWidth: 340, fontSize: 12.5, padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1' }}
+                style={{ width: '100%', maxWidth: 340, fontSize: 12.5, padding: '8px 10px', borderRadius: 4 }}
               />
             </div>
             <div style={{ display: 'flex', gap: 10 }}>
@@ -646,9 +680,10 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
                 type="submit"
                 className="btn btn-primary"
                 disabled={approveBusy || !fpCompare?.matched || !approvePassword.trim()}
-                style={{ padding: '8px 18px', fontSize: 13, fontWeight: 800, borderRadius: 8 }}
+                style={{ padding: '8px 18px', fontSize: 13, fontWeight: 700, borderRadius: 4, background: 'var(--release-gradient)' }}
               >
-                {approveBusy ? 'Activating...' : '🔐 Activate Station'}
+                <ShieldCheck size={14} strokeWidth={1.75} aria-hidden="true" />
+                <span>{approveBusy ? 'Activating...' : 'Activate Station'}</span>
               </button>
             </div>
           </form>
@@ -656,12 +691,12 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
       </div>
 
       {/* ── SECTION C: STATION REGISTRY (ACTIVE / REVOKED / REJECTED / EXPIRED) ── */}
-      <div style={{ background: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: 16, padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <h3 style={{ margin: 0, fontSize: 15, fontWeight: 800, color: '#0F172A' }}>
+      <div style={{ background: '#FFFFFF', border: '1px solid var(--rule)', borderRadius: 6, padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, fontFamily: 'var(--font-display)', color: 'var(--ink)' }}>
           3. Enrolled &amp; Historical Print Stations ({registryStations.length})
         </h3>
         {registryStations.length === 0 ? (
-          <EmptyState icon="🖨️" title="No active or historical stations yet" description="Once a pending proposal passes second-person fingerprint verification, the station becomes ACTIVE here." />
+          <EmptyState icon="" title="No active or historical stations yet" description="Once a pending proposal passes second-person fingerprint verification, the station becomes ACTIVE here." />
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {registryStations.map((st) => {
@@ -672,17 +707,18 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
                 <div
                   key={st.station_id}
                   style={{
-                    border: '1px solid #E2E8F0',
-                    borderRadius: 12,
+                    border: '1px solid var(--rule)',
+                    borderRadius: 4,
                     padding: '12px 16px',
                     display: 'flex',
                     flexDirection: 'column',
                     gap: 6,
+                    background: 'var(--paper-elevated)',
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <strong className="mono" style={{ fontSize: 13.5 }}>{st.station_id}</strong>
+                      <strong className="docket-mono" style={{ fontSize: 13.5, color: 'var(--ink)' }}>{st.station_id}</strong>
                       <StatusPill tone={meta.tone} label={meta.label} />
                       {covRow && covRow.total_envelope_questions > 0 && (
                         <StatusPill
@@ -692,8 +728,8 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
                             : `Missing ${covRow.missing_questions}/${covRow.total_envelope_questions} (Re-wrap)`}
                         />
                       )}
-                      <span style={{ fontSize: 12, color: '#475569' }}>@{st.operator_username}</span>
-                      <span className="mono" style={{ fontSize: 11, color: '#64748B' }}>Key ID: {st.key_id}</span>
+                      <span className="docket-mono" style={{ fontSize: 11.5, color: 'var(--muted)' }}>@{st.operator_username}</span>
+                      <span className="docket-mono" style={{ fontSize: 11, color: 'var(--muted)' }}>Key ID: {st.key_id}</span>
                     </div>
                     {upperStatus === 'ACTIVE' && (
                       <button
@@ -704,16 +740,17 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
                           setActionReason('');
                           setActionPassword('');
                         }}
-                        style={{ padding: '5px 12px', fontSize: 12, fontWeight: 700, borderRadius: 8, border: '1px solid #FCA5A5', color: '#B91C1C' }}
+                        style={{ padding: '5px 12px', fontSize: 12, fontWeight: 700, borderRadius: 4, border: '1px solid var(--stamp)', color: 'var(--stamp)', background: 'var(--stamp-tint)' }}
                       >
-                        🚫 Revoke Station
+                        <Ban size={13} strokeWidth={1.75} aria-hidden="true" />
+                        <span>Revoke Station</span>
                       </button>
                     )}
                   </div>
-                  <div style={{ fontSize: 11.5, color: '#64748B', display: 'flex', flexWrap: 'wrap', gap: 12 }}>
-                    <span>Proposed by: <strong>@{st.enrolled_by}</strong></span>
-                    {st.approved_by && <span>Approved by: <strong>@{st.approved_by}</strong> ({fmtDate(st.approved_at)})</span>}
-                    {st.rejected_by && <span>Rejected by: <strong>@{st.rejected_by}</strong> — {st.reject_reason}</span>}
+                  <div style={{ fontSize: 11.5, color: 'var(--muted)', display: 'flex', flexWrap: 'wrap', gap: 12 }}>
+                    <span>Proposed by: <strong className="docket-mono">@{st.enrolled_by}</strong></span>
+                    {st.approved_by && <span>Approved by: <strong className="docket-mono">@{st.approved_by}</strong> ({fmtDate(st.approved_at)})</span>}
+                    {st.rejected_by && <span>Rejected by: <strong className="docket-mono">@{st.rejected_by}</strong> — {st.reject_reason}</span>}
                     {st.revoked_at && <span>Revoked ({fmtDate(st.revoked_at)}) {st.revoke_reason ? `— ${st.revoke_reason}` : ''}</span>}
                   </div>
                 </div>
@@ -731,7 +768,7 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
           style={{
             position: 'fixed',
             inset: 0,
-            background: 'rgba(15, 23, 42, 0.55)',
+            background: 'rgba(23, 37, 84, 0.55)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -743,19 +780,20 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
             onSubmit={handleRejectOrRevokeSubmit}
             style={{
               background: '#FFFFFF',
-              borderRadius: 16,
+              border: '2px solid #A8201A',
+              boxShadow: '6px 6px 0 #172554',
+              borderRadius: 6,
               padding: 22,
               maxWidth: 440,
               width: '100%',
               display: 'flex',
               flexDirection: 'column',
               gap: 12,
-              boxShadow: '0 20px 40px -10px rgba(15, 23, 42, 0.25)',
             }}
           >
-            <h4 style={{ margin: 0, fontSize: 16, fontWeight: 800, color: '#991B1B' }}>
+            <h4 style={{ margin: 0, fontSize: 17, fontWeight: 700, fontFamily: 'var(--font-display)', color: 'var(--stamp)' }}>
               {actionTarget.mode === 'reject' ? 'Reject Station Proposal' : 'Revoke Active Print Station'}:{' '}
-              <span className="mono">{actionTarget.station.station_id}</span>
+              <span className="docket-mono">{actionTarget.station.station_id}</span>
             </h4>
             <div>
               <label className="input-label" htmlFor="station-action-reason" style={{ fontSize: 12, fontWeight: 700 }}>
@@ -769,7 +807,7 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
                 onChange={(e) => setActionReason(e.target.value)}
                 placeholder={actionTarget.mode === 'reject' ? 'e.g. Fingerprint mismatch with station console' : 'e.g. Key rotation or hardware replacement'}
                 required={actionTarget.mode === 'reject'}
-                style={{ width: '100%', fontSize: 12.5, padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1' }}
+                style={{ width: '100%', fontSize: 12.5, padding: '8px 10px', borderRadius: 4 }}
               />
             </div>
             <div>
@@ -783,7 +821,7 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
                 value={actionPassword}
                 onChange={(e) => setActionPassword(e.target.value)}
                 required
-                style={{ width: '100%', fontSize: 12.5, padding: '8px 10px', borderRadius: 8, border: '1px solid #CBD5E1' }}
+                style={{ width: '100%', fontSize: 12.5, padding: '8px 10px', borderRadius: 4 }}
               />
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
@@ -799,7 +837,7 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
                 type="submit"
                 className="btn btn-primary"
                 disabled={actionBusy}
-                style={{ padding: '7px 16px', fontSize: 12.5, fontWeight: 800, background: '#DC2626', color: '#FFFFFF', borderRadius: 8 }}
+                style={{ padding: '7px 16px', fontSize: 12.5, fontWeight: 700, background: 'var(--stamp)', color: '#FFFFFF', borderRadius: 4 }}
               >
                 {actionBusy ? 'Saving...' : actionTarget.mode === 'reject' ? 'Confirm Reject' : 'Confirm Revoke'}
               </button>

@@ -570,7 +570,7 @@ export function TestPaperPreviewModal({ jobId, pdfUrl, onClose }) {
             </div>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ background: '#FEF3C7', color: '#92400E', border: '1px solid #F59E0B', fontSize: 11, fontWeight: 800, padding: '3px 9px', borderRadius: 999 }}>
+            <span style={{ background: '#FEF3C7', color: '#92400E', border: '1px solid #F59E0B', fontSize: 11, fontWeight: 800, padding: '3px 9px', borderRadius: 4 }}>
               ONE-TIME VIEW
             </span>
             <button

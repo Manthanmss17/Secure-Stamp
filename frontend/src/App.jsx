@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
+import { KeyRound, LogOut } from 'lucide-react';
 import { Toaster, toast } from 'react-hot-toast';
 import { api, setAuthLifecycleHandlers, setSessionTransitioning } from './shared/api';
 import { now } from './shared/ui/CommonUi';
@@ -15,10 +16,25 @@ import './App.css';
 const ChangePasswordScreen = lazy(() => import('./features/auth/ChangePasswordScreen'));
 
 const PortalFallback = () => (
-  <div style={{ minHeight: '60vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#475569', fontWeight: 700, fontSize: 14 }}>
+  <div style={{ minHeight: '60vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--muted)', fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 15 }}>
     Loading SecureStamp portal...
   </div>
 );
+
+const DOCKET_TOAST_OPTIONS = {
+  style: {
+    background: '#FFFFFF',
+    color: '#172554',
+    border: '1px solid #172554',
+    boxShadow: '4px 4px 0 #172554',
+    borderRadius: '4px',
+    fontFamily: 'var(--font-sans)',
+    fontWeight: 600,
+    fontSize: '13px',
+  },
+  success: { iconTheme: { primary: '#166534', secondary: '#FFFFFF' } },
+  error: { iconTheme: { primary: '#A8201A', secondary: '#FFFFFF' } },
+};
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState(null);
@@ -176,7 +192,7 @@ export default function App() {
     if (notice) {
       toast.error(notice);
     } else {
-      toast('Logged out of session', { icon: '👋' });
+      toast('Logged out of session');
     }
   }, []);
 
@@ -249,14 +265,7 @@ export default function App() {
   if (!currentUser) {
     return (
       <div className="app-wrapper">
-        <Toaster
-          position="top-right"
-          toastOptions={{
-            style: { background: '#0F1525', color: '#E2E8F0', border: '1px solid rgba(255,255,255,0.1)' },
-            success: { iconTheme: { primary: '#10B981', secondary: '#0F1525' } },
-            error: { iconTheme: { primary: '#F43F5E', secondary: '#0F1525' } },
-          }}
-        />
+        <Toaster position="bottom-right" toastOptions={DOCKET_TOAST_OPTIONS} />
         <Suspense fallback={<PortalFallback />}>
           <LoginPage onLogin={handleLogin} theme={theme} setTheme={setTheme} serverOnline={serverOnline} sessionNotice={sessionNotice} />
         </Suspense>
@@ -267,7 +276,7 @@ export default function App() {
   if (currentUser.mustChangePassword) {
     return (
       <div className="app-wrapper">
-        <Toaster position="top-right" />
+        <Toaster position="bottom-right" toastOptions={DOCKET_TOAST_OPTIONS} />
         <Suspense fallback={<PortalFallback />}>
           <ChangePasswordScreen
             user={currentUser}
@@ -288,50 +297,58 @@ export default function App() {
         alignItems: 'center',
         justifyContent: 'space-between',
         gap: 10,
-        padding: '6px 16px',
-        background: '#0F172A',
-        color: '#E2E8F0',
+        padding: '6px 18px',
+        background: '#172554',
+        color: '#FFFFFF',
         fontSize: 12,
-        borderBottom: '1px solid #1E293B',
+        borderBottom: '2px solid #0F172A',
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-        <strong style={{ color: '#FFFFFF' }}>@{currentUser.username || currentUser.id}</strong>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <strong className="docket-mono" style={{ color: '#FFFFFF', fontSize: 12 }}>@{currentUser.username || currentUser.id}</strong>
         <StatusPill variant={serverOnline ? 'ok' : 'warn'} label={serverOnline ? 'SERVER READY' : 'OFFLINE'} />
-        <span style={{ color: '#94A3B8' }}>{currentUser.academicRole || currentUser.role}</span>
+        <span style={{ color: '#C9CDDA', fontSize: 11.5 }}>{currentUser.academicRole || currentUser.role}</span>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <button
           type="button"
           onClick={() => setChangePwdModalOpen(true)}
           style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
             padding: '4px 10px',
-            borderRadius: 6,
-            border: '1px solid #334155',
-            background: '#1E293B',
-            color: '#F8FAFC',
-            fontWeight: 700,
-            fontSize: 11.5,
-            cursor: 'pointer',
-          }}
-        >
-          🔑 Change Password
-        </button>
-        <button
-          type="button"
-          onClick={() => handleLogout()}
-          style={{
-            padding: '4px 10px',
-            borderRadius: 6,
-            border: '1px solid #7F1D1D',
-            background: '#991B1B',
+            borderRadius: 4,
+            border: '1px solid #6B7391',
+            background: '#273256',
             color: '#FFFFFF',
             fontWeight: 700,
             fontSize: 11.5,
             cursor: 'pointer',
           }}
         >
-          Sign Out
+          <KeyRound size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>Change Password</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => handleLogout()}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '4px 10px',
+            borderRadius: 4,
+            border: '1px solid #FECACA',
+            background: '#A8201A',
+            color: '#FFFFFF',
+            fontWeight: 700,
+            fontSize: 11.5,
+            cursor: 'pointer',
+          }}
+        >
+          <LogOut size={14} strokeWidth={1.75} aria-hidden="true" />
+          <span>Sign Out</span>
         </button>
       </div>
     </div>
@@ -344,7 +361,7 @@ export default function App() {
       style={{
         position: 'fixed',
         inset: 0,
-        background: 'rgba(15, 23, 42, 0.68)',
+        background: 'rgba(23, 37, 84, 0.55)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -371,14 +388,7 @@ export default function App() {
         {sessionUtilityBar}
         {changePwdModalOverlay}
         <div style={{ maxWidth: 1180, margin: '0 auto', padding: '20px' }}>
-          <Toaster
-            position="top-right"
-            toastOptions={{
-              style: { background: '#0F172A', color: '#F8FAFC', border: '1px solid #334155', fontWeight: 600, fontSize: '13px' },
-              success: { iconTheme: { primary: '#10B981', secondary: '#0F172A' } },
-              error: { iconTheme: { primary: '#F43F5E', secondary: '#0F172A' } },
-            }}
-          />
+          <Toaster position="bottom-right" toastOptions={DOCKET_TOAST_OPTIONS} />
           <Suspense fallback={<PortalFallback />}>
             <PrintOperatorPortal user={currentUser} serverOnline={serverOnline} onLogout={handleLogout} />
           </Suspense>
@@ -392,6 +402,7 @@ export default function App() {
       <>
         {sessionUtilityBar}
         {changePwdModalOverlay}
+        <Toaster position="bottom-right" toastOptions={DOCKET_TOAST_OPTIONS} />
         <Suspense fallback={<PortalFallback />}>
           <InstituteAdminPortal user={currentUser} serverOnline={serverOnline} onLogout={handleLogout} />
         </Suspense>

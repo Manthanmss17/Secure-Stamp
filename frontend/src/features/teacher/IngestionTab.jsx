@@ -1207,7 +1207,7 @@ export default function IngestionTab({
               alignItems: 'center',
               gap: 8,
               padding: '7px 16px',
-              borderRadius: 999,
+              borderRadius: 4,
               background: wizardStep === 1 ? 'linear-gradient(135deg, #1E40AF 0%, #2563EB 100%)' : '#FFFFFF',
               color: wizardStep === 1 ? '#ffffff' : '#334E68',
               border: wizardStep === 1 ? 'none' : '1px solid #CBD5E1',
@@ -1240,7 +1240,7 @@ export default function IngestionTab({
               alignItems: 'center',
               gap: 8,
               padding: '7px 16px',
-              borderRadius: 999,
+              borderRadius: 4,
               background: wizardStep === 2 ? 'linear-gradient(135deg, #1E40AF 0%, #2563EB 100%)' : '#FFFFFF',
               color: wizardStep === 2 ? '#ffffff' : '#334E68',
               border: wizardStep === 2 ? 'none' : '1px solid #CBD5E1',
@@ -1274,7 +1274,7 @@ export default function IngestionTab({
               alignItems: 'center',
               gap: 8,
               padding: '7px 16px',
-              borderRadius: 999,
+              borderRadius: 4,
               background: wizardStep === 3 ? 'linear-gradient(135deg, #1E40AF 0%, #2563EB 100%)' : '#FFFFFF',
               color: wizardStep === 3 ? '#ffffff' : '#334E68',
               border: wizardStep === 3 ? 'none' : '1px solid #CBD5E1',
@@ -1690,7 +1690,7 @@ export default function IngestionTab({
                         onClick={() => { setDeptScopeFilter('ALL'); setSelectedCourseIdx(0); }}
                         style={{
                           padding: '3px 9px',
-                          borderRadius: 999,
+                          borderRadius: 4,
                           fontSize: 10.5,
                           fontWeight: 700,
                           border: `1px solid ${deptScopeFilter === 'ALL' ? '#1E3A8A' : '#CBD5E1'}`,
@@ -1708,7 +1708,7 @@ export default function IngestionTab({
                           onClick={() => { setDeptScopeFilter(dc); setSelectedCourseIdx(0); }}
                           style={{
                             padding: '3px 9px',
-                            borderRadius: 999,
+                            borderRadius: 4,
                             fontSize: 10.5,
                             fontWeight: 700,
                             border: `1px solid ${deptScopeFilter === dc ? '#0F766E' : '#CBD5E1'}`,
@@ -3048,7 +3048,7 @@ export default function IngestionTab({
                             alignItems: 'center',
                             gap: 4,
                             padding: '2px 8px',
-                            borderRadius: 999,
+                            borderRadius: 4,
                             fontSize: 10.5,
                             fontWeight: 800,
                             cursor: 'pointer',
@@ -3594,35 +3594,29 @@ export default function IngestionTab({
           {/* ── DUPLICATE CHECK & REVIEW PANEL ── */}
           <div
             style={{
-              background: 'var(--bg-panel)',
-              border: `1px solid ${unresolvedDupCount > 0 ? 'rgba(244, 63, 94, 0.45)' : 'rgba(16, 185, 129, 0.35)'}`,
-              borderRadius: 14,
+              background: '#FFFFFF',
+              border: unresolvedDupCount > 0 ? '2px solid #A8201A' : '1px solid #166534',
+              boxShadow: unresolvedDupCount > 0 ? '4px 4px 0 #A8201A' : 'none',
+              borderRadius: 6,
               padding: '16px 20px',
               display: 'flex',
               flexDirection: 'column',
-              gap: 14
+              gap: 12
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                <span style={{ fontSize: 15, fontWeight: 800, color: 'var(--text-primary)' }}>
-                  🔍 Duplicate Check &amp; Review
+                <span style={{ fontSize: 16, fontWeight: 700, fontFamily: 'var(--font-display)', color: 'var(--ink)' }}>
+                  Duplicate Check &amp; Review
                 </span>
                 <span
-                  className="tag"
-                  style={{
-                    background: unresolvedDupCount > 0 ? 'rgba(244, 63, 94, 0.14)' : 'rgba(16, 185, 129, 0.14)',
-                    color: unresolvedDupCount > 0 ? '#f43f5e' : 'var(--emerald)',
-                    border: `1px solid ${unresolvedDupCount > 0 ? 'rgba(244, 63, 94, 0.4)' : 'rgba(16, 185, 129, 0.35)'}`,
-                    fontSize: 11,
-                    fontWeight: 800
-                  }}
+                  className={unresolvedDupCount > 0 ? 'docket-stamp-inline' : 'badge badge-online docket-mono'}
                 >
-                  {unresolvedDupCount > 0 ? `⚠️ ${unresolvedDupCount} Unresolved` : '✓ All Clear'}
+                  {unresolvedDupCount > 0 ? `GATE LOCKED · ${unresolvedDupCount} UNRESOLVED` : 'ALL CLEAR'}
                 </span>
                 {dedupLoading && (
-                  <span style={{ fontSize: 11, color: 'var(--cyan)', fontWeight: 700 }}>
-                    ↻ Scanning...
+                  <span className="docket-mono" style={{ fontSize: 11, color: 'var(--rosette)', fontWeight: 500 }}>
+                    Scanning...
                   </span>
                 )}
               </div>
@@ -3634,31 +3628,31 @@ export default function IngestionTab({
                   disabled={dedupLoading}
                   onClick={handleRemoveAllDuplicates}
                   style={{
-                    background: 'rgba(244, 63, 94, 0.14)',
-                    color: '#f43f5e',
-                    border: '1px solid rgba(244, 63, 94, 0.4)',
-                    padding: '6px 14px',
+                    background: 'var(--stamp-tint)',
+                    color: 'var(--stamp)',
+                    border: '1px solid var(--stamp)',
+                    padding: '6px 12px',
                     fontSize: 12,
                     fontWeight: 700,
-                    borderRadius: 8
+                    borderRadius: 4
                   }}
                 >
-                  🗑️ Remove All Duplicates ({unresolvedDupCount})
+                  Remove All Duplicates ({unresolvedDupCount})
                 </button>
               )}
             </div>
 
-            {/* Summary Counters + Similarity Threshold Slider */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 14, padding: '10px 14px', borderRadius: 10, background: 'rgba(15, 23, 42, 0.04)', border: '1px solid var(--border)' }}>
-              <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', fontSize: 12 }}>
-                <span>Total: <strong>{activeDedupSummary.total}</strong></span>
-                <span>Unique: <strong style={{ color: 'var(--emerald)' }}>{activeDedupSummary.unique_count}</strong></span>
-                <span>Duplicates Found: <strong style={{ color: 'var(--amber)' }}>{activeDedupSummary.duplicate_count}</strong></span>
-                <span>Unresolved: <strong style={{ color: unresolvedDupCount > 0 ? '#f43f5e' : 'var(--emerald)' }}>{activeDedupSummary.unresolved_count}</strong></span>
+            {/* 4-Cell Mono Summary Ledger + Similarity Threshold Slider */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 14, padding: '10px 14px', borderRadius: 4, background: 'var(--paper-elevated)', border: '1px solid var(--rule)' }}>
+              <div className="docket-mono" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, auto)', gap: 16, fontSize: 11.5 }}>
+                <span>TOTAL: <strong>{activeDedupSummary.total}</strong></span>
+                <span>UNIQUE: <strong style={{ color: 'var(--success)' }}>{activeDedupSummary.unique_count}</strong></span>
+                <span>FLAGGED: <strong style={{ color: 'var(--warning)' }}>{activeDedupSummary.duplicate_count}</strong></span>
+                <span>UNRESOLVED: <strong style={{ color: unresolvedDupCount > 0 ? 'var(--stamp)' : 'var(--success)' }}>{activeDedupSummary.unresolved_count}</strong></span>
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 260 }}>
-                <label htmlFor="dedup-threshold-slider" style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                <label htmlFor="dedup-threshold-slider" style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--muted)', whiteSpace: 'nowrap' }}>
                   Similarity Threshold:
                 </label>
                 <input
@@ -3669,9 +3663,9 @@ export default function IngestionTab({
                   step={1}
                   value={dedupThreshold}
                   onChange={e => handleDedupThresholdChange(e.target.value)}
-                  style={{ flex: 1, cursor: 'pointer', accentColor: '#2563EB' }}
+                  style={{ flex: 1, cursor: 'pointer', accentColor: '#172554' }}
                 />
-                <span style={{ fontFamily: 'Fira Code, monospace', fontSize: 12, fontWeight: 800, color: '#2563EB', minWidth: 42, textAlign: 'right' }}>
+                <span className="docket-mono" style={{ fontSize: 12, fontWeight: 500, color: 'var(--ink)', minWidth: 42, textAlign: 'right' }}>
                   {dedupThreshold}%
                 </span>
               </div>
@@ -3679,8 +3673,8 @@ export default function IngestionTab({
 
             {/* Side-by-side Original vs Duplicate Comparison Cards */}
             {flaggedDuplicates.length === 0 ? (
-              <div style={{ fontSize: 12.5, color: 'var(--emerald)', fontWeight: 600, padding: '6px 2px' }}>
-                ✓ No duplicate questions detected at {dedupThreshold}% similarity threshold.
+              <div style={{ fontSize: 12.5, color: 'var(--success)', fontWeight: 700, padding: '4px 2px' }}>
+                No duplicate questions detected at {dedupThreshold}% similarity threshold.
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>

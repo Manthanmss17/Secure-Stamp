@@ -7,15 +7,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import { normalizeThrownError } from '../api/errorMapper';
 
 const PILL_STYLES = {
-  ok: { bg: '#DCFCE7', color: '#166534', border: '#86EFAC', icon: '✓' },
-  active: { bg: '#DCFCE7', color: '#166534', border: '#86EFAC', icon: '✓' },
-  warn: { bg: '#FEF3C7', color: '#92400E', border: '#FDE68A', icon: '⚠' },
-  pending: { bg: '#FEF3C7', color: '#92400E', border: '#FDE68A', icon: '⏳' },
-  pilot: { bg: '#FFFBEB', color: '#B45309', border: '#FCD34D', icon: '⚠' },
-  danger: { bg: '#FEE2E2', color: '#991B1B', border: '#FCA5A5', icon: '✕' },
-  revoked: { bg: '#FEE2E2', color: '#991B1B', border: '#FCA5A5', icon: '✕' },
-  locked: { bg: '#FEE2E2', color: '#991B1B', border: '#FCA5A5', icon: '🔒' },
-  neutral: { bg: '#F1F5F9', color: '#334155', border: '#CBD5E1', icon: '•' },
+  ok: { bg: '#ECFDF5', color: '#166534', border: '#166534', icon: '✓' },
+  active: { bg: '#ECFDF5', color: '#166534', border: '#166534', icon: '✓' },
+  warn: { bg: '#FEF3C7', color: '#92400E', border: '#92400E', icon: '!' },
+  pending: { bg: '#FEF3C7', color: '#92400E', border: '#92400E', icon: '…' },
+  pilot: { bg: '#FEF3C7', color: '#92400E', border: '#92400E', icon: '!' },
+  danger: { bg: '#FDF2F2', color: '#A8201A', border: '#A8201A', icon: '×' },
+  revoked: { bg: '#FDF2F2', color: '#A8201A', border: '#A8201A', icon: '×' },
+  locked: { bg: '#FDF2F2', color: '#A8201A', border: '#A8201A', icon: '×' },
+  neutral: { bg: '#FAF9F5', color: '#172554', border: '#B9BED0', icon: '•' },
 };
 
 const PILL_ALIASES = {
@@ -28,16 +28,17 @@ export function StatusPill({ variant, tone, label, title = '' }) {
   const st = PILL_STYLES[PILL_ALIASES[raw] || raw] || PILL_STYLES.neutral;
   return (
     <span
+      className="docket-mono"
       title={title || label}
       style={{
         display: 'inline-flex',
         alignItems: 'center',
         gap: 5,
-        padding: '3px 10px',
-        borderRadius: 999,
-        fontSize: 11.5,
-        fontWeight: 800,
-        letterSpacing: '0.02em',
+        padding: '2px 8px',
+        borderRadius: 4,
+        fontSize: 10.5,
+        fontWeight: 500,
+        letterSpacing: '0.03em',
         background: st.bg,
         color: st.color,
         border: `1px solid ${st.border}`,
@@ -100,11 +101,11 @@ export function ApiErrorAlert({ error, onDismiss, onRateLimitDone }) {
     <div
       role="alert"
       style={{
-        padding: '12px 14px',
-        borderRadius: 10,
-        background: is429 ? '#FFFBEB' : '#FEF2F2',
-        border: `1px solid ${is429 ? '#FCD34D' : '#FCA5A5'}`,
-        color: is429 ? '#92400E' : '#991B1B',
+        padding: '11px 14px',
+        borderRadius: 4,
+        background: is429 ? '#FEF3C7' : '#FDF2F2',
+        border: `1px solid ${is429 ? '#92400E' : '#A8201A'}`,
+        color: is429 ? '#92400E' : '#A8201A',
         fontSize: 13,
         display: 'flex',
         flexDirection: 'column',
@@ -112,8 +113,8 @@ export function ApiErrorAlert({ error, onDismiss, onRateLimitDone }) {
       }}
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
-        <div style={{ fontWeight: 800 }}>
-          {isFreeze ? '🔒 ' : is429 ? '⏱ ' : '⚠ '}
+        <div style={{ fontWeight: 700 }}>
+          {isFreeze ? '[LOCKED] ' : is429 ? '[RATE LIMIT] ' : ''}
           {err.userMessage}
           {err.status > 0 ? ` (HTTP ${err.status})` : ''}
         </div>

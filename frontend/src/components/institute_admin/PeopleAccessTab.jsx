@@ -295,9 +295,9 @@ export default function PeopleAccessTab({ serverOnline, currentUsername }) {
       {/* Reactivate Locked Operator Modal */}
       {reactivateModal && (
         <div className="modal-overlay" onClick={() => setReactivateModal(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 460, background: '#FFFFFF', borderRadius: 16, padding: 22, border: '1.5px solid #2563EB' }}>
-            <h3 style={{ margin: '0 0 6px', fontSize: 16, fontWeight: 900, color: '#0F172A' }}>
-              🔓 Reactivate Print Operator @{reactivateModal.username}
+          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 460, background: '#FFFFFF', borderRadius: 6, padding: 22, border: '2px solid #172554', boxShadow: '6px 6px 0 #172554' }}>
+            <h3 style={{ margin: '0 0 6px', fontSize: 17, fontWeight: 700, fontFamily: 'var(--font-display)', color: '#172554' }}>
+              Reactivate Print Operator <span className="docket-mono">@{reactivateModal.username}</span>
             </h3>
             <p style={{ margin: '0 0 12px', fontSize: 12.5, color: '#475569' }}>
               Current strikes: <strong>{reactivateModal.security_violations || 0}</strong>. Only the Institute Admin may reactivate locked-out Print Operators and reset strikes to 0.
@@ -436,8 +436,8 @@ export default function PeopleAccessTab({ serverOnline, currentUsername }) {
       {/* Provision User Modal */}
       {provisionOpen && (
         <div className="modal-overlay" onClick={() => setProvisionOpen(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 620, background: '#FFFFFF', borderRadius: 16, padding: 22, border: '1px solid #CBD5E1', maxHeight: '92vh', overflowY: 'auto' }}>
-            <h3 style={{ margin: '0 0 8px', fontSize: 16, fontWeight: 900, color: '#0F172A' }}>+ Provision Role Account (Policy &amp; SoD Enforced)</h3>
+          <div className="modal" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 620, background: '#FFFFFF', borderRadius: 6, padding: 22, border: '2px solid #172554', boxShadow: '6px 6px 0 #172554', maxHeight: '92vh', overflowY: 'auto' }}>
+            <h3 style={{ margin: '0 0 8px', fontSize: 17, fontWeight: 700, fontFamily: 'var(--font-display)', color: '#172554' }}>+ Provision Role Account (Policy &amp; SoD Enforced)</h3>
 
             {/* Non-secret Pilot Username Prefill Chips (usernames/roles ONLY — zero passwords!) */}
             <div style={{ marginBottom: 12, padding: '8px 10px', borderRadius: 10, background: '#FFFBEB', border: '1px solid #FDE68A' }}>
@@ -461,7 +461,7 @@ export default function PeopleAccessTab({ serverOnline, currentUsername }) {
                       fontSize: 11,
                       fontWeight: 700,
                       padding: '3px 8px',
-                      borderRadius: 999,
+                      borderRadius: 4,
                       border: '1px solid #FCD34D',
                       background: existingUsernames.includes(p.username) ? '#F1F5F9' : '#FFFFFF',
                       color: existingUsernames.includes(p.username) ? '#94A3B8' : '#92400E',
@@ -670,7 +670,7 @@ export default function PeopleAccessTab({ serverOnline, currentUsername }) {
                   padding: '6px 12px',
                   fontSize: 11.5,
                   fontWeight: 800,
-                  borderRadius: 999,
+                  borderRadius: 4,
                   cursor: 'pointer',
                   border: roleFilter === r ? '1.5px solid #1E3A8A' : '1px solid #CBD5E1',
                   background: roleFilter === r ? '#EFF6FF' : '#FFFFFF',

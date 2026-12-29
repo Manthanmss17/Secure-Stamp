@@ -1,4 +1,19 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  AlertTriangle,
+  BookOpen,
+  CheckCircle2,
+  ClipboardList,
+  Inbox,
+  KeyRound,
+  Lock,
+  Monitor,
+  Printer,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Unlock,
+} from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api } from '../../shared/api';
 import { LivePrintConsoleLazy as LivePrintConsole } from '../lazyPortals';
@@ -45,6 +60,7 @@ export default function PrintOperatorPortal({ user, serverOnline, onLogout }) {
   const [confirmTonerLevel, setConfirmTonerLevel] = useState(false);
   const [confirmMultiMonitor, setConfirmMultiMonitor] = useState(false);
   const [operatorTab, setOperatorTab] = useState('jobs'); // 'jobs' | 'station_setup' | 'printer_helper'
+  const [jobFilter, setJobFilter] = useState('all'); // 'all' | 'pending' | 'completed'
   const [stationLocalInfo, setStationLocalInfo] = useState(null);
   const enteredFullscreenRef = React.useRef(false);
   const opPreviewUrlRef = React.useRef('');
@@ -613,7 +629,7 @@ export default function PrintOperatorPortal({ user, serverOnline, onLogout }) {
                     <div key={chk.id} style={{ background: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: 8, padding: '8px 10px', fontSize: 12 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                         <span style={{ fontWeight: 800, color: '#0F172A' }}>{chk.label}</span>
-                        <span style={{ background: badgeStyle.bg, color: badgeStyle.fg, padding: '2px 8px', borderRadius: 999, fontSize: 10, fontWeight: 800 }}>
+                        <span style={{ background: badgeStyle.bg, color: badgeStyle.fg, padding: '2px 8px', borderRadius: 4, fontSize: 10, fontWeight: 800 }}>
                           {badgeStyle.label}
                         </span>
                       </div>
@@ -861,70 +877,77 @@ export default function PrintOperatorPortal({ user, serverOnline, onLogout }) {
       )}
       {/* Top Operator Bar */}
       <div style={{
-        background: 'linear-gradient(135deg, #0F172A 0%, #1E293B 100%)',
+        background: '#172554',
         color: '#FFFFFF',
-        borderRadius: 16,
-        padding: '18px 24px',
+        borderRadius: 6,
+        borderBottom: '3px double #FFFFFF',
+        padding: '16px 22px',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
         flexWrap: 'wrap',
         gap: 14,
-        boxShadow: '0 10px 25px -5px rgba(15, 23, 42, 0.25)'
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
           <div style={{
-            width: 46,
-            height: 46,
-            borderRadius: 12,
-            background: 'rgba(16, 185, 129, 0.16)',
-            border: '1px solid rgba(16, 185, 129, 0.45)',
+            width: 44,
+            height: 44,
+            borderRadius: 4,
+            background: '#273256',
+            border: '1px solid #6B7391',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            fontSize: 22
+            color: '#FFFFFF',
           }}>
-            🖨️
+            <Printer size={22} strokeWidth={1.75} aria-hidden="true" />
           </div>
           <div>
-            <div style={{ fontSize: 18, fontWeight: 800, letterSpacing: '-0.01em' }}>
+            <div className="docket-mono" style={{ fontSize: 10, letterSpacing: '0.08em', color: '#C9CDDA', textTransform: 'uppercase' }}>
+              Air-Gapped Print Room Desk · Silent GDI Only
+            </div>
+            <div style={{ fontSize: 20, fontWeight: 700, fontFamily: 'var(--font-display)', letterSpacing: '0.01em' }}>
               SecureStamp Print Operator Station
             </div>
-            <div style={{ fontSize: 12.5, color: '#CBD5E1', marginTop: 2 }}>
-              Operator: <strong style={{ color: '#34D399' }}>{user?.name || user?.username}</strong> (@{user?.username || user?.id}) · Isolated Windows Print Queue (No Vault Access)
+            <div style={{ fontSize: 12, color: '#E2E8F0', marginTop: 2 }}>
+              Operator: <strong style={{ color: '#FFFFFF' }}>{user?.name || user?.username}</strong> (<span className="docket-mono">@{user?.username || user?.id}</span>) · Isolated Print Queue (No Vault Access)
             </div>
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <button
             type="button"
             className="btn btn-ghost"
             onClick={() => setOperatorTab('station_setup')}
             style={{
-              background: stationLocalInfo?.unlocked ? 'rgba(16,185,129,0.2)' : 'rgba(245,158,11,0.2)',
-              color: stationLocalInfo?.unlocked ? '#6EE7B7' : '#FDE68A',
-              border: `1px solid ${stationLocalInfo?.unlocked ? 'rgba(16,185,129,0.45)' : 'rgba(245,158,11,0.45)'}`,
-              padding: '7px 12px',
-              borderRadius: 10,
-              fontSize: 12,
-              fontWeight: 800,
+              background: stationLocalInfo?.unlocked ? '#166534' : '#92400E',
+              color: '#FFFFFF',
+              border: '1px solid #FFFFFF',
+              padding: '6px 11px',
+              borderRadius: 4,
+              fontSize: 11.5,
+              fontWeight: 700,
             }}
           >
-            {stationLocalInfo?.unlocked
-              ? `🔓 ${stationLocalInfo.station_id} Unlocked`
-              : stationLocalInfo?.station_configured
-              ? `🔒 ${stationLocalInfo.station_id} Locked`
-              : '⚙️ Set Up Station'}
+            {stationLocalInfo?.unlocked ? <Unlock size={13} strokeWidth={1.75} aria-hidden="true" /> : <Lock size={13} strokeWidth={1.75} aria-hidden="true" />}
+            <span>
+              {stationLocalInfo?.unlocked
+                ? `${stationLocalInfo.station_id} Unlocked`
+                : stationLocalInfo?.station_configured
+                ? `${stationLocalInfo.station_id} Locked`
+                : 'Set Up Station'}
+            </span>
           </button>
           {stationLocalInfo?.unlocked && (
             <button
               type="button"
               className="btn btn-ghost"
               onClick={handleQuickLockStation}
-              style={{ background: 'rgba(239,68,68,0.22)', color: '#FECACA', border: '1px solid rgba(239,68,68,0.45)', padding: '7px 12px', borderRadius: 10, fontSize: 12, fontWeight: 800 }}
+              style={{ background: '#A8201A', color: '#FFFFFF', border: '1px solid #FECACA', padding: '6px 10px', borderRadius: 4, fontSize: 11.5, fontWeight: 700 }}
             >
-              🔒 Lock
+              <Lock size={13} strokeWidth={1.75} aria-hidden="true" />
+              <span>Lock</span>
             </button>
           )}
           <span className={`badge ${serverOnline ? 'badge-online' : 'badge-offline'}`}>
@@ -934,16 +957,17 @@ export default function PrintOperatorPortal({ user, serverOnline, onLogout }) {
           <button
             type="button"
             className="btn btn-ghost"
-            style={{ background: 'rgba(255,255,255,0.1)', color: '#FFFFFF', border: '1px solid rgba(255,255,255,0.2)', padding: '8px 14px', borderRadius: 10, fontSize: 12.5, fontWeight: 700 }}
+            style={{ background: '#273256', color: '#FFFFFF', border: '1px solid #6B7391', padding: '7px 12px', borderRadius: 4, fontSize: 12, fontWeight: 700 }}
             onClick={fetchJobs}
             disabled={loading || !serverOnline}
           >
-            {loading ? '↻ Refreshing...' : '↻ Refresh Queue'}
+            <RefreshCw size={13} strokeWidth={1.75} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
+            <span>{loading ? 'Refreshing...' : 'Refresh Queue'}</span>
           </button>
           <button
             type="button"
             className="btn btn-ghost"
-            style={{ background: 'rgba(244,63,94,0.15)', color: '#FDA4AF', border: '1px solid rgba(244,63,94,0.35)', padding: '8px 14px', borderRadius: 10, fontSize: 12.5, fontWeight: 700 }}
+            style={{ background: '#A8201A', color: '#FFFFFF', border: '1px solid #FECACA', padding: '7px 12px', borderRadius: 4, fontSize: 12, fontWeight: 700 }}
             onClick={onLogout}
           >
             Sign Out
@@ -952,34 +976,42 @@ export default function PrintOperatorPortal({ user, serverOnline, onLogout }) {
       </div>
 
       {/* Operator Sub-Navigation Tabs */}
-      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         {[
-          { id: 'jobs', label: `📋 Assigned Print Jobs (${jobs.length})` },
-          { id: 'station_setup', label: '🔑 Set Up & Unlock This Station' },
-          { id: 'printer_helper', label: '🖨️ Printer Setup Helper' },
-        ].map(tab => (
-          <button
-            key={tab.id}
-            type="button"
-            onClick={() => {
-              setOperatorTab(tab.id);
-              if (tab.id === 'printer_helper') fetchPrinters();
-              if (tab.id === 'station_setup') fetchLocalStationStatus();
-            }}
-            style={{
-              padding: '8px 16px',
-              borderRadius: 10,
-              fontSize: 13,
-              fontWeight: 800,
-              cursor: 'pointer',
-              border: operatorTab === tab.id ? '1.5px solid #2563EB' : '1px solid #CBD5E1',
-              background: operatorTab === tab.id ? '#EFF6FF' : '#FFFFFF',
-              color: operatorTab === tab.id ? '#1D4ED8' : '#334155',
-            }}
-          >
-            {tab.label}
-          </button>
-        ))}
+          { id: 'jobs', label: `Assigned Print Jobs (${jobs.length})`, Icon: ClipboardList },
+          { id: 'station_setup', label: 'Set Up & Unlock This Station', Icon: KeyRound },
+          { id: 'printer_helper', label: 'Printer Setup Helper', Icon: Printer },
+        ].map(tab => {
+          const TabIcon = tab.Icon;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setOperatorTab(tab.id);
+                if (tab.id === 'printer_helper') fetchPrinters();
+                if (tab.id === 'station_setup') fetchLocalStationStatus();
+              }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '7px 14px',
+                borderRadius: 4,
+                fontSize: 12.5,
+                fontWeight: 700,
+                cursor: 'pointer',
+                border: operatorTab === tab.id ? '1.5px solid #172554' : '1px solid #B9BED0',
+                borderBottom: operatorTab === tab.id ? '3px solid #A8201A' : '1px solid #B9BED0',
+                background: operatorTab === tab.id ? '#FFFFFF' : '#FAF9F5',
+                color: operatorTab === tab.id ? '#172554' : '#4B5575',
+              }}
+            >
+              <TabIcon size={15} strokeWidth={1.75} aria-hidden="true" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
       </div>
 
       {operatorTab === 'station_setup' && (
@@ -998,55 +1030,95 @@ export default function PrintOperatorPortal({ user, serverOnline, onLogout }) {
         />
       )}
 
-      {operatorTab === 'jobs' && (
+      {operatorTab === 'jobs' && (() => {
+        const pendingCount = jobs.filter(j => j.status !== 'completed').length;
+        const completedCount = jobs.filter(j => j.status === 'completed').length;
+        const visibleJobs = jobs.filter(j => {
+          if (jobFilter === 'pending') return j.status !== 'completed';
+          if (jobFilter === 'completed') return j.status === 'completed';
+          return true;
+        });
+        return (
         <>
 
-      {/* Zero-Trust Notice */}
+      {/* Zero-Trust Notice & Interactive Filter Strip */}
       <div style={{
-        background: '#EFF6FF',
-        border: '1px solid #BFDBFE',
-        borderRadius: 12,
-        padding: '12px 16px',
-        fontSize: 12.5,
-        color: '#1E40AF',
+        background: '#FAF9F5',
+        border: '1px solid #B9BED0',
+        borderRadius: 6,
+        padding: '10px 14px',
+        fontSize: 12,
+        color: '#172554',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
         flexWrap: 'wrap',
         gap: 10
       }}>
-        <span>🔒 <strong>Zero-Trust Print Isolation:</strong> Operators can view only assigned signed print jobs. Exam questions, PDFs, vault inventory, and COE controls remain cryptographically inaccessible.</span>
-        <span style={{ fontWeight: 800 }}>Assigned Jobs: {jobs.length}</span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <Lock size={14} strokeWidth={1.75} style={{ color: '#1D4E89', flexShrink: 0 }} aria-hidden="true" />
+          <span><strong>Zero-Trust Print Isolation:</strong> Operators see only assigned signed print jobs. Exam questions and vault controls remain inaccessible.</span>
+        </span>
+        <div className="docket-mono" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {[
+            { id: 'all', label: `ASSIGNED JOBS (${jobs.length})` },
+            { id: 'pending', label: `PENDING (${pendingCount})` },
+            { id: 'completed', label: `COMPLETED (${completedCount})` },
+          ].map(f => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => setJobFilter(f.id)}
+              style={{
+                padding: '4px 9px',
+                borderRadius: 4,
+                fontSize: 10.5,
+                fontWeight: 500,
+                cursor: 'pointer',
+                border: jobFilter === f.id ? '1.5px solid #172554' : '1px solid #B9BED0',
+                background: jobFilter === f.id ? '#172554' : '#FFFFFF',
+                color: jobFilter === f.id ? '#FFFFFF' : '#4B5575',
+              }}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {lastPrintBanner && (
-        <div style={{ background: '#ECFDF5', border: '1.5px solid #10B981', color: '#065F46', borderRadius: 12, padding: '12px 16px', fontSize: 13, fontWeight: 800, display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span>🔒</span>
+        <div style={{ background: '#ECFDF5', border: '1.5px solid #166534', color: '#166534', borderRadius: 4, padding: '10px 14px', fontSize: 13, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
+          <CheckCircle2 size={16} strokeWidth={1.75} aria-hidden="true" />
           <span>{lastPrintBanner}</span>
         </div>
       )}
 
       {errorMsg && (
-        <div style={{ background: '#FFF1F2', border: '1px solid #FECDD3', color: '#BE123C', borderRadius: 12, padding: '12px 16px', fontSize: 13, fontWeight: 600 }}>
-          ⚠️ {errorMsg}
+        <div style={{ background: '#FDF2F2', border: '1px solid #A8201A', color: '#A8201A', borderRadius: 4, padding: '10px 14px', fontSize: 13, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
+          <AlertTriangle size={16} strokeWidth={1.75} aria-hidden="true" />
+          <span>{errorMsg}</span>
         </div>
       )}
 
       {loading && jobs.length === 0 ? (
-        <div style={{ background: '#FFFFFF', borderRadius: 16, border: '1px solid #E2E8F0', padding: 36, textAlign: 'center', color: '#64748B', fontSize: 14 }}>
+        <div style={{ background: '#FFFFFF', borderRadius: 6, border: '1px solid #B9BED0', padding: 36, textAlign: 'center', color: '#4B5575', fontSize: 14 }}>
           Loading assigned print jobs...
         </div>
-      ) : jobs.length === 0 ? (
-        <div style={{ background: '#FFFFFF', borderRadius: 16, border: '1px dashed #CBD5E1', padding: 40, textAlign: 'center', color: '#64748B' }}>
-          <div style={{ fontSize: 32, marginBottom: 8 }}>📭</div>
-          <div style={{ fontSize: 16, fontWeight: 800, color: '#0F172A' }}>No Print Jobs Assigned Yet</div>
+      ) : visibleJobs.length === 0 ? (
+        <div style={{ background: '#FFFFFF', borderRadius: 6, border: '1px dashed #6B7391', padding: 40, textAlign: 'center', color: '#4B5575' }}>
+          <Inbox size={32} strokeWidth={1.75} style={{ marginBottom: 8 }} aria-hidden="true" />
+          <div style={{ fontSize: 17, fontWeight: 700, fontFamily: 'var(--font-display)', color: '#172554' }}>
+            {jobs.length === 0 ? 'No Print Jobs Assigned Yet' : `No ${jobFilter} Print Jobs`}
+          </div>
           <div style={{ fontSize: 13, marginTop: 4 }}>
-            Jobs queued by the Controller of Examinations for <strong>@{user?.username || user?.id}</strong> will appear here.
+            {jobs.length === 0 ? (
+              <>Jobs queued by the Controller of Examinations for <strong className="docket-mono">@{user?.username || user?.id}</strong> will appear here.</>
+            ) : 'Switch the filter above to inspect all assigned jobs.'}
           </div>
         </div>
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 16 }}>
-          {jobs.map(job => {
+          {visibleJobs.map(job => {
             const quota = job.difficulty_quota || { easy: 0, medium: 0, hard: 0 };
             const isCompleted = job.status === 'completed';
             return (
@@ -1054,43 +1126,49 @@ export default function PrintOperatorPortal({ user, serverOnline, onLogout }) {
                 key={job.job_id}
                 style={{
                   background: '#FFFFFF',
-                  borderRadius: 16,
-                  border: `1.5px solid ${job.signature_valid === false ? '#FDA4AF' : '#E2E8F0'}`,
-                  padding: '20px',
-                  boxShadow: '0 6px 18px -4px rgba(15, 23, 42, 0.06)',
+                  borderRadius: 6,
+                  border: `1.5px solid ${job.signature_valid === false ? '#A8201A' : '#172554'}`,
+                  padding: '18px 20px',
+                  boxShadow: '4px 4px 0 rgba(23, 37, 84, 0.08)',
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: 14
+                  gap: 12
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
                   <div>
-                    <div style={{ fontSize: 11, fontWeight: 800, color: '#64748B', letterSpacing: '0.04em' }}>
+                    <div className="docket-mono" style={{ fontSize: 11, fontWeight: 500, color: '#1D4E89', letterSpacing: '0.04em' }}>
                       {job.job_id}
                     </div>
-                    <h3 style={{ margin: '3px 0 0', fontSize: 16, fontWeight: 800, color: '#0F172A', lineHeight: 1.3 }}>
+                    <h3 style={{ margin: '3px 0 0', fontSize: 17, fontWeight: 700, fontFamily: 'var(--font-display)', color: '#172554', lineHeight: 1.25 }}>
                       {job.exam_title}
                     </h3>
                   </div>
 
-                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, flexShrink: 0 }}>
-                    <span style={{
-                      background: isCompleted ? '#DCFCE7' : '#DBEAFE',
-                      color: isCompleted ? '#166534' : '#1D4ED8',
-                      padding: '4px 10px',
-                      borderRadius: 999,
-                      fontSize: 11.5,
-                      fontWeight: 800
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 5, flexShrink: 0 }}>
+                    <span className="docket-mono" style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      background: isCompleted ? '#ECFDF5' : '#FAF9F5',
+                      color: isCompleted ? '#166534' : '#172554',
+                      border: `1px solid ${isCompleted ? '#166534' : '#172554'}`,
+                      padding: '3px 9px',
+                      borderRadius: 4,
+                      fontSize: 11,
+                      fontWeight: 500
                     }}>
-                      🖨️ {job.copies} {job.copies === 1 ? 'Copy' : 'Copies'}
+                      <Printer size={12} strokeWidth={1.75} aria-hidden="true" />
+                      <span>{job.copies} {job.copies === 1 ? 'Copy' : 'Copies'}</span>
                     </span>
-                    <span style={{
-                      background: isCompleted ? '#F0FDF4' : '#FEF3C7',
-                      color: isCompleted ? '#15803D' : '#B45309',
-                      padding: '2px 8px',
-                      borderRadius: 6,
-                      fontSize: 10.5,
-                      fontWeight: 800,
+                    <span className="docket-mono" style={{
+                      background: isCompleted ? '#ECFDF5' : '#FEF3C7',
+                      color: isCompleted ? '#166534' : '#92400E',
+                      border: `1px solid ${isCompleted ? '#166534' : '#92400E'}`,
+                      padding: '2px 7px',
+                      borderRadius: 4,
+                      fontSize: 10,
+                      fontWeight: 500,
                       textTransform: 'uppercase'
                     }}>
                       {job.status}
@@ -1101,66 +1179,71 @@ export default function PrintOperatorPortal({ user, serverOnline, onLogout }) {
                 {/* Highlighted Operator Note Banner */}
                 {job.operator_note && (
                   <div style={{
-                    background: '#FFFBEB',
-                    border: '1.5px solid #F59E0B',
-                    borderRadius: 10,
-                    padding: '10px 12px',
-                    fontSize: 12.5,
+                    background: '#FEF3C7',
+                    border: '1px solid #92400E',
+                    borderRadius: 4,
+                    padding: '9px 12px',
+                    fontSize: 12,
                     color: '#92400E',
                     fontWeight: 700,
                     display: 'flex',
                     alignItems: 'flex-start',
                     gap: 8
                   }}>
-                    <span>📌</span>
+                    <AlertTriangle size={14} strokeWidth={1.75} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
                     <div>
-                      <div style={{ fontSize: 10.5, textTransform: 'uppercase', letterSpacing: '0.04em', color: '#B45309', marginBottom: 2 }}>
+                      <div className="docket-mono" style={{ fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 2 }}>
                         COE Operator Instructions
                       </div>
-                      <div style={{ fontWeight: 600 }}>{job.operator_note}</div>
+                      <div style={{ fontWeight: 400, color: '#172554' }}>{job.operator_note}</div>
                     </div>
                   </div>
                 )}
 
                 {/* Topics */}
                 <div>
-                  <div style={{ fontSize: 11, fontWeight: 700, color: '#64748B', marginBottom: 6 }}>EXAM TOPICS</div>
+                  <div className="docket-mono" style={{ fontSize: 10, fontWeight: 500, color: '#4B5575', marginBottom: 5 }}>EXAM TOPICS</div>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                     {(job.topics || []).map((t, i) => (
-                      <span key={i} style={{ background: '#F1F5F9', color: '#334155', padding: '4px 9px', borderRadius: 6, fontSize: 11.5, fontWeight: 700 }}>
-                        📚 {t}
+                      <span key={i} style={{ background: '#FAF9F5', border: '1px solid #B9BED0', color: '#172554', padding: '3px 8px', borderRadius: 4, fontSize: 11.5, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        <BookOpen size={12} strokeWidth={1.75} aria-hidden="true" />
+                        <span>{t}</span>
                       </span>
                     ))}
                   </div>
                 </div>
 
                 {/* Difficulty Quota */}
-                <div style={{ background: '#F8FAFC', borderRadius: 10, padding: '10px 12px', border: '1px solid #E2E8F0' }}>
+                <div style={{ background: '#FAF9F5', borderRadius: 4, padding: '10px 12px', border: '1px solid #B9BED0' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                    <span style={{ fontSize: 11, fontWeight: 700, color: '#64748B' }}>DIFFICULTY QUOTA</span>
-                    <span style={{ fontSize: 11.5, fontWeight: 800, color: '#0F172A' }}>{job.total_questions} Questions</span>
+                    <span className="docket-mono" style={{ fontSize: 10, fontWeight: 500, color: '#4B5575' }}>DIFFICULTY QUOTA</span>
+                    <span className="docket-mono" style={{ fontSize: 11, fontWeight: 500, color: '#172554' }}>{job.total_questions} Questions</span>
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, textAlign: 'center', fontSize: 12 }}>
-                    <div style={{ background: '#F0FDF4', color: '#15803D', padding: '5px 6px', borderRadius: 6, fontWeight: 800 }}>
+                  <div className="docket-mono" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, textAlign: 'center', fontSize: 11 }}>
+                    <div style={{ background: '#ECFDF5', color: '#166534', border: '1px solid #166534', padding: '4px 6px', borderRadius: 4 }}>
                       Easy: {quota.easy ?? 0}
                     </div>
-                    <div style={{ background: '#FEFCE8', color: '#B45309', padding: '5px 6px', borderRadius: 6, fontWeight: 800 }}>
+                    <div style={{ background: '#FEF3C7', color: '#92400E', border: '1px solid #92400E', padding: '4px 6px', borderRadius: 4 }}>
                       Medium: {quota.medium ?? 0}
                     </div>
-                    <div style={{ background: '#FFF1F2', color: '#BE123C', padding: '5px 6px', borderRadius: 6, fontWeight: 800 }}>
+                    <div style={{ background: '#FDF2F2', color: '#A8201A', border: '1px solid #A8201A', padding: '4px 6px', borderRadius: 4 }}>
                       Hard: {quota.hard ?? 0}
                     </div>
                   </div>
                 </div>
 
-                {/* Footer & Start Printing Placeholder */}
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 4, borderTop: '1px solid #F1F5F9', gap: 10 }}>
-                  <span style={{
-                    fontSize: 11,
-                    fontWeight: 800,
-                    color: job.signature_valid === false ? '#DC2626' : '#059669'
+                {/* Footer */}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 8, borderTop: '1px solid #B9BED0', gap: 10 }}>
+                  <span className="docket-mono" style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    fontSize: 10.5,
+                    fontWeight: 500,
+                    color: job.signature_valid === false ? '#A8201A' : '#166534'
                   }}>
-                    {job.signature_valid === false ? '⛔ HMAC TAMPER DETECTED' : '✅ HMAC-SHA256 Signed'}
+                    {job.signature_valid === false ? <ShieldAlert size={13} strokeWidth={1.75} aria-hidden="true" /> : <ShieldCheck size={13} strokeWidth={1.75} aria-hidden="true" />}
+                    <span>{job.signature_valid === false ? 'HMAC TAMPER DETECTED' : 'HMAC-SHA256 Signed'}</span>
                   </span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                     <button
@@ -1171,25 +1254,31 @@ export default function PrintOperatorPortal({ user, serverOnline, onLogout }) {
                         setConsoleJob(job);
                       }}
                       style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
                         padding: '8px 14px',
-                        borderRadius: 10,
+                        borderRadius: 4,
                         fontSize: 12,
-                        fontWeight: 800,
+                        fontWeight: 700,
                         border: 'none',
                         background: isCompleted
-                          ? '#94A3B8'
+                          ? '#6B7391'
                           : job.status === 'PRINTING_IN_PROGRESS'
-                          ? 'linear-gradient(135deg, #D97706, #B45309)'
-                          : 'linear-gradient(135deg, #2563EB, #1D4ED8)',
+                          ? '#92400E'
+                          : 'var(--release-gradient)',
                         color: '#FFFFFF',
                         cursor: (job.signature_valid === false || Boolean(printingJobId)) ? 'not-allowed' : 'pointer'
                       }}
                     >
-                      {job.status === 'PRINTING_IN_PROGRESS'
-                        ? '⚡ Open Print Console (Resume)'
-                        : isCompleted
-                        ? '🖥️ Open Print Console (Printed)'
-                        : '🖥️ Open Print Console'}
+                      <Monitor size={14} strokeWidth={1.75} aria-hidden="true" />
+                      <span>
+                        {job.status === 'PRINTING_IN_PROGRESS'
+                          ? 'Open Print Console (Resume)'
+                          : isCompleted
+                          ? 'Open Print Console (Printed)'
+                          : 'Open Print Console'}
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -1199,7 +1288,8 @@ export default function PrintOperatorPortal({ user, serverOnline, onLogout }) {
         </div>
       )}
         </>
-      )}
+        );
+      })()}
     </div>
   );
 }

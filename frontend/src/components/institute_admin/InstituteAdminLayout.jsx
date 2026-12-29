@@ -1,4 +1,14 @@
 import React, { useState } from 'react';
+import {
+  Building2,
+  ListChecks,
+  Lock,
+  LogOut,
+  Printer,
+  ScrollText,
+  ShieldCheck,
+  Users,
+} from 'lucide-react';
 import WatchtowerTab from './WatchtowerTab';
 import PeopleAccessTab from './PeopleAccessTab';
 import DepartmentsTab from './DepartmentsTab';
@@ -8,12 +18,12 @@ import PilotModeBanner from '../../shared/ui/PilotModeBanner';
 import SetupChecklistDashboard from '../../shared/ui/SetupChecklistDashboard';
 
 const ADMIN_TABS = [
-  { id: 'watchtower', label: 'System Watchtower', icon: '🛡️' },
-  { id: 'checklist', label: 'Setup Checklist', icon: '📋' },
-  { id: 'people', label: 'People & Access Control', icon: '👥' },
-  { id: 'departments', label: 'Departments & Subjects', icon: '🏛️' },
-  { id: 'audit', label: 'Audit Trail & Integrity', icon: '📜' },
-  { id: 'stations', label: 'Stations & Forensics', icon: '🖨️' },
+  { id: 'watchtower', label: 'System Watchtower', Icon: ShieldCheck },
+  { id: 'checklist', label: 'Setup Checklist', Icon: ListChecks },
+  { id: 'people', label: 'People & Access Control', Icon: Users },
+  { id: 'departments', label: 'Departments & Subjects', Icon: Building2 },
+  { id: 'audit', label: 'Audit Trail & Integrity', Icon: ScrollText },
+  { id: 'stations', label: 'Stations & Forensics', Icon: Printer },
 ];
 
 export default function InstituteAdminLayout({ user, serverOnline, onLogout }) {
@@ -24,49 +34,56 @@ export default function InstituteAdminLayout({ user, serverOnline, onLogout }) {
       <aside className="academic-sidebar">
         <div>
           <div className="academic-brand">
-            <div className="academic-brand-icon">🛡️</div>
-            <div>
+            <div className="academic-brand-icon">
+              <ShieldCheck size={20} strokeWidth={1.75} aria-hidden="true" />
+            </div>
+            <div style={{ minWidth: 0 }}>
               <div className="academic-brand-text">SecureStamp</div>
-              <div style={{ fontSize: 9.5, color: '#1D4ED8', fontWeight: 800, letterSpacing: '0.04em', textTransform: 'uppercase' }}>
-                ● Institute Governance
+              <div className="docket-mono" style={{ fontSize: 9.5, color: 'var(--rosette)', fontWeight: 500, letterSpacing: '0.05em', textTransform: 'uppercase' }}>
+                Institute Governance
               </div>
             </div>
           </div>
 
           <div className="academic-user-card">
-            <div className="academic-user-avatar" style={{ background: '#DBEAFE', color: '#1E3A8A' }}>IA</div>
-            <div style={{ overflow: 'hidden' }}>
+            <div className="academic-user-avatar" style={{ background: 'var(--ink)', color: '#FFFFFF' }}>IA</div>
+            <div style={{ overflow: 'hidden', minWidth: 0 }}>
               <div className="academic-user-name" title={user?.name}>{user?.name || 'Institute Admin'}</div>
-              <div className="academic-user-role">🔐 @{user?.username} · Blind Oversight</div>
+              <div className="academic-user-role docket-mono">@{user?.username} · Blind</div>
             </div>
           </div>
 
           <nav className="academic-nav">
-            {ADMIN_TABS.map(tab => (
-              <button
-                key={tab.id}
-                type="button"
-                className={`academic-nav-item ${activeTab === tab.id ? 'active' : ''}`}
-                onClick={() => setActiveTab(tab.id)}
-              >
-                <span className="academic-nav-icon">{tab.icon}</span>
-                <span>{tab.label}</span>
-              </button>
-            ))}
+            {ADMIN_TABS.map(tab => {
+              const TabIcon = tab.Icon;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={`academic-nav-item ${activeTab === tab.id ? 'active' : ''}`}
+                  onClick={() => setActiveTab(tab.id)}
+                >
+                  <TabIcon size={17} strokeWidth={1.75} className="academic-nav-icon" aria-hidden="true" />
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
           </nav>
         </div>
 
-        <div style={{ paddingTop: 14, borderTop: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div style={{ fontSize: 11, background: '#EFF6FF', border: '1px solid #BFDBFE', color: '#1E3A8A', borderRadius: 10, padding: '8px 10px', fontWeight: 700, lineHeight: 1.4 }}>
-            🔒 Zero-Trust Invariant Active: Cryptographically blind to decrypted questions &amp; paper PDFs.
+        <div style={{ paddingTop: 12, borderTop: '1px solid var(--rule)', display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ fontSize: 11, background: 'var(--paper-elevated)', border: '1px solid var(--rule)', color: 'var(--ink)', borderRadius: 4, padding: '8px 10px', fontWeight: 600, lineHeight: 1.4, display: 'flex', alignItems: 'flex-start', gap: 6 }}>
+            <Lock size={14} strokeWidth={1.75} style={{ flexShrink: 0, marginTop: 2, color: 'var(--rosette)' }} aria-hidden="true" />
+            <span>Zero-Trust Invariant: Cryptographically blind to questions &amp; paper PDFs.</span>
           </div>
           <button
             type="button"
             className="btn btn-ghost w-full"
-            style={{ fontSize: 12, fontWeight: 800, color: '#DC2626', border: '1px solid #FECACA', borderRadius: 9, padding: '8px' }}
+            style={{ fontSize: 12, fontWeight: 700, color: 'var(--stamp)', background: 'var(--stamp-tint)', border: '1px solid var(--stamp)', borderRadius: 4, padding: '8px', justifyContent: 'center' }}
             onClick={onLogout}
           >
-            🚪 Logout Institute Admin
+            <LogOut size={15} strokeWidth={1.75} aria-hidden="true" />
+            <span>Logout Institute Admin</span>
           </button>
         </div>
       </aside>

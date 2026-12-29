@@ -103,6 +103,11 @@ export default function LivePaperPreview({ pattern, previewBadge = null }) {
                 {meta.exam_title}
               </div>
             )}
+            {(meta.subject || '').trim() && (
+              <div style={{ fontSize: 11, fontWeight: 700, marginTop: 2, color: '#172554', paddingRight: 12, paddingLeft: 12 }}>
+                Subject: {meta.subject}
+              </div>
+            )}
             <div style={{ fontSize: 10.5, marginTop: 2 }}>
               {[
                 meta.class_semester,

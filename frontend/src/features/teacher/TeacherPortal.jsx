@@ -1,4 +1,16 @@
 import React from 'react';
+import {
+  FileText,
+  FolderLock,
+  GraduationCap,
+  Landmark,
+  LayoutGrid,
+  Lock,
+  LogOut,
+  ScanText,
+  ShieldCheck,
+  Target,
+} from 'lucide-react';
 import { Toaster, toast } from 'react-hot-toast';
 import { ErrorBoundary } from '../../shared/ui/CommonUi';
 import BlueprintTab from '../../shared/ui/BlueprintTab';
@@ -21,33 +33,36 @@ export default function TeacherPortal({
   selectedMarks,
 }) {
     return (
-      <div style={{ maxWidth: 1600, margin: '0 auto', padding: '16px 20px' }}>
+      <div className="academic-shell">
         <Toaster
-          position="top-right"
+          position="bottom-right"
           toastOptions={{
             style: {
               background: '#FFFFFF',
-              color: '#0F2547',
-              border: '1px solid #CBD5E1',
-              boxShadow: '0 10px 30px rgba(30, 64, 175, 0.12)',
+              color: '#172554',
+              border: '1px solid #172554',
+              boxShadow: '4px 4px 0 #172554',
+              borderRadius: '4px',
+              fontFamily: 'var(--font-sans)',
               fontWeight: 600,
-              fontSize: '13px'
+              fontSize: '13px',
             },
-            success: { iconTheme: { primary: '#059669', secondary: '#FFFFFF' } },
-            error: { iconTheme: { primary: '#DC2626', secondary: '#FFFFFF' } },
+            success: { iconTheme: { primary: '#166534', secondary: '#FFFFFF' } },
+            error: { iconTheme: { primary: '#A8201A', secondary: '#FFFFFF' } },
           }}
         />
 
-        <div className="academic-shell">
-          {/* ── LEFT SIDEBAR (CRISP WHITE COLUMN) ── */}
+          {/* ── LEFT SIDEBAR (CUSTODY DOCKET) ── */}
           <aside className="academic-sidebar">
             <div>
               <div className="academic-brand">
-                <div className="academic-brand-icon">🛡️</div>
-                <div>
+                <div className="academic-brand-icon">
+                  <ShieldCheck size={20} strokeWidth={1.75} aria-hidden="true" />
+                </div>
+                <div style={{ minWidth: 0 }}>
                   <div className="academic-brand-text">SecureStamp</div>
-                  <div style={{ fontSize: 9.5, color: '#059669', fontWeight: 800, letterSpacing: '0.04em', textTransform: 'uppercase' }}>
-                    ● Cryptographic Vault
+                  <div className="docket-mono" style={{ fontSize: 9.5, color: 'var(--rosette)', fontWeight: 500, letterSpacing: '0.06em', textTransform: 'uppercase' }}>
+                    Faculty Docket · Vault
                   </div>
                 </div>
               </div>
@@ -56,12 +71,12 @@ export default function TeacherPortal({
                 <div className="academic-user-avatar">
                   {currentUser?.name?.split(' ').map(n => n[0]).join('').slice(0, 2) || 'SP'}
                 </div>
-                <div style={{ overflow: 'hidden' }}>
+                <div style={{ overflow: 'hidden', minWidth: 0 }}>
                   <div className="academic-user-name" title={currentUser.name}>
                     {currentUser.name}
                   </div>
-                  <div className="academic-user-role">
-                    🏛️ Faculty Setter · {currentUser.id}
+                  <div className="academic-user-role docket-mono">
+                    SETTER · {currentUser.id}
                   </div>
                 </div>
               </div>
@@ -72,15 +87,15 @@ export default function TeacherPortal({
                   className={`academic-nav-item ${teacherTab === 'setting' ? 'active' : ''}`}
                   onClick={() => setTeacherTab('setting')}
                 >
-                  <span className="academic-nav-icon">📊</span>
-                  <span>Dashboard</span>
+                  <FileText size={18} strokeWidth={1.75} className="academic-nav-icon" aria-hidden="true" />
+                  <span>Authoring Desk</span>
                 </button>
                 <button
                   type="button"
                   className={`academic-nav-item ${teacherTab === 'blueprint' ? 'active' : ''}`}
                   onClick={() => setTeacherTab('blueprint')}
                 >
-                  <span className="academic-nav-icon">📐</span>
+                  <LayoutGrid size={18} strokeWidth={1.75} className="academic-nav-icon" aria-hidden="true" />
                   <span>Exam Blueprint</span>
                 </button>
                 <button
@@ -88,7 +103,7 @@ export default function TeacherPortal({
                   className={`academic-nav-item ${teacherTab === 'submissions' ? 'active' : ''}`}
                   onClick={() => setTeacherTab('submissions')}
                 >
-                  <span className="academic-nav-icon">📁</span>
+                  <FolderLock size={18} strokeWidth={1.75} className="academic-nav-icon" aria-hidden="true" />
                   <span>Vault Submissions</span>
                 </button>
               </nav>
@@ -100,7 +115,7 @@ export default function TeacherPortal({
               onClick={handleLogout}
               title="Sign Out of Faculty Portal"
             >
-              <span>🚪</span>
+              <LogOut size={16} strokeWidth={1.75} aria-hidden="true" />
               <span>Logout</span>
             </button>
           </aside>
@@ -109,9 +124,14 @@ export default function TeacherPortal({
           <main className="academic-main">
             {/* Top Bar */}
             <div className="academic-topbar">
-              <h1 className="academic-page-title">
-                {teacherTab === 'setting' ? 'Dashboard' : teacherTab === 'blueprint' ? 'Exam Blueprint' : 'Vault Submissions'}
-              </h1>
+              <div>
+                <div className="docket-mono" style={{ fontSize: 10, color: 'var(--rosette)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: 2 }}>
+                  Encrypted Compartment · {currentUser?.id}
+                </div>
+                <h1 className="academic-page-title">
+                  {teacherTab === 'setting' ? 'Authoring Desk' : teacherTab === 'blueprint' ? 'Exam Blueprint' : 'Vault Submissions'}
+                </h1>
+              </div>
               <div className="academic-topbar-right">
                 <span className={`badge ${serverOnline ? 'badge-online' : 'badge-offline'}`}>
                   <span className="pulse-dot" />
@@ -127,15 +147,16 @@ export default function TeacherPortal({
                 <div className="academic-hero-left">
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
                     <span className="academic-hero-badge">
-                      🎓 Faculty Paper Setter Portal
+                      <GraduationCap size={14} strokeWidth={1.75} aria-hidden="true" />
+                      <span>Faculty Paper Setter Portal</span>
                     </span>
-                    <span style={{ fontSize: 11.5, color: '#059669', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                      <span className="pulse-dot" style={{ background: '#10B981', width: 6, height: 6 }} /> Active Exam Cycle SH-2026
+                    <span className="docket-mono" style={{ fontSize: 11, color: 'var(--success)', fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <span className="pulse-dot" style={{ background: 'var(--success)', width: 6, height: 6 }} /> Active Exam Cycle SH-2026
                     </span>
                   </div>
 
                   <h2 className="academic-hero-title">
-                    Welcome back, {currentUser?.name || 'Prof. S. Patil'} 👋
+                    Welcome back, {currentUser?.name || 'Prof. S. Patil'}
                   </h2>
                   <p className="academic-hero-sub">
                     {currentUser?.dept || 'Department of Information Technology'} · {currentUser?.college || "Vasantdada Patil Pratishthan's College of Engineering and Visual Arts"}
@@ -156,27 +177,15 @@ export default function TeacherPortal({
                         }
                       }}
                     >
-                      <span>📝</span>
+                      <FileText size={16} strokeWidth={1.75} aria-hidden="true" />
                       <span>Start Setting Questions</span>
                     </button>
                     <button
                       type="button"
-                      style={{
-                        padding: '10px 18px',
-                        borderRadius: 12,
-                        border: '1px solid #CBD5E1',
-                        background: '#FFFFFF',
-                        color: '#0F172A',
-                        fontWeight: 700,
-                        fontSize: 13,
-                        cursor: 'pointer',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 6
-                      }}
+                      className="btn btn-ghost"
                       onClick={() => setTeacherTab('submissions')}
                     >
-                      <span>📁</span>
+                      <FolderLock size={16} strokeWidth={1.75} aria-hidden="true" />
                       <span>My Vaulted Submissions →</span>
                     </button>
                   </div>
@@ -185,14 +194,16 @@ export default function TeacherPortal({
                 <div className="academic-hero-dossier">
                   <div className="academic-dossier-header">
                     <div className="academic-dossier-title-wrap">
-                      <div className="academic-dossier-icon">🛡️</div>
+                      <div className="academic-dossier-icon">
+                        <ShieldCheck size={18} strokeWidth={1.75} aria-hidden="true" />
+                      </div>
                       <div>
                         <div className="academic-dossier-title">Institutional Security Dossier</div>
-                        <div style={{ fontSize: 10, color: '#64748B' }}>Confidential Paper Setter Enclave</div>
+                        <div style={{ fontSize: 10.5, color: 'var(--muted)' }}>Confidential Paper Setter Enclave</div>
                       </div>
                     </div>
                     <span className="academic-dossier-badge">
-                      <span className="pulse-dot" style={{ width: 6, height: 6, background: '#10B981' }} />
+                      <span className="pulse-dot" style={{ width: 6, height: 6, background: 'var(--success)' }} />
                       Enclave Active
                     </span>
                   </div>
@@ -200,7 +211,7 @@ export default function TeacherPortal({
                   <div className="academic-dossier-grid">
                     <div className="academic-dossier-item">
                       <div className="academic-dossier-item-header">
-                        <span>🔒</span>
+                        <Lock size={14} strokeWidth={1.75} aria-hidden="true" />
                         <span>Zero-Knowledge Vault</span>
                       </div>
                       <div className="academic-dossier-item-sub">
@@ -210,27 +221,27 @@ export default function TeacherPortal({
 
                     <div className="academic-dossier-item">
                       <div className="academic-dossier-item-header">
-                        <span>🧠</span>
+                        <ScanText size={14} strokeWidth={1.75} aria-hidden="true" />
                         <span>GLM-4V Multimodal OCR</span>
                       </div>
                       <div className="academic-dossier-item-sub">
-                        Neural extraction for LaTeX formulas, diagrams & paper tables.
+                        Neural extraction for LaTeX formulas, diagrams &amp; paper tables.
                       </div>
                     </div>
 
                     <div className="academic-dossier-item">
                       <div className="academic-dossier-item-header">
-                        <span>🎯</span>
-                        <span>OBE & Bloom's Engine</span>
+                        <Target size={14} strokeWidth={1.75} aria-hidden="true" />
+                        <span>OBE &amp; Bloom's Engine</span>
                       </div>
                       <div className="academic-dossier-item-sub">
-                        Automated L1–L6 cognitive levels & NBA Course Outcomes (CO1–CO6).
+                        Automated L1–L6 cognitive levels &amp; NBA Course Outcomes (CO1–CO6).
                       </div>
                     </div>
 
                     <div className="academic-dossier-item">
                       <div className="academic-dossier-item-header">
-                        <span>🏛️</span>
+                        <Landmark size={14} strokeWidth={1.75} aria-hidden="true" />
                         <span>CoE Cryptographic Seal</span>
                       </div>
                       <div className="academic-dossier-item-sub">
@@ -241,12 +252,12 @@ export default function TeacherPortal({
 
                   <div className="academic-dossier-footer">
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span style={{ fontWeight: 700, color: '#0F172A' }}>Clearance:</span>
-                      <span style={{ color: '#0284C7', fontWeight: 600 }}>Level-1 Paper Setter</span>
+                      <span style={{ fontWeight: 700, color: 'var(--ink)' }}>Clearance:</span>
+                      <span style={{ color: 'var(--rosette)', fontWeight: 700 }}>Level-1 Paper Setter</span>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                      <span style={{ fontSize: 10, color: '#94A3B8' }}>SESSION:</span>
-                      <code style={{ fontSize: 9.5, background: '#E2E8F0', padding: '1px 5px', borderRadius: 4, fontFamily: 'monospace', color: '#0F172A' }}>
+                      <span style={{ fontSize: 10, color: 'var(--muted)' }}>SESSION:</span>
+                      <code className="docket-mono" style={{ fontSize: 10, background: 'var(--paper)', padding: '1px 6px', borderRadius: 4, border: '1px solid var(--rule)', color: 'var(--ink)' }}>
                         SEC-{currentUser?.id || 'FAC26'}
                       </code>
                     </div>
@@ -270,7 +281,7 @@ export default function TeacherPortal({
                   onGoToBlueprint={() => setTeacherTab('blueprint')}
                   onVaultSuccess={(subj) => {
                     setTeacherTab('blueprint');
-                    toast.success(`Questions vaulted! Now configure Blueprint pattern for ${subj || 'your exam'}.`, { duration: 4500, icon: '📐' });
+                    toast.success(`Questions vaulted! Now configure Blueprint pattern for ${subj || 'your exam'}.`, { duration: 4500 });
                   }}
                 />
               )}
@@ -294,6 +305,5 @@ export default function TeacherPortal({
             </ErrorBoundary>
           </main>
         </div>
-      </div>
     );
 }
