@@ -436,31 +436,6 @@ export default function CoePatternBuilder({
     reader.readAsText(file);
   };
 
-  const handleDifficultyChange = (tier, rawVal) => {
-    const clamped = Math.max(0, Math.min(100, parseInt(rawVal, 10) || 0));
-    const others = ['easy_pct', 'medium_pct', 'hard_pct'].filter(k => k !== tier);
-    const rem = 100 - clamped;
-    const d = safePattern.difficulty_distribution;
-    const otherSum = Number(d[others[0]]) + Number(d[others[1]]);
-    let v0, v1;
-    if (otherSum <= 0) {
-      v0 = Math.floor(rem / 2);
-      v1 = rem - v0;
-    } else {
-      v0 = Math.round((rem * Number(d[others[0]])) / otherSum);
-      v1 = rem - v0;
-    }
-    commitPattern(prev => ({
-      ...prev,
-      difficulty_distribution: {
-        ...prev.difficulty_distribution,
-        [tier]: clamped,
-        [others[0]]: v0,
-        [others[1]]: v1,
-      },
-    }));
-  };
-
   const totalSubQs = getPatternTotalSubquestions(safePattern);
   const totalMarks = getPatternMaxMarks(safePattern);
   const validationErr = validatePatternClient(safePattern);
@@ -1057,28 +1032,6 @@ export default function CoePatternBuilder({
               placeholder="One examination instruction per line..."
               style={{ width: '100%', fontSize: 12, padding: '6px 10px', background: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: 8 }}
             />
-          </div>
-
-          {/* Global Difficulty Distribution (100% Auto-Balanced) */}
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            {[
-              { key: 'easy_pct', label: 'Easy %', color: '#16A34A' },
-              { key: 'medium_pct', label: 'Medium %', color: '#D97706' },
-              { key: 'hard_pct', label: 'Hard %', color: '#DC2626' },
-            ].map(t => (
-              <div key={t.key} style={{ flex: 1, minWidth: 140, background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 8, padding: '6px 10px', display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span style={{ fontSize: 11, fontWeight: 800, color: t.color }}>{t.label}</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={safePattern.difficulty_distribution[t.key]}
-                  onChange={e => handleDifficultyChange(t.key, e.target.value)}
-                  style={{ flex: 1, accentColor: t.color }}
-                />
-                <span style={{ fontSize: 11.5, fontWeight: 800 }}>{safePattern.difficulty_distribution[t.key]}%</span>
-              </div>
-            ))}
           </div>
 
           {/* Mode Toggle: Interactive Blueprint vs Custom JSON Editor */}
