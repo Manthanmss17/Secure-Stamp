@@ -233,6 +233,19 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
 
   const pendingStations = stations.filter(s => String(s.status || '').toUpperCase() === 'PENDING_APPROVAL');
   const registryStations = stations.filter(s => String(s.status || '').toUpperCase() !== 'PENDING_APPROVAL');
+  const activeDuplicateMatch = (() => {
+    const cleanId = stationId.trim().toLowerCase();
+    const cleanPk = mlkemPubB64.trim();
+    const cleanFp = parsedFingerprint.trim().toLowerCase();
+    if (!cleanId && !cleanPk && !cleanFp) return null;
+    return stations.find((s) => {
+      if (String(s.status || '').toUpperCase() !== 'ACTIVE') return false;
+      if (cleanId && String(s.station_id || '').trim().toLowerCase() === cleanId) return true;
+      if (cleanFp && String(s.fingerprint_sha256 || '').trim().toLowerCase() === cleanFp) return true;
+      if (cleanPk && String(s.mlkem_public_key_b64 || '').trim() === cleanPk) return true;
+      return false;
+    }) || null;
+  })();
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
@@ -452,14 +465,31 @@ export default function StationsTab({ currentUser, serverOnline, addLog }) {
           </div>
         )}
 
+        {activeDuplicateMatch && (
+          <div
+            role="alert"
+            style={{
+              fontSize: 12,
+              fontWeight: 700,
+              background: '#FEF2F2',
+              border: '1.5px solid #FCA5A5',
+              color: '#991B1B',
+              borderRadius: 8,
+              padding: '8px 12px',
+            }}
+          >
+            🚫 Station <code className="mono">{activeDuplicateMatch.station_id}</code> is already <strong>ACTIVE</strong> and approved. Duplicate enrollment is blocked — revoke it first if you need to replace its keys.
+          </div>
+        )}
+
         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
           <button
             type="submit"
             className="btn btn-primary"
-            disabled={proposing || !serverOnline || !stationId.trim() || !mlkemPubB64.trim()}
+            disabled={proposing || !serverOnline || !stationId.trim() || !mlkemPubB64.trim() || Boolean(activeDuplicateMatch)}
             style={{ padding: '9px 18px', fontSize: 13, fontWeight: 800, borderRadius: 10 }}
           >
-            {proposing ? 'Proposing...' : '📨 Submit Enrollment Proposal'}
+            {proposing ? 'Proposing...' : activeDuplicateMatch ? '🚫 Already Active' : '📨 Submit Enrollment Proposal'}
           </button>
         </div>
       </form>

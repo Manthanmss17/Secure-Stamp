@@ -53,18 +53,34 @@ export default function DepartmentSubmissionsTab({ addLog, onSelectSubmission })
   }, [filterDept]);
 
   const filteredSubmissions = useMemo(() => {
+    const DEPT_ALIASES = {
+      it: 'information technology',
+      comps: 'computer engineering',
+      cs: 'computer science',
+      cse: 'computer science',
+      aids: 'artificial intelligence & data science',
+      extc: 'electronics & telecommunication',
+      fe: 'first year engineering',
+    };
+    const normDept = (val) => {
+      const clean = String(val || '').toLowerCase().replace(/^department of\s+/, '').trim();
+      return DEPT_ALIASES[clean] || clean;
+    };
+    const normSem = (val) =>
+      String(val || '').toLowerCase().replace(/^(?:semester|sem\.?)\s+/, '').trim();
+
     return submissions.filter(sub => {
-      // Dept filter
+      // Dept filter (handles both short codes like 'IT' and full names like 'Information Technology')
       if (filterDept !== 'All') {
-        const dTarget = filterDept.toLowerCase().replace('department of ', '').trim();
-        const subDept = (sub.department || '').toLowerCase().replace('department of ', '').trim();
+        const dTarget = normDept(filterDept);
+        const subDept = normDept(sub.department);
         if (subDept && !subDept.includes(dTarget) && !dTarget.includes(subDept)) return false;
       }
-      // Sem filter
+      // Sem filter (handles both 'Sem III' and 'Semester III')
       if (filterSem !== 'All') {
-        const sTarget = filterSem.toLowerCase().replace('semester ', '').trim();
-        const subSem = (sub.semester || '').toLowerCase().replace('semester ', '').trim();
-        if (subSem && !subSem.includes(sTarget) && !sTarget.includes(subSem)) return false;
+        const sTarget = normSem(filterSem);
+        const subSem = normSem(sub.semester);
+        if (subSem && subSem !== sTarget && !subSem.includes(sTarget) && !sTarget.includes(subSem)) return false;
       }
       // Year / Class filter
       if (filterYear !== 'All') {

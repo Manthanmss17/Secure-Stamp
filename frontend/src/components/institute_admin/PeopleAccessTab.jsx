@@ -728,14 +728,37 @@ export default function PeopleAccessTab({ serverOnline, currentUsername }) {
                     <td style={{ padding: '10px', color: '#475569', fontWeight: 600 }}>{u.department_code || '—'}</td>
                     <td style={{ padding: '10px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                        <StatusPill
-                          variant={u.is_active ? 'active' : 'danger'}
-                          label={u.is_active ? `ACTIVE · v${u.token_version || 1}` : `DISABLED · v${u.token_version || 1}`}
-                        />
+                        {(() => {
+                          const ver = u.token_version || 1;
+                          if (!u.is_active) {
+                            return <StatusPill variant="danger" label={`DISABLED · v${ver}`} />;
+                          }
+                          if (u.role === 'PRINT_OPERATOR') {
+                            const st = String(u.station_status || 'NONE').toUpperCase();
+                            if (st === 'ACTIVE') {
+                              return <StatusPill variant="active" label={`STATION ACTIVE · v${ver}`} />;
+                            }
+                            if (st === 'PENDING_APPROVAL') {
+                              return <StatusPill variant="pending" label={`AWAITING STATION APPROVAL · v${ver}`} />;
+                            }
+                            if (st === 'REVOKED' || st === 'REJECTED' || st === 'EXPIRED') {
+                              return <StatusPill variant="warn" label={`STATION ${st} · v${ver}`} />;
+                            }
+                            return <StatusPill variant="pending" label={`PENDING STATION · v${ver}`} />;
+                          }
+                          return <StatusPill variant="active" label={`ACTIVE · v${ver}`} />;
+                        })()}
                         {u.role === 'PRINT_OPERATOR' && Number(u.security_violations || 0) > 0 && (
                           <StatusPill variant="danger" label={`Strikes ${u.security_violations}/3`} />
                         )}
                       </div>
+                      {u.is_active && u.role === 'PRINT_OPERATOR' && String(u.station_status || 'NONE').toUpperCase() !== 'ACTIVE' && (
+                        <div style={{ fontSize: 10.5, color: '#92400E', marginTop: 3 }}>
+                          {String(u.station_status || 'NONE').toUpperCase() === 'PENDING_APPROVAL'
+                            ? 'Login enabled · Waiting for 2nd COE approval'
+                            : 'Login enabled · Station key not yet approved'}
+                        </div>
+                      )}
                       {u.last_login && (
                         <div style={{ fontSize: 10.5, color: '#64748B', marginTop: 3 }}>Last login: {String(u.last_login).slice(0, 19).replace('T', ' ')}Z</div>
                       )}

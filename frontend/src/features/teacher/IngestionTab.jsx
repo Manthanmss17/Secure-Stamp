@@ -1034,7 +1034,7 @@ export default function IngestionTab({
         true,
         teacherUser?.id || 'TR-101',
         teacherUser?.name || 'Faculty',
-        teacherUser?.dept || '',
+        activeCourse?.dept_code || teacherUser?.dept || '',
         activeCourse?.year || teacherUser?.classYear || 'BE',
         activeCourse?.semester || teacherUser?.semester || 'Semester VII'
       );
@@ -3844,7 +3844,7 @@ export default function IngestionTab({
             Questions Successfully Encrypted & Locked in Blind Vault!
           </h2>
           <p style={{ fontSize: 14, color: 'var(--text-secondary)', maxWidth: 540, margin: '0 auto 24px auto', lineHeight: 1.6 }}>
-            {uploadedMeta?.count || reviewedQuestions.length} questions for <strong>{uploadedMeta?.subject || typedSubject}</strong> have been encrypted using AES-256-GCM and wrapped with RSA-2048 keys. Plaintext has been completely wiped from system memory.
+            {uploadedMeta?.count || reviewedQuestions.length} questions for <strong>{uploadedMeta?.subject || typedSubject}</strong> have been encrypted using AES-256-GCM and wrapped with ML-KEM-768 station envelopes. Plaintext has been completely wiped from system memory.
           </p>
 
           <div style={{ display: 'inline-flex', gap: 16, background: 'var(--bg-panel)', padding: '12px 24px', borderRadius: 12, border: '1px solid var(--border)', marginBottom: 28, flexWrap: 'wrap', justifyContent: 'center' }}>
@@ -3903,7 +3903,7 @@ export default function IngestionTab({
                 Zero-Knowledge Blind Security Engine Active
               </div>
               <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                RSA-2048 keywrapping, AES-256-GCM question encryption, and post-print RAM memory shredding.
+                ML-KEM-768 multi-recipient envelopes, AES-256-GCM question encryption, and post-print RAM memory shredding.
               </div>
             </div>
           </div>

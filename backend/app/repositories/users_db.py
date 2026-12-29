@@ -872,6 +872,42 @@ def _db_list_institute_users() -> List[Dict[str, Any]]:
                 "is_pilot": bool(op.get("is_pilot", False)),
                 "security_violations": int(op.get("security_violations") or 0),
             })
+
+    # Attach non-secret station_status enum for PRINT_OPERATOR accounts (never keys/fingerprints)
+    _priority = {"ACTIVE": 4, "PENDING_APPROVAL": 3, "EXPIRED": 2, "REJECTED": 1, "REVOKED": 1}
+    op_station_status: Dict[str, str] = {}
+    try:
+        conn_st = connect_sqlite(rt.VAULT_DB_PATH)
+        conn_st.row_factory = sqlite3.Row
+        try:
+            for sr in conn_st.execute("SELECT operator_username, status FROM print_stations").fetchall():
+                op_u = str(sr["operator_username"] or "").strip().lower()
+                st_s = str(sr["status"] or "").strip().upper()
+                if not op_u or not st_s:
+                    continue
+                if _priority.get(st_s, 0) >= _priority.get(op_station_status.get(op_u, ""), 0):
+                    op_station_status[op_u] = st_s
+        finally:
+            conn_st.close()
+    except Exception:
+        pass
+    if sb is not None:
+        try:
+            sr_res = sb.table("print_stations").select("operator_username,status").execute()
+            for sr in (sr_res.data or []):
+                op_u = str(sr.get("operator_username") or "").strip().lower()
+                st_s = str(sr.get("status") or "").strip().upper()
+                if not op_u or not st_s:
+                    continue
+                if _priority.get(st_s, 0) >= _priority.get(op_station_status.get(op_u, ""), 0):
+                    op_station_status[op_u] = st_s
+        except Exception:
+            pass
+
+    for u_key, u_rec in by_uname.items():
+        if u_rec.get("role") == "PRINT_OPERATOR":
+            u_rec["station_status"] = op_station_status.get(u_key, "NONE")
+
     return list(by_uname.values())
 
 
@@ -1170,7 +1206,36 @@ def _db_enroll_station_pubkey(
     }
     from backend.app.core.database import DB_INTEGRITY_ERRORS
     conn = connect_sqlite(rt.VAULT_DB_PATH)
+    conn.row_factory = sqlite3.Row
     try:
+        # Block re-enrolling or overwriting any already-ACTIVE station ID or public key
+        if eff_status == "PENDING_APPROVAL":
+            existing_id_row = conn.execute(
+                "SELECT station_id, status, key_id FROM print_stations WHERE station_id = ?",
+                (sid,),
+            ).fetchone()
+            if existing_id_row and str(existing_id_row["status"] or "").upper() == "ACTIVE":
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"Station '{sid}' is already ACTIVE and approved. "
+                        "Duplicate enrollment is blocked — revoke the station first if you need to replace its keys."
+                    ),
+                )
+            existing_pk_row = conn.execute(
+                "SELECT station_id, status FROM print_stations WHERE (fingerprint_sha256 = ? OR mlkem_public_key_b64 = ?) AND UPPER(status) = 'ACTIVE'",
+                (fp_sha256, rec["mlkem_public_key_b64"]),
+            ).fetchone()
+            if existing_pk_row:
+                other_sid = str(existing_pk_row["station_id"] or "")
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"This public key bundle is already enrolled and ACTIVE as station '{other_sid}'. "
+                        "Duplicate enrollment is blocked."
+                    ),
+                )
+
         conn.execute(
             """
             INSERT INTO print_stations (

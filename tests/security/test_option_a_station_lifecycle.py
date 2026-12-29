@@ -369,6 +369,57 @@ class TestOptionAStationLifecycle(unittest.TestCase):
         self.assertEqual(len(sb.store["question_envelopes"]), 1)
         self.assertEqual(sb.store["question_envelopes"][0]["station_id"], "sta-room2")
 
+    def test_04_operator_station_status_and_duplicate_active_station_blocked(self):
+        # 1. Newly created operator has station_status == NONE (not ACTIVE station yet)
+        users = {u["username"]: u for u in server._db_list_institute_users()}
+        self.assertEqual(users["op_room1"]["role"], "PRINT_OPERATOR")
+        self.assertEqual(users["op_room1"]["station_status"], "NONE")
+        self.assertTrue(users["op_room1"]["is_active"])  # Can still log in to generate keys
+
+        pk1_b64 = base64.b64encode(self.pk1).decode("ascii")
+        # 2. COE 1 proposes -> status becomes PENDING_APPROVAL
+        r_prop = self.client.post(
+            "/api/v1/stations/enroll",
+            headers=self.coe1_hdr,
+            json={"station_id": "sta-dup-1", "operator_username": "op_room1", "mlkem_public_key_b64": pk1_b64},
+        )
+        self.assertEqual(r_prop.status_code, 200, r_prop.text)
+        fp = r_prop.json()["station"]["fingerprint_sha256"]
+        users = {u["username"]: u for u in server._db_list_institute_users()}
+        self.assertEqual(users["op_room1"]["station_status"], "PENDING_APPROVAL")
+
+        # 3. COE 2 approves -> station ACTIVE, operator station_status ACTIVE
+        r_app = self.client.post(
+            "/api/v1/stations/sta-dup-1/approve",
+            headers=self.coe2_hdr,
+            json={"fingerprint_sha256": fp, "password": "StrongTestPass!2026#9"},
+        )
+        self.assertEqual(r_app.status_code, 200, r_app.text)
+        users = {u["username"]: u for u in server._db_list_institute_users()}
+        self.assertEqual(users["op_room1"]["station_status"], "ACTIVE")
+
+        # 4. Re-uploading same ACTIVE station_id must return 409 (must NOT revert to PENDING_APPROVAL)
+        r_reprop_id = self.client.post(
+            "/api/v1/stations/enroll",
+            headers=self.coe1_hdr,
+            json={"station_id": "sta-dup-1", "operator_username": "op_room1", "mlkem_public_key_b64": pk1_b64},
+        )
+        self.assertEqual(r_reprop_id.status_code, 409, r_reprop_id.text)
+        self.assertIn("already ACTIVE", r_reprop_id.json()["detail"])
+
+        # 5. Uploading same pub.json under a DIFFERENT station_id must also return 409
+        r_reprop_pk = self.client.post(
+            "/api/v1/stations/enroll",
+            headers=self.coe1_hdr,
+            json={"station_id": "sta-dup-other", "operator_username": "op_room2", "mlkem_public_key_b64": pk1_b64},
+        )
+        self.assertEqual(r_reprop_pk.status_code, 409, r_reprop_pk.text)
+        self.assertIn("already enrolled and ACTIVE", r_reprop_pk.json()["detail"])
+
+        # Confirm sta-dup-1 stayed ACTIVE throughout
+        st_check = server._db_get_station_by_id("sta-dup-1")
+        self.assertEqual(st_check["status"], "ACTIVE")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
