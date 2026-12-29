@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Toaster, toast } from 'react-hot-toast';
 import { ErrorBoundary, Terminal } from '../../shared/ui/CommonUi';
 import BlueprintTab from '../../shared/ui/BlueprintTab';
@@ -55,7 +55,10 @@ export default function CoePortal({
   entropy,
   setEntropy,
 }) {
-  const adminTabs = [
+  const unameLower = String(currentUser?.username || currentUser?.id || '').trim().toLowerCase();
+  const isApproverOnly = unameLower.includes('approver') || String(currentUser?.role || '').toUpperCase() === 'STATION_APPROVER';
+
+  const allAdminTabs = [
     { id: 'checklist',   label: 'Setup Checklist',         title: 'Setup Checklist',         icon: '📋' },
     { id: 'submissions', label: 'Department Submissions',    title: 'Department Submissions',    icon: '📁' },
     { id: 'blueprint',   label: 'Paper Pattern & Preview',   title: 'Paper Pattern & Preview',   icon: '📐' },
@@ -67,6 +70,17 @@ export default function CoePortal({
     { id: 'queue',       label: 'Queued Print Jobs',      title: 'Queued Print Jobs',      icon: '📋' },
     { id: 'forensics',   label: 'Backtracking Engine',    title: 'Backtracking Engine',    icon: '🔍' },
   ];
+  const adminTabs = isApproverOnly
+    ? allAdminTabs.filter(t => t.id === 'stations')
+    : allAdminTabs;
+
+  useEffect(() => {
+    if (isApproverOnly && activeTab !== 'stations') {
+      setActiveTab('stations');
+    }
+  }, [isApproverOnly, activeTab, setActiveTab]);
+
+  const effectiveTab = isApproverOnly ? 'stations' : activeTab;
   return (
     <div className="app-wrapper academic-theme" style={{ minHeight: '100vh', background: '#F8FAFC', padding: '16px 20px', fontFamily: '"Inter", sans-serif' }}>
       <Toaster
@@ -108,7 +122,7 @@ export default function CoePortal({
                   {currentUser.name}
                 </div>
                 <div className="academic-user-role" style={{ color: '#2563EB', display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <span>Chief Controller · {currentUser.id}</span>
+                  <span>{isApproverOnly ? 'Station Approver' : 'Chief Controller'} · {currentUser.id}</span>
                 </div>
               </div>
             </div>
@@ -118,7 +132,7 @@ export default function CoePortal({
                 <button
                   key={t.id}
                   type="button"
-                  className={`academic-nav-item ${activeTab === t.id ? 'active' : ''}`}
+                  className={`academic-nav-item ${effectiveTab === t.id ? 'active' : ''}`}
                   onClick={() => setActiveTab(t.id)}
                 >
                   <span className="academic-nav-icon">{t.icon}</span>
@@ -153,16 +167,16 @@ export default function CoePortal({
           {/* Top Bar */}
           <div className="academic-topbar">
             <h1 className="academic-page-title">
-              {activeTab === 'checklist' && 'Exam & Pilot Setup Checklist'}
-              {activeTab === 'submissions' && 'Department Submissions & Faculty Matrix'}
-              {activeTab === 'blueprint' && 'Paper Pattern & Preview'}
-              {activeTab === 'vault' && 'Cryptographic Blind Vault Registry'}
-              {activeTab === 'entropy' && 'Physical Entropy & Noise Server'}
-              {activeTab === 'stations' && 'Print Stations — Two-Person PKI Enrollment'}
-              {activeTab === 'edge' && 'Edge Print Node — Exam Dispatch & Preset Preview'}
-              {activeTab === 'operators' && 'Print Operators — Station Account Management'}
-              {activeTab === 'queue' && 'Queued Exam Papers & Operator Assignments'}
-              {activeTab === 'forensics' && 'Digital Document Fingerprinting & Forensic Backtracking Engine'}
+              {effectiveTab === 'checklist' && 'Exam & Pilot Setup Checklist'}
+              {effectiveTab === 'submissions' && 'Department Submissions & Faculty Matrix'}
+              {effectiveTab === 'blueprint' && 'Paper Pattern & Preview'}
+              {effectiveTab === 'vault' && 'Cryptographic Blind Vault Registry'}
+              {effectiveTab === 'entropy' && 'Physical Entropy & Noise Server'}
+              {effectiveTab === 'stations' && 'Print Stations — Two-Person PKI Enrollment'}
+              {effectiveTab === 'edge' && 'Edge Print Node — Exam Dispatch & Preset Preview'}
+              {effectiveTab === 'operators' && 'Print Operators — Station Account Management'}
+              {effectiveTab === 'queue' && 'Queued Exam Papers & Operator Assignments'}
+              {effectiveTab === 'forensics' && 'Digital Document Fingerprinting & Forensic Backtracking Engine'}
             </h1>
             <div className="academic-topbar-right" style={{ gap: 8, flexWrap: 'wrap' }}>
               <span
@@ -189,6 +203,18 @@ export default function CoePortal({
             </div>
           </div>
 
+          {isApproverOnly ? (
+            <ErrorBoundary>
+              <div className="tab-panels">
+                <StationsTab
+                  currentUser={currentUser}
+                  serverOnline={serverOnline}
+                  addLog={addLog}
+                />
+              </div>
+            </ErrorBoundary>
+          ) : (
+            <>
           {/* COE Hero & Institutional Authority Banner */}
           <div className="academic-hero-card">
             <div className="academic-hero-left">
@@ -486,6 +512,8 @@ export default function CoePortal({
 
           {/* ── TERMINAL ── */}
           <Terminal logs={logs} onClear={() => setLogs([])} />
+            </>
+          )}
         </main>
       </div>
     </div>
